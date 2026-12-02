@@ -1588,23 +1588,18 @@ impl Turn<'_> {
                     // A target that follows state must be of the plugin its
                     // constraint names, as `sys.connections` says (plugin
                     // protocol spec §13.9).
-                    if let Some(plugin) = action
-                        .constraint
-                        .as_ref()
-                        .and_then(|c| c.get("plugin"))
-                        .and_then(Json::as_str)
-                    {
-                        let at = StatePath::new(
-                            "sys",
-                            vec![
-                                covalence_protocol::state::PathSegment::Key("connections".into()),
-                                covalence_protocol::state::PathSegment::Key(target.conn.clone()),
-                                covalence_protocol::state::PathSegment::Key("plugin".into()),
-                            ],
-                        );
+                    // Or an instance of the composite template it names
+                    // (composition spec §6.5).
+                    let wanted = action.constraint.as_ref().and_then(|c| {
+                        ["plugin", "template"]
+                            .into_iter()
+                            .find_map(|field| Some((field, c.get(field)?.as_str()?.to_owned())))
+                    });
+                    if let Some((field, wanted)) = wanted {
+                        let at = crate::composite::Composite::sys_path(&target.conn).key(field);
                         let theirs = self.state.value(&at);
-                        if theirs.as_ref().and_then(Value::as_str) != Some(plugin) {
-                            tracing::warn!(cell = %id, conn = %target.conn, "a sink's target isn't a {plugin} connection; nothing sent");
+                        if theirs.as_ref().and_then(Value::as_str) != Some(wanted.as_str()) {
+                            tracing::warn!(cell = %id, conn = %target.conn, "a sink's target isn't a {field} {wanted}'s; nothing sent");
                             continue;
                         }
                     }

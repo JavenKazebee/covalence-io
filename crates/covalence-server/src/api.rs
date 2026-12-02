@@ -43,6 +43,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::surfaces::routes())
         .merge(crate::devices::routes())
         .merge(crate::entity::routes::<covalence_core::variable::Variable>())
+        .merge(crate::entity::routes::<covalence_core::composite::Composite>())
         .with_state(app)
 }
 
@@ -147,6 +148,20 @@ async fn connections(State(app): State<Arc<App>>) -> Json<JsonValue> {
             json["directNetwork"] = JsonValue::Bool(true);
         }
         out.push(json);
+    }
+    // Composites are listed as connections of `core.composite` (composition spec §6).
+    for c in app
+        .entities::<covalence_core::composite::Composite>()
+        .into_values()
+    {
+        out.push(json!({
+            "id": c.id,
+            "alias": c.alias,
+            "name": c.name,
+            "plugin": covalence_core::composite::PLUGIN,
+            "enabled": c.enabled,
+            "template": c.template,
+        }));
     }
     out.push(json!({
         "id": core_conn::CORE,

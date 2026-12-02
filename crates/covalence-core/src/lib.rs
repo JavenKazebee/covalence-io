@@ -6,6 +6,7 @@ pub mod binding;
 pub mod clock;
 pub mod component;
 pub mod compose;
+pub mod composite;
 pub mod core_conn;
 pub mod dataflow;
 pub mod engine;

@@ -70,7 +70,7 @@ impl App {
         binding: &ControlBinding,
         size: u32,
     ) -> (worker::Preview, Result<Vec<u8>, String>) {
-        let aliases = crate::alias_map(&self.conns());
+        let aliases = self.aliases();
         let preview = worker::preview(
             binding,
             &self.core.shared().state,

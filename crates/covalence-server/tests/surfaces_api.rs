@@ -2561,3 +2561,74 @@ async fn a_shown_instance_with_for_each_is_a_page_per_item() {
         [(json!(["forEach", "targets"]), "unsupported".into())]
     );
 }
+
+/// composition spec §6: a composite and its instance come back after a
+/// restart, under their aliases, with their state.
+#[tokio::test(flavor = "multi_thread")]
+async fn composites_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = || {
+        Server::with_app(
+            App::start(Config {
+                data_dir: dir.path().to_owned(),
+                root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+                plugins: Config::default_plugins(),
+                deno: "deno".into(),
+                devices: Default::default(),
+            })
+            .unwrap(),
+        )
+    };
+    let server = start();
+    let template = create(
+        &server,
+        "/composites",
+        "composite",
+        json!({
+            "name": "Camera", "alias": "camera",
+            "params": { "label": { "type": "string", "required": true } },
+            "state": { "tally": { "label": { "expr": "params.label + '!'" } } },
+        }),
+    )
+    .await;
+    create(
+        &server,
+        "/composites",
+        "composite",
+        json!({ "name": "Cam A", "alias": "camA", "template": id(&template), "params": { "label": "A" } }),
+    )
+    .await;
+    server
+        .eventually(WAIT, "camA.tally.label", || async {
+            (server.value("camA.tally.label").await == Some(json!("A!"))).then_some(())
+        })
+        .await;
+    // An abstract template isn't a connection itself.
+    let aliases: Vec<Value> = server
+        .get("/connections")
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["alias"].clone())
+        .collect();
+    assert!(
+        aliases.contains(&json!("camA")) && aliases.contains(&json!("camera")),
+        "both are listed: {aliases:?}"
+    );
+    assert_eq!(
+        server
+            .app
+            .evaluate("typeof camera === 'undefined'", None)
+            .value,
+        Ok(Some(true.into()))
+    );
+    drop(server);
+
+    let server = start();
+    server
+        .eventually(WAIT, "camA.tally.label after a restart", || async {
+            (server.value("camA.tally.label").await == Some(json!("A!"))).then_some(())
+        })
+        .await;
+}

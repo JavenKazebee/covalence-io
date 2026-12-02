@@ -161,8 +161,18 @@ impl Core {
         let journal = &self.shared.journal;
         // `core` always exists and is always connected; its actions say
         // what they change in its manifest.
-        let is_core = req.conn == CORE;
-        let (conn_mode, effect) = if is_core {
+        let handler = self
+            .core_actions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        // A composite is carried out in-process too, and its actions are
+        // `internal` (composition spec §6.2).
+        let is_local = req.conn != CORE && handler.as_ref().is_some_and(|h| h.handles(&req.conn));
+        let is_core = req.conn == CORE || is_local;
+        let (conn_mode, effect) = if is_local {
+            (ConnMode::Live, Effect::Internal)
+        } else if is_core {
             let effect = core_conn::manifest()
                 .actions
                 .iter()
@@ -226,15 +236,11 @@ impl Core {
         };
         let started = Instant::now();
         let result = if is_core {
-            let handler = self
-                .core_actions
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
             match handler {
                 Some(handler) => {
                     handler
                         .invoke(CoreCall {
+                            conn: req.conn.clone(),
                             origin,
                             run: req.run.clone(),
                             requested,

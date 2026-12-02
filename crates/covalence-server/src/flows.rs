@@ -365,10 +365,18 @@ impl EntityKind for Flow {
                 manifests.insert(conn.plugin.clone(), manifest);
             }
         }
-        conns
+        let mut out: BTreeMap<ConnId, Option<Manifest>> = conns
             .values()
             .map(|c| (c.id.clone(), manifests[&c.plugin].clone()))
-            .collect()
+            .collect();
+        // A composite's actions, typed like a connection's (composition spec §6.5).
+        for c in app
+            .entities::<covalence_core::composite::Composite>()
+            .values()
+        {
+            out.insert(c.id.clone(), Some(c.manifest()));
+        }
+        out
     }
 
     /// Flow spec §8.4.

@@ -844,3 +844,175 @@ async fn target_reads_a_connection_named_in_state() {
     );
     server.stop().await;
 }
+
+/// composition spec §6: a composite "Monitor" template over a Videohub
+/// output, and an instance of it. Its state follows the router, it's
+/// connected while the router is, its `route` forwards to the router with
+/// the instance's output, `why` walks from the router's action back to the
+/// composite's, and a step constrained to the template accepts the instance
+/// and refuses the bare router.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_composite_forwards_to_the_device_it_is_built_from() {
+    let server = Server::start();
+    let vh = videohub(&server, "vh").await;
+    let (status, body) = server
+        .post(
+            "/composites",
+            json!({
+                "name": "Monitor", "alias": "monitor",
+                "params": {
+                    "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true },
+                    "output": { "type": "integer", "required": true },
+                },
+                "state": { "source": { "expr": "target(params.hub).outputs[params.output].source" } },
+                "actions": {
+                    "route": {
+                        "params": { "type": "object", "properties": { "input": { "type": "integer" } }, "required": ["input"] },
+                        "forward": {
+                            "target": { "ref": { "scope": "params", "path": ["hub"] } },
+                            "constraint": { "plugin": "io.covalence.videohub" },
+                            "action": "route",
+                            "params": { "output": { "expr": "params.output" }, "input": { "expr": "input.input" } },
+                        },
+                    },
+                },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    let (status, body) = server
+        .post(
+            "/composites",
+            json!({
+                "name": "Mon A", "alias": "monA", "template": template,
+                "params": { "hub": { "conn": vh }, "output": 2 },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let mon = body["composite"]["id"].as_str().unwrap().to_owned();
+
+    // Its state follows the router, and it's connected while the router is.
+    let source = server.value("vh.outputs[2].source").await;
+    server
+        .eventually(WAIT, "monA.source", || async {
+            (server.value("monA.source").await == source).then_some(())
+        })
+        .await;
+    let connected = format!("sys.connections[\"{mon}\"].connected");
+    server
+        .eventually(WAIT, &connected, || async {
+            (server.value(&connected).await == Some(json!(true))).then_some(())
+        })
+        .await;
+    let listed = server.get("/connections").await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == mon.as_str() && c["plugin"] == "core.composite"),
+        "{listed}"
+    );
+
+    // Its action forwards to the router, held in a variable and constrained
+    // to the template; the bare router doesn't pass the constraint.
+    let flow = create(
+        &server,
+        json!({
+            "name": "Take", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
+            "body": [
+                { "id": "hold", "kind": "set", "path": "vars.mon", "value": format!("({{conn: '{mon}'}})") },
+                {
+                    "id": "take", "kind": "action",
+                    "target": { "ref": { "root": "vars", "path": ["mon"] } },
+                    "constraint": { "template": template },
+                    "action": "route", "params": { "input": 5 },
+                },
+            ],
+        }),
+    )
+    .await;
+    let run = start(&server, &flow).await;
+    let info = finished(&server, &run).await;
+    assert_eq!(info["status"], "ok", "{info}");
+    server
+        .eventually(WAIT, "the router to follow", || async {
+            (server.value("vh.outputs[2].source").await == Some(json!(5))).then_some(())
+        })
+        .await;
+    server
+        .eventually(WAIT, "monA.source to follow", || async {
+            (server.value("monA.source").await == Some(json!(5))).then_some(())
+        })
+        .await;
+    let journal = server.get("/journal?from=1&limit=2000").await;
+    let entries = journal.as_array().unwrap();
+    let to_router = entries
+        .iter()
+        .find(|e| e["kind"] == "action.requested" && e["data"]["conn"] == vh.as_str())
+        .unwrap_or_else(|| panic!("no request to the router: {journal}"));
+    assert_eq!(
+        to_router["data"]["params"],
+        json!({ "output": 2, "input": 5 })
+    );
+    assert_eq!(
+        to_router["instance"][0]["instance"],
+        mon.as_str(),
+        "{to_router}"
+    );
+    let cause = to_router["cause"].as_u64().unwrap();
+    let to_mon = entries.iter().find(|e| e["seq"] == cause).unwrap();
+    assert_eq!(to_mon["kind"], "action.requested");
+    assert_eq!(to_mon["data"]["conn"], mon.as_str());
+
+    let bare = create(
+        &server,
+        json!({
+            "name": "Bare", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
+            "body": [
+                { "id": "hold", "kind": "set", "path": "vars.bare", "value": format!("({{conn: '{vh}'}})") },
+                {
+                    "id": "take", "kind": "action",
+                    "target": { "ref": { "root": "vars", "path": ["bare"] } },
+                    "constraint": { "template": template },
+                    "action": "route", "params": { "input": 6 },
+                },
+            ],
+        }),
+    )
+    .await;
+    let run = start(&server, &bare).await;
+    let info = finished(&server, &run).await;
+    assert_eq!(info["status"], "failed", "{info}");
+    assert!(info.to_string().contains("no_target"), "{info}");
+
+    // Saving checks it: an alias that's taken, an action that forwards to
+    // itself, and a template with instances stays.
+    let (status, body) = server
+        .post("/composites", json!({ "name": "Dup", "alias": "vh" }))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = server
+        .put(
+            &format!("/composites/{template}"),
+            json!({
+                "name": "Monitor", "alias": "monitor",
+                "params": { "output": { "type": "integer", "default": 1 } },
+                "actions": { "loop": { "params": { "type": "object" }, "forward": { "target": { "conn": template }, "action": "loop" } } },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("its own composite"), "{body}");
+    assert!(
+        body.to_string().contains("Mon A"),
+        "the change breaks the instance: {body}"
+    );
+    assert_eq!(
+        server.delete(&format!("/composites/{template}")).await,
+        StatusCode::CONFLICT
+    );
+    server.stop().await;
+}

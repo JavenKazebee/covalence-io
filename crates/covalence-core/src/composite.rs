@@ -1,0 +1,743 @@
+//! Composite connections (composition spec §6): a connection whose
+//! definition is a project entity. It has an alias, state, actions and
+//! `connected` like any other connection, built from other connections
+//! through target params, so nothing downstream knows it's composite.
+//!
+//! A composite with `params` is a template; one with `template` is an
+//! instance of it, with only its identity and its params' bindings
+//! (composition spec §1). The app keeps an instance with its template's
+//! body filled in ([`Composite::filled`]).
+//!
+//! Its params and state are cells (dataflow §5): params at
+//! `<alias>.params.<name>`, each state leaf at `<alias>.<path>`, and
+//! `connected` at `sys.connections.<id>.connected`, which `target(t)` reads
+//! (plugin protocol spec §13.9). Its actions are `internal`; a `forward`
+//! action's own action goes through the gate as any other.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use covalence_protocol::plugin::Manifest;
+use covalence_protocol::state::PathSegment;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value as Json};
+
+use crate::compose;
+use crate::dataflow::CellDef;
+use crate::flow::{Code, Problem, Report};
+use crate::param::ParamDef;
+use crate::source::{Part, Ref, ScopeName, Source};
+use crate::state::StatePath;
+
+/// The entity type in the store.
+pub const ENTITY: &str = "composite";
+
+/// The plugin a composite is listed under with the connections.
+pub const PLUGIN: &str = "core.composite";
+
+/// A composite connection, a template or an instance of one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Wire", into = "Wire")]
+pub struct Composite {
+    pub id: String,
+    pub name: String,
+    /// Its state root, as a connection's: `<alias>.tally.program`.
+    pub alias: String,
+    pub enabled: bool,
+    /// An instance's template.
+    pub template: Option<String>,
+    /// A template's params: `params.<name>` in its state, `connected` and
+    /// actions. An instance has its template's.
+    pub params: BTreeMap<String, ParamDef>,
+    /// An instance's bindings of its template's params.
+    pub param_bindings: BTreeMap<String, Source<Json>>,
+    /// A tree of sources: its state at `<alias>.<path>` (composition spec §6.1).
+    pub state: BTreeMap<String, StateNode>,
+    /// Default: every target param that's bound is connected.
+    pub connected: Option<Source<Json>>,
+    pub actions: BTreeMap<String, CompositeAction>,
+}
+
+/// A node of a composite's state: a source, or more nodes by segment.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StateNode {
+    Leaf(Source<Json>),
+    Branch(BTreeMap<String, StateNode>),
+}
+
+impl StateNode {
+    fn from_json(json: Json) -> Result<StateNode, String> {
+        match json {
+            Json::Object(map) if !crate::source::looks_like_source(&Json::Object(map.clone())) => {
+                let mut out = BTreeMap::new();
+                for (k, v) in map {
+                    let node = StateNode::from_json(v).map_err(|e| format!("{k}: {e}"))?;
+                    out.insert(k, node);
+                }
+                Ok(StateNode::Branch(out))
+            }
+            other => Source::from_json(other).map(StateNode::Leaf),
+        }
+    }
+
+    fn to_json(&self) -> Json {
+        match self {
+            StateNode::Leaf(s) => s.to_json().expect("a source encodes as JSON"),
+            StateNode::Branch(map) => {
+                Json::Object(map.iter().map(|(k, v)| (k.clone(), v.to_json())).collect())
+            }
+        }
+    }
+
+    /// Each leaf, with its path below the root.
+    fn leaves<'s>(
+        &'s self,
+        here: &mut Vec<String>,
+        out: &mut Vec<(Vec<String>, &'s Source<Json>)>,
+    ) {
+        match self {
+            StateNode::Leaf(s) => out.push((here.clone(), s)),
+            StateNode::Branch(map) => {
+                for (k, v) in map {
+                    here.push(k.clone());
+                    v.leaves(here, out);
+                    here.pop();
+                }
+            }
+        }
+    }
+}
+
+/// One of a composite's actions (composition spec §6.2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompositeAction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A JSON Schema for the action's params.
+    #[serde(default = "empty_object")]
+    pub params: Json,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Json>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotent: Option<bool>,
+    /// One action on another target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward: Option<Forward>,
+    /// Run this owned flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+}
+
+fn empty_object() -> Json {
+    serde_json::json!({ "type": "object" })
+}
+
+/// A `forward` action: `params` (the composite's) and `input` (the action's
+/// params) are in scope in its target and params.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Forward {
+    pub target: Source<Json>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub constraint: Option<Json>,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, Source<Json>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Wire {
+    #[serde(default)]
+    id: String,
+    name: String,
+    alias: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    /// Listed with the connections as `core.composite`; ignored when given.
+    #[serde(default, skip_serializing)]
+    #[allow(dead_code)]
+    plugin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    template: Option<String>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    params: Map<String, Json>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    state: Map<String, Json>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connected: Option<Json>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    actions: BTreeMap<String, CompositeAction>,
+}
+
+impl TryFrom<Wire> for Composite {
+    type Error = String;
+
+    fn try_from(w: Wire) -> Result<Self, String> {
+        let instance = w.template.is_some();
+        if instance {
+            for (field, has) in [
+                ("state", !w.state.is_empty()),
+                ("connected", w.connected.is_some()),
+                ("actions", !w.actions.is_empty()),
+            ] {
+                if has {
+                    return Err(format!(
+                        "an instance takes its {field} from its template; it has only its identity and `params`"
+                    ));
+                }
+            }
+        }
+        let mut params = BTreeMap::new();
+        let mut param_bindings = BTreeMap::new();
+        for (name, json) in w.params {
+            if instance {
+                let source = Source::from_json(json).map_err(|e| format!("params.{name}: {e}"))?;
+                param_bindings.insert(name, source);
+            } else {
+                let def: ParamDef =
+                    serde_json::from_value(json).map_err(|e| format!("params.{name}: {e}"))?;
+                params.insert(name, def);
+            }
+        }
+        let mut state = BTreeMap::new();
+        for (k, v) in w.state {
+            let node = StateNode::from_json(v).map_err(|e| format!("state.{k}: {e}"))?;
+            state.insert(k, node);
+        }
+        let connected = w
+            .connected
+            .map(Source::from_json)
+            .transpose()
+            .map_err(|e| format!("connected: {e}"))?;
+        Ok(Composite {
+            id: w.id,
+            name: w.name,
+            alias: w.alias,
+            enabled: w.enabled.unwrap_or(true),
+            template: w.template,
+            params,
+            param_bindings,
+            state,
+            connected,
+            actions: w.actions,
+        })
+    }
+}
+
+impl From<Composite> for Wire {
+    fn from(c: Composite) -> Wire {
+        let instance = c.template.is_some();
+        let params = if instance {
+            c.param_bindings
+                .iter()
+                .map(|(k, s)| (k.clone(), s.to_json().expect("a source encodes as JSON")))
+                .collect()
+        } else {
+            c.params
+                .iter()
+                .map(|(k, d)| {
+                    (
+                        k.clone(),
+                        serde_json::to_value(d).expect("a param encodes as JSON"),
+                    )
+                })
+                .collect()
+        };
+        Wire {
+            id: c.id,
+            name: c.name,
+            alias: c.alias,
+            enabled: (!c.enabled).then_some(false),
+            plugin: None,
+            template: c.template,
+            params,
+            state: if instance {
+                Map::new()
+            } else {
+                c.state
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.to_json()))
+                    .collect()
+            },
+            connected: if instance {
+                None
+            } else {
+                c.connected
+                    .map(|s| s.to_json().expect("a source encodes as JSON"))
+            },
+            actions: if instance { BTreeMap::new() } else { c.actions },
+        }
+    }
+}
+
+impl Composite {
+    pub fn parse(json: &Json) -> Result<Composite, Vec<Problem>> {
+        serde_json::from_value(json.clone())
+            .map_err(|e| vec![Problem::new(Vec::new(), Code::Invalid, e.to_string())])
+    }
+
+    pub fn is_instance(&self) -> bool {
+        self.template.is_some()
+    }
+
+    /// A required param with no default: only used through instances.
+    pub fn is_abstract(&self) -> bool {
+        self.template.is_none() && self.params.values().any(ParamDef::needs_value)
+    }
+
+    /// Whether it acts as a connection: enabled, and not an abstract template.
+    pub fn runs(&self) -> bool {
+        self.enabled && !self.is_abstract()
+    }
+
+    /// An instance with its template's body (composition spec §2).
+    pub fn filled(&self, composites: &BTreeMap<String, Composite>) -> Composite {
+        match self.template.as_ref().and_then(|t| composites.get(t)) {
+            Some(t) if !t.is_instance() => Composite {
+                params: t.params.clone(),
+                state: t.state.clone(),
+                connected: t.connected.clone(),
+                actions: t.actions.clone(),
+                ..self.clone()
+            },
+            _ => self.clone(),
+        }
+    }
+
+    /// Its home, as a connection's state root.
+    pub fn home(&self) -> StatePath {
+        StatePath::root(self.id.clone())
+    }
+
+    /// The instance its actions and state are made inside: none for a
+    /// composite that isn't an instance.
+    pub fn chain(&self) -> compose::InstanceChain {
+        self.template
+            .iter()
+            .map(|t| compose::Link {
+                template: t.clone(),
+                instance: self.id.clone(),
+                key: None,
+            })
+            .collect()
+    }
+
+    /// `params` where its sources are evaluated: `<alias>.params`.
+    pub fn named(&self) -> Vec<(String, StatePath)> {
+        vec![("params".to_owned(), self.home().key("params"))]
+    }
+
+    /// The prefix of its cells' IDs.
+    pub fn cell_prefix(id: &str) -> String {
+        format!("composite:{id}/")
+    }
+
+    /// `sys.connections.<id>`.
+    pub fn sys_path(id: &str) -> StatePath {
+        StatePath::new(
+            "sys",
+            vec![
+                PathSegment::Key("connections".into()),
+                PathSegment::Key(id.to_owned()),
+            ],
+        )
+    }
+
+    /// Its params' cells (prefix [`compose::param_prefix`]), and its state
+    /// leaves' and `connected` (prefix [`Composite::cell_prefix`]). None
+    /// for one that doesn't run.
+    pub fn cells(&self) -> (Vec<CellDef>, Vec<CellDef>) {
+        if !self.runs() {
+            return (Vec::new(), Vec::new());
+        }
+        let params = compose::param_cells(
+            &compose::param_prefix(&self.id, None),
+            &self.home(),
+            &compose::bound(&self.params, &self.param_bindings),
+            &[],
+        );
+        let prefix = Composite::cell_prefix(&self.id);
+        let named = self.named();
+        let mut leaves = Vec::new();
+        for (k, node) in &self.state {
+            node.leaves(&mut vec![k.clone()], &mut leaves);
+        }
+        let mut cells: Vec<CellDef> = leaves
+            .into_iter()
+            .map(|(path, source)| {
+                let home = StatePath::new(
+                    self.id.clone(),
+                    path.iter().map(|k| PathSegment::Key(k.clone())).collect(),
+                );
+                CellDef {
+                    named: named.clone(),
+                    ..CellDef::new(format!("{prefix}{}", path.join(".")), home, source.clone())
+                }
+            })
+            .collect();
+        cells.push(CellDef {
+            named,
+            ..CellDef::new(
+                format!("{prefix}connected"),
+                Composite::sys_path(&self.id).key("connected"),
+                self.connected_source(),
+            )
+        });
+        (params, cells)
+    }
+
+    /// `connected`, or by default whether every target param that's bound
+    /// is connected (composition spec §6.1).
+    fn connected_source(&self) -> Source<Json> {
+        if let Some(s) = &self.connected {
+            return s.clone();
+        }
+        let targets: Vec<String> = self
+            .params
+            .iter()
+            .filter(|(_, d)| d.schema.get("kind").and_then(Json::as_str) == Some("target"))
+            .map(|(name, _)| {
+                format!("(params.{name} === undefined || target(params.{name}).connected)")
+            })
+            .collect();
+        if targets.is_empty() {
+            Source::Literal(Json::Bool(true))
+        } else {
+            Source::Expr {
+                expr: targets.join(" && "),
+                fallback: None,
+            }
+        }
+    }
+
+    /// Its actions as a manifest's, so steps and the editor type them as
+    /// any connection's: each `internal`.
+    pub fn manifest(&self) -> Manifest {
+        let actions: Vec<Json> = self
+            .actions
+            .iter()
+            .map(|(id, a)| {
+                let mut def = serde_json::json!({
+                    "id": id,
+                    "name": a.name.clone().unwrap_or_else(|| id.clone()),
+                    "params": a.params,
+                    "effect": "internal",
+                    "durationHint": "short",
+                });
+                if let Some(r) = &a.result {
+                    def["result"] = r.clone();
+                }
+                if let Some(i) = a.idempotent {
+                    def["idempotent"] = Json::Bool(i);
+                }
+                def
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "id": PLUGIN,
+            "name": self.name,
+            "version": "0.0.0",
+            "protocol": "^0.1",
+            "sdk": "builtin",
+            "runtime": "deno",
+            "license": "MIT",
+            "authors": ["Covalence IO contributors"],
+            "categories": ["core"],
+            "config": { "schema": { "type": "object" }, "version": 1 },
+            "permissions": { "net": [], "serial": false, "udpBroadcast": false, "env": [] },
+            "connections": "single",
+            "actions": actions,
+            "events": [],
+            "state": {}
+        }))
+        .expect("a composite's manifest is a manifest")
+    }
+}
+
+/// What a composite is checked against.
+pub struct Context<'a> {
+    /// Every composite, instances with their templates' bodies.
+    pub composites: &'a BTreeMap<String, Composite>,
+    /// Every connection's ID, for literal targets.
+    pub conns: &'a BTreeSet<String>,
+    /// Aliases other connections and composites have.
+    pub taken_aliases: &'a BTreeSet<String>,
+    /// Whether an alias may be one: a name, not a reserved root or global.
+    pub valid_alias: &'a dyn Fn(&str) -> bool,
+    pub evaluator: &'a dyn crate::expr::Evaluator,
+}
+
+/// Checks a composite (composition spec §6): its params, its state's
+/// segments and sources, `connected`, and its actions; an instance's
+/// template and bindings; and a template's change against its instances.
+pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
+    let mut errors = Vec::new();
+    if c.name.trim().is_empty() {
+        errors.push(Problem::new(
+            vec![key("name")],
+            Code::Invalid,
+            "a composite needs a name",
+        ));
+    }
+    if !(ctx.valid_alias)(&c.alias) {
+        errors.push(Problem::new(
+            vec![key("alias")],
+            Code::Invalid,
+            format!(
+                "{:?} isn't a valid alias: a name, not a reserved root or one expressions use",
+                c.alias
+            ),
+        ));
+    } else if ctx.taken_aliases.contains(&c.alias) {
+        errors.push(Problem::new(
+            vec![key("alias")],
+            Code::DuplicateId,
+            format!("alias {:?} is taken", c.alias),
+        ));
+    }
+    if let Some(id) = &c.template {
+        match ctx.composites.get(id) {
+            _ if id == &c.id => errors.push(Problem::new(
+                vec![key("template")],
+                Code::RecursiveTemplate,
+                "a composite can't be an instance of itself",
+            )),
+            None => errors.push(Problem::new(
+                vec![key("template")],
+                Code::UnknownTemplate,
+                format!("no composite {id:?}"),
+            )),
+            Some(t) if t.is_instance() => errors.push(Problem::new(
+                vec![key("template")],
+                Code::TemplateIsInstance,
+                format!("{:?} is itself an instance; use its template", t.name),
+            )),
+            Some(t) => {
+                errors.extend(compose::check_bindings(&t.params, &c.param_bindings, false));
+                for (name, s) in &c.param_bindings {
+                    syntax(s, &mut vec![key("params"), key(name)], ctx, &mut errors);
+                }
+            }
+        }
+        return Report {
+            errors,
+            warnings: Vec::new(),
+        };
+    }
+    for (name, def) in &c.params {
+        let at = vec![key("params"), key(name)];
+        if !crate::flow::is_identifier(name) {
+            errors.push(Problem::new(
+                at.clone(),
+                Code::BadId,
+                format!("param {name:?} isn't a name"),
+            ));
+        }
+        if compose::ParamKind::of(def) != compose::ParamKind::Value {
+            errors.push(Problem::new(
+                at.clone(),
+                Code::Unsupported,
+                "a composite's params hold values and targets",
+            ));
+        } else if let Some(value) = def.default.as_ref().and_then(Source::literal) {
+            for m in crate::schema::check(&def.schema(), value) {
+                let mut path = at.clone();
+                path.push(key("default"));
+                path.extend(m.path);
+                errors.push(Problem::new(path, Code::BadValue, m.message));
+            }
+        }
+    }
+    let mut leaves = Vec::new();
+    for (k, node) in &c.state {
+        if k == "params" {
+            errors.push(Problem::new(
+                vec![key("state"), key(k)],
+                Code::Invalid,
+                "`params` is where a composite's params are: name its state something else",
+            ));
+        }
+        node.leaves(&mut vec![k.clone()], &mut leaves);
+    }
+    for (path, source) in leaves {
+        let mut at = vec![key("state")];
+        at.extend(path.iter().map(|k| key(k)));
+        if let Some(bad) = path.iter().find(|k| !crate::flow::is_identifier(k)) {
+            errors.push(Problem::new(
+                at.clone(),
+                Code::BadId,
+                format!("{bad:?} isn't a name"),
+            ));
+        }
+        sources(source, &mut at, &c.params, false, ctx, &mut errors);
+    }
+    if let Some(s) = &c.connected {
+        sources(
+            s,
+            &mut vec![key("connected")],
+            &c.params,
+            false,
+            ctx,
+            &mut errors,
+        );
+    }
+    for (id, action) in &c.actions {
+        let at = vec![key("actions"), key(id)];
+        if !crate::flow::is_identifier(id) {
+            errors.push(Problem::new(
+                at.clone(),
+                Code::BadId,
+                format!("action {id:?} isn't a name"),
+            ));
+        }
+        if action.params.get("type").and_then(Json::as_str) != Some("object") {
+            errors.push(Problem::new(
+                join(&at, "params"),
+                Code::Invalid,
+                "an action's params are an object schema",
+            ));
+        }
+        match (&action.forward, &action.flow) {
+            (Some(f), None) => {
+                let mut here = join(&at, "forward");
+                here.push(key("target"));
+                sources(&f.target, &mut here, &c.params, true, ctx, &mut errors);
+                match f.target.literal() {
+                    Some(t) => {
+                        let conn = t.get("conn").and_then(Json::as_str).or(t.as_str());
+                        match conn {
+                            Some(conn) if conn == c.id => errors.push(Problem::new(
+                                here.clone(),
+                                Code::Invalid,
+                                "an action can't forward to its own composite",
+                            )),
+                            Some(conn)
+                                if !ctx.conns.contains(conn)
+                                    && !ctx.composites.contains_key(conn)
+                                    && conn != crate::core_conn::CORE =>
+                            {
+                                errors.push(Problem::new(
+                                    here.clone(),
+                                    Code::UnknownTarget,
+                                    format!("no connection {conn:?}"),
+                                ));
+                            }
+                            Some(_) => {}
+                            None => errors.push(Problem::new(
+                                here.clone(),
+                                Code::Invalid,
+                                "a target is {conn: <connection ID>}",
+                            )),
+                        }
+                    }
+                    None if f.constraint.is_none() => errors.push(Problem::new(
+                        join(&join(&at, "forward"), "constraint"),
+                        Code::Invalid,
+                        "a target that follows state needs a constraint: {plugin} or {template}",
+                    )),
+                    None => {}
+                }
+                for (name, s) in &f.params {
+                    let mut here = join(&join(&at, "forward"), "params");
+                    here.push(key(name));
+                    sources(s, &mut here, &c.params, true, ctx, &mut errors);
+                }
+            }
+            (None, Some(_)) => errors.push(Problem::new(
+                join(&at, "flow"),
+                Code::Unsupported,
+                "an action that runs an owned flow isn't built yet: use `forward`",
+            )),
+            _ => errors.push(Problem::new(
+                at.clone(),
+                Code::Invalid,
+                "an action has one of `forward` or `flow`",
+            )),
+        }
+    }
+    if !c.id.is_empty() {
+        let instances = ctx
+            .composites
+            .values()
+            .filter(|i| i.template.as_deref() == Some(c.id.as_str()));
+        let broken = compose::broken_instances(
+            &c.params,
+            instances.map(|i| (i.name.as_str(), &i.param_bindings, false)),
+        );
+        if !broken.is_empty() {
+            let list: Vec<String> = broken
+                .iter()
+                .map(|(name, why)| format!("{name:?} ({})", why.join("; ")))
+                .collect();
+            errors.push(Problem::new(
+                vec![key("params")],
+                Code::BadInstance,
+                format!("this change would break {}", list.join(", ")),
+            ));
+        }
+    }
+    Report {
+        errors,
+        warnings: Vec::new(),
+    }
+}
+
+/// A source's expressions compile, and its `{scope}` refs name what's in
+/// scope: `params`, checked against `defs`. In an action, `input` is the
+/// action's params, as a name in expressions.
+fn sources(
+    source: &Source<Json>,
+    here: &mut Vec<PathSegment>,
+    defs: &BTreeMap<String, ParamDef>,
+    _in_action: bool,
+    ctx: &Context<'_>,
+    errors: &mut Vec<Problem>,
+) {
+    source.walk(here, &mut |at, part| match part {
+        Part::Expr(e) => {
+            if let Err(e) = ctx.evaluator.check(e) {
+                errors.push(Problem::new(at.clone(), Code::ExprSyntax, e.message));
+            }
+        }
+        Part::Ref(Ref::Scope { scope, path }) => match scope {
+            ScopeName::Params => {
+                if let Some((code, message)) = crate::binding::scope_problem(*scope, path, defs) {
+                    errors.push(Problem::new(at.clone(), code, message));
+                }
+            }
+            other => errors.push(Problem::new(
+                at.clone(),
+                Code::NotInScope,
+                format!("{:?} isn't in scope here", other.as_str()),
+            )),
+        },
+        _ => {}
+    });
+}
+
+/// A binding's expressions compile.
+fn syntax(
+    source: &Source<Json>,
+    here: &mut Vec<PathSegment>,
+    ctx: &Context<'_>,
+    errors: &mut Vec<Problem>,
+) {
+    source.walk(here, &mut |at, part| {
+        if let Part::Expr(e) = part
+            && let Err(e) = ctx.evaluator.check(e)
+        {
+            errors.push(Problem::new(at.clone(), Code::ExprSyntax, e.message));
+        }
+    });
+}
+
+fn key(k: &str) -> PathSegment {
+    PathSegment::Key(k.to_owned())
+}
+
+fn join(at: &[PathSegment], k: &str) -> Vec<PathSegment> {
+    let mut out = at.to_vec();
+    out.push(key(k));
+    out
+}

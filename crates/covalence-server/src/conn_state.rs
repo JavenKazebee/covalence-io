@@ -70,6 +70,24 @@ impl App {
             values.push((at.key("name"), Value::from(c.alias.as_str())));
             values.push((at.key("plugin"), Value::from(c.plugin.as_str())));
         }
+        // Composites; their `connected` is a cell (composition spec §6.1).
+        for c in self
+            .entities::<covalence_core::composite::Composite>()
+            .values()
+            .filter(|c| c.runs())
+        {
+            let at = conn_path(&c.id);
+            values.push((at.key("alias"), Value::from(c.alias.as_str())));
+            values.push((at.key("name"), Value::from(c.name.as_str())));
+            values.push((
+                at.key("plugin"),
+                Value::from(covalence_core::composite::PLUGIN),
+            ));
+            values.push((at.key("actions"), actions_of(&c.manifest())));
+            if let Some(t) = &c.template {
+                values.push((at.key("template"), Value::from(t.as_str())));
+            }
+        }
         let core = conn_path(core_conn::CORE);
         values.push((core.key("alias"), Value::from(core_conn::CORE)));
         values.push((core.key("name"), Value::from("Covalence")));
@@ -77,6 +95,15 @@ impl App {
         values.push((core.key("connected"), Value::from(true)));
         values.push((core.key("actions"), actions_of(core_conn::manifest())));
         self.set_conn_state(values);
+    }
+
+    /// Forgets what `sys.connections` says of a connection that's gone.
+    pub(crate) fn forget_conn_state(&self, id: &str) {
+        let at = conn_path(id);
+        self.core
+            .shared()
+            .state
+            .mutate(|tree| ((), tree.delete(&at)));
     }
 
     /// A connection's actions, from its plugin's manifest.

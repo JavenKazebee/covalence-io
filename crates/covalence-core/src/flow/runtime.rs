@@ -2962,12 +2962,30 @@ impl RunTask {
                 .get(&conn)
                 .map(|t| t.plugin.clone())
         };
-        let wanted = constraint.map(|c| c.plugin.as_str());
-        if wanted.is_none() || plugin.as_deref() != wanted {
-            return Err(no_target(format!(
-                "connection {conn:?} isn't one of plugin {}'s",
-                wanted.unwrap_or("?")
-            )));
+        match constraint {
+            Some(super::TargetConstraint::Plugin { plugin: wanted })
+                if plugin.as_deref() == Some(wanted.as_str()) => {}
+            Some(super::TargetConstraint::Plugin { plugin: wanted }) => {
+                return Err(no_target(format!(
+                    "connection {conn:?} isn't one of plugin {wanted}'s"
+                )));
+            }
+            // An instance of the template, as `sys.connections` says
+            // (composition spec §6.5).
+            Some(super::TargetConstraint::Template { template }) => {
+                let at = crate::composite::Composite::sys_path(&conn).key("template");
+                let theirs = self.inner.shared.state.value(&at);
+                if theirs.as_ref().and_then(Value::as_str) != Some(template.as_str()) {
+                    return Err(no_target(format!(
+                        "connection {conn:?} isn't an instance of composite {template}"
+                    )));
+                }
+            }
+            None => {
+                return Err(no_target(
+                    "a target that follows state needs a constraint".into(),
+                ));
+            }
         }
         Ok(super::ConnRef { conn })
     }

@@ -15,7 +15,7 @@ Users build bigger things out of smaller ones, and reuse them by giving them par
 
 **Instances take parameters, not overrides.** An instance can't change, add to or remove anything inside its template. Where copies may differ, the template says so with a param, which can hold a whole component or flow (§1.2). If one copy has to differ anywhere else, "Detach" turns it into a plain entity with no link back. That keeps "what does this do?" answerable from one place.
 
-**Markers.** Everything here is **(M9)** ([M9](../milestones/m9-composition.md)) unless marked **(Later)**. Built so far, for flows (§9): params as cells and in scope (§1), flow params (§1.2), `forEach` (§4), the instance chain, its filters, validation and Detach (§5), and batches. Owned flows (§2) are built for plain components, which have one instance, themselves, and no params. Components replace the `layer` and `control_binding` entities that M5 and M8 built (§7.4): the `component` entity, its embedded bindings and `show` are built. Components are templates too: a component with `params`, shown by itself with its defaults or through shown instances, its params as cells at `<home>.params` and in scope in its bindings, helpers and `show`, with `badInstance` and the `409` on delete (§5), and a template's owned flows run per shown instance, whose control input is made inside it. Children (§8) are built, nested to any depth: control mapping and fit, homes under `parts`, params and helpers' cells per child, owned flows per child, the instance chain on control events, `recursiveTemplate` and `tooDeep`, children made of the component a param holds (§1.2), and children with `forEach` over `items`, scrolled by the `scroll` core action (§8.2), and shown instances with `forEach` over `items`, navigated by `{component, item}` (§7.3). Not yet: `forEach` over `targets` for components, lists inside a shown instance's items, Detach for components, composites (§6), and owned flow instances. The UI edits a component's `show` and bindings, saving a binding by putting its component back.
+**Markers.** Everything here is **(M9)** ([M9](../milestones/m9-composition.md)) unless marked **(Later)**. Built so far, for flows (§9): params as cells and in scope (§1), flow params (§1.2), `forEach` (§4), the instance chain, its filters, validation and Detach (§5), and batches. Owned flows (§2) are built for plain components, which have one instance, themselves, and no params. Components replace the `layer` and `control_binding` entities that M5 and M8 built (§7.4): the `component` entity, its embedded bindings and `show` are built. Components are templates too: a component with `params`, shown by itself with its defaults or through shown instances, its params as cells at `<home>.params` and in scope in its bindings, helpers and `show`, with `badInstance` and the `409` on delete (§5), and a template's owned flows run per shown instance, whose control input is made inside it. Children (§8) are built, nested to any depth: control mapping and fit, homes under `parts`, params and helpers' cells per child, owned flows per child, the instance chain on control events, `recursiveTemplate` and `tooDeep`, children made of the component a param holds (§1.2), and children with `forEach` over `items`, scrolled by the `scroll` core action (§8.2), and shown instances with `forEach` over `items`, navigated by `{component, item}` (§7.3). Composites (§6) so far: the entity at `/composites`, templates and instances, state cells, `connected`, `forward` actions and `{template}` constraints. Not yet: `forEach` over `targets` for components, lists inside a shown instance's items, composite actions that run an owned flow, re-emitted events, composites with `forEach`, and the loop guard, Detach for components, composites (§6), and owned flow instances. The UI edits a component's `show` and bindings, saving a binding by putting its component back.
 
 ---
 
@@ -203,21 +203,21 @@ type ForEach = (
 A **composite** is a connection whose definition is a project entity, not a plugin. It has an alias, state, actions and events like any other connection, so nothing downstream knows it's composite. A **composite template** is also the project's own contract for a kind of thing: a component, binding or flow constrained to it works with every instance, whatever devices each one binds (§6.5).
 
 ```ts
-interface Connection {
-  id: string; name: string; alias: string; enabled: boolean;
-  plugin: string;                     // "core.composite" for a composite
-  config: Value;                      // a CompositeDef when plugin is "core.composite" and it's not an instance
-  template?: string;                  // §1: an instance of another composite
-  params?: { [name: string]: Source<Value> };
-  forEach?: ForEach;                  // §4: a collection of composites
-}
-
-interface CompositeDef extends TemplateFields {
-  state?: StateSources;               // a tree of sources: its state at <home>.<path>
-  connected?: Source<boolean>;        // default: true while every connection it reads is connected
+interface Composite extends TemplateFields {   // project entity `composite`, at /composites
+  id: string; name: string; alias: string;
+  enabled?: boolean;                  // default true
+  state?: StateSources;               // a tree of sources: its state at <alias>.<path>
+  connected?: Source<boolean>;        // default: every target param that's bound is connected
   actions?: { [id: string]: CompositeAction };
   events?: { [id: string]: CompositeEvent };
+  // as an instance (§1): template, params, and forEach (§6.4); its body is its template's
 }
+```
+
+- **It's saved at `/composites`,** with every entity's five routes, and listed in `GET /connections` as a connection of plugin `core.composite`, with `template` for an instance ([§11.12](#1112-composites-are-their-own-entity)). Its alias is taken from every other connection's and composite's, and a new connection can't take it.
+- **What `target(t)` reads of it** is at `sys.connections.<id>`, as for any connection: `plugin: "core.composite"`, its `actions`, `template` for an instance, and `connected`, which is its cell. An abstract template isn't a connection: it has no alias in expressions and no state until an instance gives it one.
+
+```ts
 
 type StateSources = { [segment: string]: Source<Value> | StateSources };
 
@@ -240,14 +240,15 @@ interface CompositeEvent {
 ```
 
 ### 6.1 State
-- **Each leaf is a cell** (dataflow §5) at `<home>.<path>`: read-only, journaled with `cause` → what it read, and `stale` while anything it read is.
+- **Each leaf is a cell** (dataflow §5) at `<home>.<path>`: read-only, journaled with `cause` → what it read, and `stale` while anything it read is. A plain object is a branch; one with a source's reserved key is a leaf. `params` can't be a top-level segment: the params' cells are at `<alias>.params.<name>`.
 - `params` is in scope: `tally.program: {expr: "target(params.switcher).program == params.input"}`.
-- **`connected`** is what `target(t).connected` and the UI show.
+- **`connected`** is a cell at `sys.connections.<id>.connected`, which is what `target(t).connected` and the UI show. By default it's whether every target param that's bound reads as connected.
 
 ### 6.2 Actions
 - **`flow`:** invoking the action starts a run of that flow, which the composite owns (§2), with `input` = the action's params, `params` = the composite instance's, and `trigger` = `{kind: "action", conn, call}`. The flow's `outputs` are the action's result, and a failed run is the action's error. `run.started` has `cause` → the `action.requested`, so `why` walks through the composite into the real device's action.
 - **The flow must declare `inputs`** that accept the action's params, and `outputs` that match its `result` (flows §1). Otherwise saving the composite fails (`badAction`). Its concurrency mode applies, per instance.
-- **`forward`:** one action on another target, with params from sources. `params` (the composite's) and `input` (the action's params) are in scope.
+- **`forward`:** one action on another target, with params from sources. `params` (the composite's) and `input` (the action's params) are in scope. A target that follows state needs a constraint, checked when it runs; a literal target that names its own composite is `invalid`. The forwarded request has `cause` → the composite's `action.requested`, the composite's instance as its `instance`, and the same run; its result is the composite action's, and if the gate suppresses it the composite action succeeds with no result.
+- **Every action is typed like a connection's:** a step on a composite, or constrained to its template, is checked against the action's `params` as against a plugin's manifest.
 - **Composite actions are `internal`** (core actions §4). The actions they cause go through the gate themselves, so simulate mode still stops the real device.
 
 ### 6.3 Events
@@ -625,3 +626,9 @@ Why composition works this way, and what was rejected. Keep these notes when the
 - **Rejected:**
   - *`current.<group>` as `{component, item}`:* every reader of `current` and `shown`, and every `when: {nav}` comparison, would learn a second shape for the rare page that repeats.
   - *The item as state the page reads, with one shown component:* two cameras' pages couldn't be up on two decks at once, and each item's helpers and owned flows would share one home.
+
+### 11.12 Composites are their own entity
+- **Decided:** a composite is a project entity, `composite`, saved at `/composites` with flat fields (`alias`, `params`, `state`, `connected`, `actions`), and listed with the connections as plugin `core.composite` (§6).
+- **Why:** it's defined, validated, edited and deleted like the project's other entities, with batches, `badInstance` on its template and `409` on deleting a template with instances, which plugin connections have none of. Listing it with the connections keeps "nothing downstream knows it's composite" true for pickers and targets.
+- **Rejected:**
+  - *A connection with `plugin: "core.composite"` and the definition in `config`:* connections are registered with the plugin host and have no update or delete, so every one of those would need a special case, and `config` would hold a second schema the connection API doesn't check.

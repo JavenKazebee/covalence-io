@@ -447,11 +447,12 @@ impl ConnRef {
 }
 
 /// What a target that follows state must be (plugin protocol spec §13.9): a connection
-/// of this plugin.
+/// of this plugin, or an instance of this composite template (composition spec §6.5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TargetConstraint {
-    pub plugin: String,
+#[serde(untagged, deny_unknown_fields)]
+pub enum TargetConstraint {
+    Plugin { plugin: String },
+    Template { template: String },
 }
 
 /// One step of a flow's body. On the wire the common fields and the

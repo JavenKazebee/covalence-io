@@ -143,6 +143,7 @@ const KINDS: &[&dyn Referrers] = &[
     &Of::<Component>(PhantomData),
     &Of::<Flow>(PhantomData),
     &Of::<Variable>(PhantomData),
+    &Of::<covalence_core::composite::Composite>(PhantomData),
 ];
 
 /// One entity type, without its type parameter, so they fit in a list.

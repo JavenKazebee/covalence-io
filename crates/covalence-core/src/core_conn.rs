@@ -88,6 +88,8 @@ pub fn manifest() -> &'static Manifest {
 /// One `core` action, dispatched by the gate.
 #[derive(Clone, Debug)]
 pub struct CoreCall {
+    /// `core`, or a composite connection (composition spec §6).
+    pub conn: String,
     /// Whose request it was: a run, the API, a user.
     pub origin: Origin,
     pub run: Option<String>,
@@ -99,9 +101,17 @@ pub struct CoreCall {
 
 pub type CoreResult = Result<Option<Value>, ProtocolError>;
 
-/// Carries out `core` actions: the server, which owns surfaces and flows.
+/// Carries out `core` actions: the server, which owns surfaces and flows,
+/// and the composite connections it keeps (composition spec §6).
 pub trait CoreActions: Send + Sync + 'static {
     fn invoke(&self, call: CoreCall) -> Pin<Box<dyn Future<Output = CoreResult> + Send + '_>>;
+
+    /// Whether `conn` is a connection it carries out, beside `core`: a
+    /// composite. Its actions are `internal`.
+    fn handles(&self, conn: &str) -> bool {
+        let _ = conn;
+        false
+    }
 }
 
 /// An error with the spec's name for it (`unknownComponent`, `doesNotFit`) in

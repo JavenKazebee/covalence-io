@@ -109,7 +109,7 @@ impl App {
     /// list can't be evaluated: its items stay as they were.
     fn list_now(&self, list: &List) -> Option<(ListItems, BTreeSet<StatePath>)> {
         let shared = self.core.shared();
-        let aliases = crate::alias_map(&self.conns());
+        let aliases = self.aliases();
         let named: Vec<(String, StatePath)> = list
             .outer
             .iter()

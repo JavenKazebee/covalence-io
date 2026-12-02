@@ -81,6 +81,10 @@ impl CoreActions for AppCore {
                     "shutting down",
                 ));
             };
+            // A composite's action (composition spec §6.2).
+            if call.conn != covalence_core::core_conn::CORE {
+                return app.invoke_composite(call).await;
+            }
             let json = to_json(&call.params);
             match call.action.as_str() {
                 "navigate" => {
@@ -220,5 +224,11 @@ impl CoreActions for AppCore {
                 )),
             }
         })
+    }
+
+    fn handles(&self, conn: &str) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|app| app.composite_ids().contains(conn))
     }
 }

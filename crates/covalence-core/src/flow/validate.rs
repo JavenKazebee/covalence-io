@@ -1207,12 +1207,20 @@ impl<'a> Validation<'a> {
                             self.error(
                                 at("constraint"),
                                 Code::Invalid,
-                                "a target that follows state needs a constraint: {plugin}".into(),
+                                "a target that follows state needs a constraint: {plugin} or {template}".into(),
                             );
                             return;
                         };
-                        let Some(manifest) = self.manifest_of_plugin(&c.plugin, at("constraint"))
-                        else {
+                        let manifest = match c {
+                            super::TargetConstraint::Plugin { plugin } => {
+                                self.manifest_of_plugin(plugin, at("constraint"))
+                            }
+                            // Typed by the template's actions (composition spec §6.5).
+                            super::TargetConstraint::Template { template } => {
+                                self.manifest_of(template, at("constraint"))
+                            }
+                        };
+                        let Some(manifest) = manifest else {
                             return;
                         };
                         manifest

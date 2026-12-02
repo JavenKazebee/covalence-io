@@ -82,6 +82,7 @@ use serde::{Deserialize, Serialize};
 
 mod api;
 mod batch;
+mod composites;
 mod conn_state;
 mod core_actions;
 mod devices;
@@ -319,6 +320,9 @@ pub struct App {
     /// The shown components each component last applied as, by its ID:
     /// itself, or a shown instance's items (composition spec §4).
     shown_before: Mutex<BTreeMap<ComponentId, Vec<ComponentId>>>,
+    /// Composite connections, instances with their templates' bodies
+    /// (composition spec §6).
+    composites: RwLock<BTreeMap<String, covalence_core::composite::Composite>>,
 }
 
 impl App {
@@ -366,10 +370,38 @@ impl App {
             .map(|b| (b.id.clone(), b))
             .collect();
         let variables = load_kind::<Variable>(&store)?;
+        // Composites are kept with their templates' bodies (composition spec §6).
+        let stored_composites = load_kind::<covalence_core::composite::Composite>(&store)?;
+        let composites: BTreeMap<String, covalence_core::composite::Composite> = stored_composites
+            .values()
+            .map(|c| (c.id.clone(), c.filled(&stored_composites)))
+            .collect();
+        let mut aliases = alias_map(&conns);
+        let mut targets = target_views(&conns);
+        for c in composites.values().filter(|c| c.runs()) {
+            aliases.insert(c.alias.clone(), c.id.clone());
+            targets.push(TargetView {
+                conn: c.id.clone(),
+                plugin: covalence_core::composite::PLUGIN.into(),
+            });
+        }
         // Variables come back before any trigger is armed (dataflow §6):
         // persisted values first, so reducers resume from them, then cells.
         let dataflow = Arc::new(Dataflow::start(core.shared()));
-        dataflow.set_aliases(alias_map(&conns));
+        dataflow.set_aliases(aliases.clone());
+        for c in composites.values() {
+            let (params, cells) = c.cells();
+            dataflow.replace(
+                &covalence_core::compose::param_prefix(&c.id, None),
+                params,
+                None,
+            );
+            dataflow.replace(
+                &covalence_core::composite::Composite::cell_prefix(&c.id),
+                cells,
+                None,
+            );
+        }
         variables::restore(core.shared(), &store, &variables);
         for var in variables.values() {
             if let Some(cell) = var.cell() {
@@ -411,7 +443,7 @@ impl App {
             }
         }
         let surfaces = Surfaces::new(core.shared().clone(), Timing::default());
-        surfaces.set_aliases(alias_map(&conns));
+        surfaces.set_aliases(aliases.clone());
         for component in components.values().flat_map(Component::shown_all) {
             surfaces.set_component(component.clone())?;
         }
@@ -447,8 +479,8 @@ impl App {
                 evaluator.clone(),
             );
             dataflow.set_actions(Arc::new(AppActions(app.clone())));
-            runtime.set_aliases(alias_map(&conns));
-            runtime.set_targets(target_views(&conns));
+            runtime.set_aliases(aliases.clone());
+            runtime.set_targets(targets.clone());
             runtime.set_read_only(variables::read_only(&variables));
             runtime.set_cells(dataflow.clone());
             for flow in flows.values() {
@@ -499,6 +531,7 @@ impl App {
                 dataflow,
                 shown_on: Mutex::new(shown_on),
                 list_reads: RwLock::default(),
+                composites: RwLock::new(composites),
                 shown_before: Mutex::new(shown_before),
             }
         });
@@ -558,7 +591,7 @@ impl App {
     /// Evaluates an expression against live state, for the editor's preview.
     /// Blocks for up to the evaluation time limit.
     pub fn evaluate(&self, source: &str, trigger: Option<&Value>) -> expr::Evaluation {
-        let aliases = alias_map(&self.conns());
+        let aliases = self.aliases();
         let mut scope = expr::Scope::new(&self.core.shared().state, &aliases);
         scope.trigger = trigger;
         expr::Evaluator::evaluate(self.evaluator.as_ref(), source, &scope)
@@ -666,13 +699,16 @@ impl App {
 
     /// Tells the runtime the current aliases, after a connection changes.
     pub(crate) fn sync_aliases(&self) {
-        let conns = self.conns();
-        let aliases = alias_map(&conns);
+        let aliases = self.aliases();
+        let mut targets = target_views(&self.conns());
+        targets.extend(self.composite_ids().into_iter().map(|conn| TargetView {
+            conn,
+            plugin: covalence_core::composite::PLUGIN.into(),
+        }));
         self.surfaces.set_aliases(aliases.clone());
         self.dataflow.set_aliases(aliases.clone());
         self.runtime.set_aliases(aliases);
-        self.runtime.set_targets(target_views(&conns));
-        drop(conns);
+        self.runtime.set_targets(targets);
         self.publish_conns();
     }
 
@@ -689,6 +725,10 @@ impl App {
             .iter()
             .map(|(id, c)| (id.clone(), c.alias.clone()))
             .collect();
+        // Composites, under their aliases (composition spec §6).
+        for c in read(&self.composites).values().filter(|c| c.runs()) {
+            roots.insert(c.id.clone(), c.alias.clone());
+        }
         roots.insert(STATE_ROOT.into(), STATE_ROOT.into());
         roots.insert(VARS_ROOT.into(), VARS_ROOT.into());
         roots.insert(surface::STATE_ROOT.into(), surface::STATE_ROOT.into());
@@ -705,6 +745,7 @@ impl App {
     pub(crate) fn conn_ids(&self) -> BTreeSet<ConnId> {
         let mut ids: BTreeSet<ConnId> = self.conns().keys().cloned().collect();
         ids.insert(covalence_core::core_conn::CORE.into());
+        ids.extend(self.composite_ids());
         ids
     }
 
@@ -768,7 +809,12 @@ impl App {
         if !is_valid_alias(&alias) {
             return Err(AddError::InvalidAlias(alias));
         }
-        if self.conn_by_alias(&alias).is_some() {
+        if self.conn_by_alias(&alias).is_some()
+            || self
+                .entities::<covalence_core::composite::Composite>()
+                .values()
+                .any(|c| c.alias == alias)
+        {
             return Err(AddError::AliasTaken(alias));
         }
         let Some(spec) = self.plugins.iter().find(|p| p.id == plugin) else {
