@@ -22,7 +22,7 @@ All live values in the system share one namespace.
 |---|---|---|
 | `<alias>` | A connection, named by its user-chosen alias | `pp.timers.countdown.remaining` |
 | `vars` | User variables: writable, or **(M8)** computed and accumulated cells ([dataflow §6](dataflow.md)) | `vars.serviceStarted` |
-| `sys` | The core | `sys.time.now`, `sys.node.role`, `sys.timecode.frames` |
+| `sys` | The core | `sys.time.now`, `sys.node.role`, `sys.timecode.frames`; **(M9)** `sys.connections.<id>`, what `target(t)` reads of each connection ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)) |
 | `surface` | Surfaces, their navigation and their controls' input state | `surface.fohDeck.current.main`, `surface.fohDeck.controls.k0.pressed` |
 | `component` | Per-component state: parameters, helper values, children and owned flows' status. **(M9)** Replaces the `layer` root, which replaced M5's `page` | `component.cameraA.controls.dial1.position` |
 | `flow` | Flow and run status | `flow.preService.running`, `flow.preService.lastRun.status` |

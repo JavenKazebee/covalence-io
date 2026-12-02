@@ -5,6 +5,7 @@
 // Natives:
 //   read(id, key) -> "m" (missing) | "b<id>" (a branch node) | "l<json>" (a leaf)
 //   keys(id)      -> a JSON array of the keys directly below a node
+//   conn(id, alias) -> the node ID of a connection's state root
 (function (g) {
   "use strict";
 
@@ -125,7 +126,8 @@
     return p === undefined ? undefined : JSON.stringify(p);
   };
 
-  return function setup(read, keys, roots, trigger, input, names) {
+  return function setup(natives, keys, roots, trigger, input, names) {
+    const { read, conn } = natives;
     // A read-only view of a state node. Children are cached, so the same path
     // gives the same object within one evaluation.
     const node = (id) => {
@@ -176,9 +178,66 @@
     for (const [name, value] of Object.entries(values)) {
       if (!(name in g)) constant(name, freezeAll(value));
     }
+    const rootIds = JSON.parse(roots);
+
+    // `target(t)`: a read-only view of a connection's state, with `alias`,
+    // `name`, `plugin`, `connected` and `supports(action)` from
+    // `sys.connections.<id>` (plugin protocol spec §13.9). `t` is a target,
+    // `{conn}`, or a connection's ID or alias. One that names nothing, or
+    // isn't set, reads as disconnected, with no state.
+    const nowhere = new Proxy(
+      {},
+      {
+        get: (_, k) => (k === "connected" ? false : k === "supports" ? () => false : undefined),
+        has: (_, k) => k === "connected" || k === "supports",
+        set: readOnly,
+        defineProperty: readOnly,
+        deleteProperty: readOnly,
+      },
+    );
+    const sys = node(rootIds.sys);
+    const target = (t) => {
+      let id = typeof t === "string" ? t : t !== null && typeof t === "object" ? t.conn : undefined;
+      if (typeof id !== "string") return nowhere;
+      const conns = sys.connections;
+      if (conns === undefined) return nowhere;
+      let info = conns[id];
+      if (info === undefined) {
+        id = Object.keys(conns).find((k) => conns[k].alias === id);
+        info = id === undefined ? undefined : conns[id];
+      }
+      if (info === undefined) return nowhere;
+      const state = node(conn(id, info.alias));
+      const meta = {
+        alias: () => info.alias,
+        name: () => info.name,
+        plugin: () => info.plugin,
+        connected: () => info.connected === true,
+        supports: () => (action) => {
+          const actions = info.actions;
+          return actions !== undefined && Array.prototype.includes.call(actions, action);
+        },
+      };
+      return new Proxy(
+        {},
+        {
+          get: (_, k) => (typeof k === "string" && Object.hasOwn(meta, k) ? meta[k]() : state[k]),
+          has: (_, k) => (typeof k === "string" && Object.hasOwn(meta, k)) || k in state,
+          ownKeys: () => Reflect.ownKeys(state),
+          getOwnPropertyDescriptor: (_, k) => Reflect.getOwnPropertyDescriptor(state, k),
+          set: readOnly,
+          defineProperty: readOnly,
+          deleteProperty: readOnly,
+          setPrototypeOf: readOnly,
+          preventExtensions: readOnly,
+        },
+      );
+    };
+    constant("target", target);
+
     // An alias that is already a global name (`Math`, `clamp`, `steps`) is
     // left out rather than hiding the global.
-    for (const [name, id] of Object.entries(JSON.parse(roots))) {
+    for (const [name, id] of Object.entries(rootIds)) {
       if (!(name in g)) constant(name, node(id));
     }
     return out;

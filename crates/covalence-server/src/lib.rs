@@ -82,6 +82,7 @@ use serde::{Deserialize, Serialize};
 
 mod api;
 mod batch;
+mod conn_state;
 mod core_actions;
 mod devices;
 mod entity;
@@ -507,6 +508,8 @@ impl App {
                 tracing::error!("cannot list children's items: {e}");
             }
         }
+        conn_state::spawn(&app);
+        app.publish_conns();
         lists::spawn(&app);
         variables::spawn_persisting(&app);
         devices::spawn(&app);
@@ -531,6 +534,9 @@ impl App {
         }
         let conns: Vec<Connection> = self.conns().values().cloned().collect();
         for conn in conns {
+            if let Some(manifest) = self.manifest(&conn.plugin).await {
+                self.publish_actions(&conn.id, &manifest);
+            }
             if let Err(e) = host.create_connection(&conn.id, conn.create_params()).await {
                 tracing::error!(alias = %conn.alias, "cannot create connection: {e}");
             }
@@ -666,6 +672,8 @@ impl App {
         self.dataflow.set_aliases(aliases.clone());
         self.runtime.set_aliases(aliases);
         self.runtime.set_targets(target_views(&conns));
+        drop(conns);
+        self.publish_conns();
     }
 
     fn conn_by_alias(&self, alias: &str) -> Option<Connection> {
@@ -673,8 +681,8 @@ impl App {
     }
 
     /// Every state root the API shows, by its key in the state tree: each
-    /// connection's ID under its alias, and the core's `flow`, `vars` and
-    /// `surface` roots.
+    /// connection's ID under its alias, and the core's `flow`, `vars`,
+    /// `surface`, `component` and `sys` roots.
     pub(crate) fn state_roots(&self) -> BTreeMap<ConnId, String> {
         let mut roots: BTreeMap<ConnId, String> = self
             .conns()
@@ -687,6 +695,8 @@ impl App {
         // Component-scoped helpers' values (surfaces spec §3).
         let component = covalence_core::source::Root::Component.as_str();
         roots.insert(component.into(), component.into());
+        // What the core knows of each connection (plugin protocol spec §13.9).
+        roots.insert("sys".into(), "sys".into());
         roots
     }
 
@@ -788,6 +798,7 @@ impl App {
             .map_err(AddError::Store)?;
         write(&self.conns).insert(conn.id.clone(), conn.clone());
         self.sync_aliases();
+        self.publish_actions(&conn.id, &manifest);
 
         // The connection stays registered even if the host rejects it, so it is
         // retried after a host restart; report the failure all the same.

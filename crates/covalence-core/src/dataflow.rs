@@ -1585,6 +1585,29 @@ impl Turn<'_> {
                         tracing::warn!(cell = %id, "a sink's target gave no connection; nothing sent");
                         continue;
                     };
+                    // A target that follows state must be of the plugin its
+                    // constraint names, as `sys.connections` says (plugin
+                    // protocol spec §13.9).
+                    if let Some(plugin) = action
+                        .constraint
+                        .as_ref()
+                        .and_then(|c| c.get("plugin"))
+                        .and_then(Json::as_str)
+                    {
+                        let at = StatePath::new(
+                            "sys",
+                            vec![
+                                covalence_protocol::state::PathSegment::Key("connections".into()),
+                                covalence_protocol::state::PathSegment::Key(target.conn.clone()),
+                                covalence_protocol::state::PathSegment::Key("plugin".into()),
+                            ],
+                        );
+                        let theirs = self.state.value(&at);
+                        if theirs.as_ref().and_then(Value::as_str) != Some(plugin) {
+                            tracing::warn!(cell = %id, conn = %target.conn, "a sink's target isn't a {plugin} connection; nothing sent");
+                            continue;
+                        }
+                    }
                     let mut params: Vec<(Value, Value)> = Vec::new();
                     let mut failed = false;
                     for (name, s) in &action.params {

@@ -29,6 +29,18 @@ fn check_at(schema: &Value, value: &Value, at: &mut Path, out: &mut Vec<Mismatch
         })
     };
     let where_ = describe(at);
+    // A target, in ID form (plugin protocol spec §13.9).
+    if schema.get("kind").and_then(Value::as_str) == Some("target") {
+        let ok = value
+            .as_object()
+            .is_some_and(|o| o.len() == 1 && o.get("conn").is_some_and(Value::is_string));
+        if !ok {
+            fail(format!(
+                "{where_} must be a target: {{conn: <connection ID>}}"
+            ));
+        }
+        return;
+    }
     match schema.get("type").and_then(Value::as_str) {
         Some("object") => {
             let Some(obj) = value.as_object() else {

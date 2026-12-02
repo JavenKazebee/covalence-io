@@ -57,7 +57,7 @@ Users build bigger things out of smaller ones, and reuse them by parameters, nev
 - [ ] "Detach", for every kind. Flows have it: `POST /flows/{id}/detach`.
 
 ### Phase 3: Template kinds (Rust)
-- [ ] `target(t)` in expressions (`.alias`, `.name`, `.plugin`, `.connected`, `.supports(action)` and the connection's state), `kind: "target"` in state schemas, and constraints on sinks' targets ([plugin protocol §13.9](../specs/plugin-protocol.md#139-dynamic-targets-proposed)). Composites read their parts through `target()`.
+- [x] `target(t)` in expressions (`.alias`, `.name`, `.plugin`, `.connected`, `.supports(action)` and the connection's state), `kind: "target"` in state schemas, and constraints on sinks' targets ([plugin protocol §13.9](../specs/plugin-protocol.md#139-dynamic-targets-proposed)). Composites read their parts through `target()`. What it reads of each connection is state at `sys.connections.<id>`; a `{template}` constraint comes with composites.
 - [ ] **Composites:** plugin `core.composite`: `params`, state cells, `connected`, `forward` and owned-flow actions, re-emitted events, `{template}` constraints and selectors. Causation through composite actions and events; `cycle`, the loop guard and `tooDeep`. Collections through `forEach`, each item accepted by `{template}`.
 - [x] **Flows:** flow templates and instances, with `forEach`. An instance runs its template's steps with its identity; each `forEach` item runs as `<instance>[<key>]`. The UI lists instances but can't edit them yet (Phase 6).
 

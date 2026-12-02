@@ -458,3 +458,61 @@ fn bench() {
         eprintln!("{label:>16}: {each:?} per evaluation");
     }
 }
+
+/// `target(t)` (plugin protocol spec §13.9): a connection's state, with
+/// what `sys.connections.<id>` says of it.
+#[test]
+fn target_views_a_connection_by_id_or_alias() {
+    let live = state();
+    let meta = Meta {
+        ts: 1,
+        seq: 2,
+        quality: Quality::Good,
+        source: Source::Core,
+    };
+    live.mutate(|tree| {
+        let info = map(vec![
+            ("alias", "vh".into()),
+            ("name", "vh".into()),
+            ("plugin", "io.covalence.videohub".into()),
+            ("connected", true.into()),
+            ("actions", Value::Array(vec!["route".into()])),
+        ]);
+        ((), tree.set(&sp("sys", &["connections", VH]), &info, &meta))
+    });
+    let aliases = aliases();
+    let scope = Scope::new(&live, &aliases);
+    let engine = QuickJs::default();
+    let v = |source: &str| eval_in(&engine, source, &scope).value.unwrap();
+    assert_eq!(
+        v(&format!("target({{conn: '{VH}'}}).outputs[1].source")),
+        Some(Value::from(3))
+    );
+    assert_eq!(
+        v("target('vh').plugin"),
+        Some("io.covalence.videohub".into())
+    );
+    assert_eq!(
+        v(
+            "[target('vh').connected, target('vh').supports('route'), target('vh').supports('take')]"
+        ),
+        Some(Value::Array(vec![true.into(), true.into(), false.into()]))
+    );
+    // Not set, or naming nothing: disconnected, with no state.
+    assert_eq!(
+        v("[target(undefined).connected, target('nope').outputs, target(null).supports('route')]"),
+        Some(Value::Array(vec![false.into(), Value::Nil, false.into()]))
+    );
+    // Reads are tracked under the alias, so it follows the device.
+    let reads = eval_in(&engine, "target('vh').outputs[0].source", &scope).reads;
+    assert!(
+        reads.text.contains("vh.outputs[0].source"),
+        "{:?}",
+        reads.text
+    );
+    assert!(
+        eval_in(&engine, "target('vh').alias = 'x'", &scope)
+            .value
+            .is_err()
+    );
+}

@@ -1990,8 +1990,12 @@ async fn children_nest_and_pass_their_params_down() {
             .eventually(WAIT, &armed, || server.value(&armed))
             .await;
     }
-    let problems = server.get("/components/problems").await;
-    assert_eq!(problems, json!([]), "{problems}");
+    // The re-expanded bindings settle without problems.
+    server
+        .eventually(WAIT, "no problems", || async {
+            (server.get("/components/problems").await == json!([])).then_some(())
+        })
+        .await;
 }
 
 /// composition spec §1.2: a "Camera strip" whose record key is a param of

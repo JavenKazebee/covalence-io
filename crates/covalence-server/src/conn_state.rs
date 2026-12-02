@@ -1,0 +1,112 @@
+//! What expressions know of each connection: `sys.connections.<id>`, with
+//! its `alias`, `name`, `plugin`, `actions` and whether it's `connected`,
+//! which `target(t)` reads (plugin protocol spec §13.9). The core writes it
+//! when connections and manifests change, and when a connection reports its
+//! status.
+
+use std::sync::Arc;
+
+use covalence_core::clock;
+use covalence_core::core_conn;
+use covalence_core::journal::Record;
+use covalence_core::state::{Meta, Quality, Source, StatePath};
+use covalence_protocol::Value;
+use covalence_protocol::connection::ConnStatusKind;
+use covalence_protocol::plugin::Manifest;
+use covalence_protocol::state::PathSegment;
+use tokio::sync::broadcast;
+
+use crate::App;
+
+/// `sys.connections.<id>`.
+fn conn_path(id: &str) -> StatePath {
+    StatePath::new(
+        "sys",
+        vec![
+            PathSegment::Key("connections".into()),
+            PathSegment::Key(id.to_owned()),
+        ],
+    )
+}
+
+fn actions_of(manifest: &Manifest) -> Value {
+    Value::Array(
+        manifest
+            .actions
+            .iter()
+            .map(|a| Value::from(a.id.as_str()))
+            .collect(),
+    )
+}
+
+impl App {
+    /// Writes values under connections' `sys.connections.<id>`.
+    fn set_conn_state(&self, values: Vec<(StatePath, Value)>) {
+        let shared = self.core.shared();
+        let meta = Meta {
+            ts: clock::epoch_ms(),
+            seq: shared.journal.last_seq().unwrap_or(0),
+            quality: Quality::Good,
+            source: Source::Core,
+        };
+        shared.state.mutate(|tree| {
+            let mut dirty = covalence_core::state::Dirty::new();
+            for (path, value) in &values {
+                if tree.value(path).as_ref() != Some(value) {
+                    dirty.extend(tree.set(path, value, &meta));
+                }
+            }
+            ((), dirty)
+        });
+    }
+
+    /// Every connection's alias, name and plugin, and the core's, with its
+    /// actions; the core is always connected.
+    pub(crate) fn publish_conns(&self) {
+        let mut values = Vec::new();
+        for c in self.conns().values() {
+            let at = conn_path(&c.id);
+            values.push((at.key("alias"), Value::from(c.alias.as_str())));
+            values.push((at.key("name"), Value::from(c.alias.as_str())));
+            values.push((at.key("plugin"), Value::from(c.plugin.as_str())));
+        }
+        let core = conn_path(core_conn::CORE);
+        values.push((core.key("alias"), Value::from(core_conn::CORE)));
+        values.push((core.key("name"), Value::from("Covalence")));
+        values.push((core.key("plugin"), Value::from(core_conn::CORE)));
+        values.push((core.key("connected"), Value::from(true)));
+        values.push((core.key("actions"), actions_of(core_conn::manifest())));
+        self.set_conn_state(values);
+    }
+
+    /// A connection's actions, from its plugin's manifest.
+    pub(crate) fn publish_actions(&self, conn: &str, manifest: &Manifest) {
+        self.set_conn_state(vec![(conn_path(conn).key("actions"), actions_of(manifest))]);
+    }
+}
+
+/// Keeps `connected` in step with each connection's reported status.
+pub(crate) fn spawn(app: &Arc<App>) {
+    let weak = Arc::downgrade(app);
+    let mut feed = app.core.shared().journal.subscribe();
+    tokio::spawn(async move {
+        loop {
+            let entry = match feed.recv().await {
+                Ok(entry) => entry,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return,
+            };
+            let Record::ConnStatus(status) = &entry.record else {
+                continue;
+            };
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let connected = matches!(status.status, ConnStatusKind::Ok | ConnStatusKind::Warning);
+            app.set_conn_state(vec![(
+                conn_path(&status.conn).key("connected"),
+                Value::from(connected),
+            )]);
+        }
+    });
+}

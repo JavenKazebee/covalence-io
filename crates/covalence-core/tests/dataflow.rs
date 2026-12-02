@@ -880,3 +880,45 @@ async fn a_select_helper_pages_through_a_list() {
     df.replace("helper:b2/", Vec::new(), None);
     assert_eq!(value(&shared, &page), None);
 }
+
+/// plugin protocol spec §13.9: a sink whose target follows state sends only
+/// to a connection of its constraint's plugin, as `sys.connections` says.
+#[test]
+fn a_sink_sends_only_to_a_target_of_its_constraints_plugin() {
+    let shared = shared();
+    let df = Dataflow::start(&shared);
+    aliases(&df);
+    let sent = Recorder::start(&shared, &df);
+    set(
+        &shared,
+        &path("sys", &["connections", "c1", "plugin"]),
+        Value::from("io.covalence.mixer"),
+    );
+    set(
+        &shared,
+        &var("to"),
+        Value::Map(vec![("conn".into(), "c1".into())]),
+    );
+    df.put(
+        with_sinks(
+            cell("variable:out", var("out"), expr("vars.n")),
+            json!([{ "action": {
+                "target": { "ref": { "root": "vars", "path": ["to"] } },
+                "constraint": { "plugin": "io.covalence.videohub" },
+                "action": "setVolume", "param": "level",
+            } }]),
+        ),
+        None,
+    );
+    set(&shared, &var("n"), Value::from(1));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(sent.sent().is_empty(), "a mixer isn't a videohub");
+    set(
+        &shared,
+        &path("sys", &["connections", "c1", "plugin"]),
+        Value::from("io.covalence.videohub"),
+    );
+    set(&shared, &var("n"), Value::from(2));
+    let all = sent.wait_for(1);
+    assert_eq!(all[0].2, json!({ "level": 2 }));
+}

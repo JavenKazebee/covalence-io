@@ -796,3 +796,51 @@ async fn inputs_calls_and_outputs_over_http() {
 
     server.stop().await;
 }
+
+/// plugin protocol spec §13.9: `target(t)` reads a connection's state and
+/// what `sys.connections` says of it, by ID or alias, and a flow can take
+/// its target from a variable holding one.
+#[tokio::test(flavor = "multi_thread")]
+async fn target_reads_a_connection_named_in_state() {
+    let server = Server::start();
+    let vh = videohub(&server, "vh").await;
+    let connected = format!("sys.connections[\"{vh}\"].connected");
+    server
+        .eventually(WAIT, &connected, || async {
+            (server.value(&connected).await == Some(json!(true))).then_some(())
+        })
+        .await;
+    let out = evaluate(
+        &server,
+        json!({ "source": format!(
+            "[target({{conn: '{vh}'}}).alias, target('vh').plugin, target('vh').supports('route'), target('vh').outputs[1].source === vh.outputs[1].source, target('core').connected, target(vars.none).connected]"
+        ) }),
+    )
+    .await;
+    assert_eq!(
+        out["value"],
+        json!(["vh", "io.covalence.videohub", true, true, true, false]),
+        "{out}"
+    );
+
+    // A target held in a variable, read by a flow.
+    let flow = create(
+        &server,
+        json!({
+            "name": "Pick", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
+            "body": [
+                { "id": "hold", "kind": "set", "path": "vars.hub", "value": format!("({{conn: '{vh}'}})") },
+                { "id": "note", "kind": "set", "path": "vars.plugin", "value": "target(vars.hub).plugin" },
+            ],
+        }),
+    )
+    .await;
+    let run = start(&server, &flow).await;
+    let info = finished(&server, &run).await;
+    assert_eq!(info["status"], "ok", "{info}");
+    assert_eq!(
+        server.value("vars.plugin").await,
+        Some(json!("io.covalence.videohub"))
+    );
+    server.stop().await;
+}

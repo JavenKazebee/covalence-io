@@ -262,6 +262,13 @@ fn setup<'js>(
     .map_err(fail)?;
     let t = tracker.clone();
     let keys = Function::new(ctx.clone(), move |id: u32| t.borrow_mut().keys(id)).map_err(fail)?;
+    // A connection's state root, by ID, read under its alias: `target(t)`
+    // (plugin protocol spec §13.9).
+    let t = tracker.clone();
+    let conn = Function::new(ctx.clone(), move |id: String, alias: String| {
+        t.borrow_mut().node(&alias, StatePath::root(id))
+    })
+    .map_err(fail)?;
 
     let mut roots = serde_json::Map::new();
     let mut t = tracker.borrow_mut();
@@ -294,9 +301,12 @@ fn setup<'js>(
                 .collect(),
         ),
     });
+    let read_and_conn = rquickjs::Object::new(ctx.clone()).map_err(fail)?;
+    read_and_conn.set("read", read).map_err(fail)?;
+    read_and_conn.set("conn", conn).map_err(fail)?;
     setup
         .call((
-            read,
+            read_and_conn,
             keys,
             serde_json::Value::Object(roots).to_string(),
             scope.trigger.map(|v| to_json(v).to_string()),

@@ -613,12 +613,13 @@ mod tests {
                 &bindings(json!({ "recorder": 1, "label": 3, "nope": 1 })),
                 false
             )),
-            [Code::BadInstance, Code::UnknownParam]
+            // `label` isn't a string, `nope` isn't a param, and a target is `{conn}`.
+            [Code::BadInstance, Code::UnknownParam, Code::BadInstance]
         );
         assert_eq!(
             codes(&check_bindings(
                 &d,
-                &bindings(json!({ "recorder": 1, "onTake": { "expr": "vars.f" } })),
+                &bindings(json!({ "recorder": { "conn": "r1" }, "onTake": { "expr": "vars.f" } })),
                 false
             )),
             [Code::TemplateNotLiteral]
