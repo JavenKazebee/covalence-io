@@ -290,21 +290,26 @@ pub(crate) fn place(
 /// child of it on a shown component, at any depth (composition spec §8).
 fn owners(component: &Component, components: &BTreeMap<ComponentId, Component>) -> Vec<Owner> {
     let itself = (!component.is_abstract()).then(|| Owner::of(component));
-    let parts = components
-        .values()
-        .filter(|c| c.show.is_some() && !c.is_abstract())
-        .flat_map(|c| {
-            c.parts
-                .iter()
-                .filter(|p| p.template == component.id)
-                .map(move |p| Owner::part(c, p))
-        });
+    // A shown instance with `forEach` is its items (composition spec §4).
+    let shown = || {
+        components
+            .values()
+            .filter(|c| c.show.is_some() && !c.is_abstract())
+            .flat_map(Component::shown_all)
+    };
+    let parts = shown().flat_map(|c| {
+        c.parts
+            .iter()
+            .filter(|p| p.template == component.id)
+            .map(move |p| Owner::part(c, p))
+    });
     itself
         .into_iter()
         .chain(
             components
                 .values()
                 .filter(|c| c.template.as_deref() == Some(component.id.as_str()))
+                .flat_map(Component::shown_all)
                 .map(Owner::of),
         )
         .chain(parts)

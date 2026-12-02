@@ -24,6 +24,7 @@ use covalence_core::surface::{
     self, ComponentId, ControlDef, ShowError, Surface, SurfaceId, Surfaces,
 };
 use covalence_core::text_path;
+use covalence_protocol::state::PathSegment;
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
 
@@ -93,6 +94,9 @@ struct NavigateBody {
     #[serde(default)]
     group: Option<String>,
     component: Option<ComponentId>,
+    /// One item of a shown component with `forEach`, by key (composition spec §4).
+    #[serde(default)]
+    item: Option<PathSegment>,
 }
 
 /// Navigates one of a surface's navigation groups, `main` by default, to a
@@ -111,14 +115,26 @@ async fn navigate(
         (status, Json(json!({ "error": message, "code": code }))).into_response()
     };
     let group = body.group.as_deref().unwrap_or(surface::MAIN_GROUP);
+    let shown = match &body.component {
+        None => None,
+        Some(c) => match app.shown_id(c, body.item.as_ref()) {
+            Ok(id) => Some(id),
+            Err(message) => {
+                return problem(StatusCode::UNPROCESSABLE_ENTITY, "unknownItem", message);
+            }
+        },
+    };
     match app
         .surfaces()
-        .navigate(&id, group, body.component.as_deref(), origin)
+        .navigate(&id, group, shown.as_deref(), origin)
     {
         Ok(()) => {
             app.surfaces().flush().await;
-            Json(json!({ "surface": id, "group": group, "component": body.component }))
-                .into_response()
+            let mut out = json!({ "surface": id, "group": group, "component": body.component });
+            if let Some(item) = &body.item {
+                out["item"] = json!(item);
+            }
+            Json(out).into_response()
         }
         Err(e @ ShowError::BadGroup(_)) => {
             problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", e.to_string())
@@ -489,17 +505,15 @@ impl EntityKind for Component {
     }
 
     fn unapply(id: &str, app: &App) -> Result<(), SaveError> {
-        app.surfaces.remove_component(id)?;
-        app.dataflow
-            .replace(&compose::param_prefix(id, None), Vec::new(), None);
-        let gone: Vec<String> = read(&app.bindings)
-            .values()
-            .filter(|b| b.component == id)
-            .map(|b| b.id.clone())
-            .collect();
-        for b in &gone {
-            app.remove_binding(b);
-        }
+        // A shown instance with `forEach` goes with its items.
+        let mut ids: Vec<String> = app
+            .shown_before
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)
+            .unwrap_or_default();
+        ids.push(id.to_owned());
+        app.unshow(&ids)?;
         app.forget_component(id);
         // An instance's runs of its template's flows end with it.
         // So do its children's.
@@ -527,7 +541,95 @@ impl App {
     /// template's body: shown or not, its params' cells, its bindings and
     /// their helpers, and its owned flows' homes.
     pub(crate) fn apply_component(&self, component: &Component) -> Result<(), SaveError> {
-        let (app, this) = (self, component);
+        let app = self;
+        // What it shows: itself, or with `forEach`, a component per item
+        // (composition spec §4). Items that are gone stop being shown.
+        let shown = component.shown_all();
+        let now: Vec<String> = shown.iter().map(|c| c.id.clone()).collect();
+        let before = app
+            .shown_before
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(component.id.clone(), now.clone())
+            .unwrap_or_default();
+        let mut gone: Vec<String> = before.into_iter().filter(|id| !now.contains(id)).collect();
+        if !now.contains(&component.id) {
+            gone.push(component.id.clone());
+        }
+        app.unshow(&gone)?;
+        for this in shown {
+            app.show_one(this)?;
+        }
+        let this = component;
+        // So do its flows' homes, and an instance runs its template's
+        // flows (composition spec §2).
+        // Its children, before and after, run their templates' flows.
+        let flows = read(&app.flows).clone();
+        let mut components = read(&app.components).clone();
+        let before: Vec<String> = components
+            .get(&this.id)
+            .map(|c| {
+                c.shown_all()
+                    .iter()
+                    .flat_map(|s| s.parts.iter().map(|p| p.template.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let parts: Vec<String> = this
+            .shown_all()
+            .iter()
+            .flat_map(|s| s.parts.iter().map(|p| p.template.clone()))
+            .collect();
+        components.insert(this.id.clone(), this.clone());
+        let owners: BTreeSet<&str> = [Some(this.id.as_str()), this.template.as_deref()]
+            .into_iter()
+            .flatten()
+            .chain(before.iter().map(String::as_str))
+            .chain(parts.iter().map(String::as_str))
+            .collect();
+        crate::flows::place_owned(&app.runtime, &owners, &flows, &components);
+        Ok(())
+    }
+}
+
+impl App {
+    /// The shown component `navigate {component, item?}` names (core actions
+    /// spec §3.1): the component, or with `forEach`, its item by key. `Err`
+    /// says why there's no such item.
+    pub(crate) fn shown_id(
+        &self,
+        component: &str,
+        item: Option<&PathSegment>,
+    ) -> Result<String, String> {
+        let components = read(&self.components);
+        let Some(c) = components.get(component) else {
+            return Ok(component.to_owned());
+        };
+        match (c.for_each.is_some(), item) {
+            (false, None) => Ok(component.to_owned()),
+            (false, Some(_)) => Err(format!("{:?} has no items: it's shown by itself", c.name)),
+            (true, None) => Err(format!(
+                "{:?} is a shown component per item: name one with `item`",
+                c.name
+            )),
+            (true, Some(key)) => {
+                let id = format!("{component}[{}]", compose::key_text(key));
+                if c.shown_items.iter().any(|s| s.id == id) {
+                    Ok(id)
+                } else {
+                    Err(format!(
+                        "{:?} has no item {}",
+                        c.name,
+                        compose::key_text(key)
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Shows one component: its params' cells, its bindings and their helpers.
+    fn show_one(&self, this: &Component) -> Result<(), SaveError> {
+        let app = self;
         app.surfaces.set_component(this.clone())?;
         app.dataflow.replace(
             &compose::param_prefix(&this.id, None),
@@ -548,28 +650,28 @@ impl App {
             app.sync_helpers_on(&b, &this.slug);
             crate::write(&app.bindings).insert(b.id.clone(), b);
         }
-        // So do its flows' homes, and an instance runs its template's
-        // flows (composition spec §2).
-        // Its children, before and after, run their templates' flows.
-        let flows = read(&app.flows).clone();
-        let mut components = read(&app.components).clone();
-        let before: Vec<String> = components
-            .get(&this.id)
-            .map(|c| c.parts.iter().map(|p| p.template.clone()).collect())
-            .unwrap_or_default();
-        components.insert(this.id.clone(), this.clone());
-        let owners: BTreeSet<&str> = [Some(this.id.as_str()), this.template.as_deref()]
-            .into_iter()
-            .flatten()
-            .chain(before.iter().map(String::as_str))
-            .chain(this.parts.iter().map(|p| p.template.as_str()))
-            .collect();
-        crate::flows::place_owned(&app.runtime, &owners, &flows, &components);
         Ok(())
     }
-}
 
-impl App {
+    /// Stops showing components, by ID: out of resolution, with their
+    /// params' cells, bindings and helpers.
+    fn unshow(&self, ids: &[String]) -> Result<(), SaveError> {
+        for id in ids {
+            self.surfaces.remove_component(id)?;
+            self.dataflow
+                .replace(&compose::param_prefix(id, None), Vec::new(), None);
+            let gone: Vec<String> = read(&self.bindings)
+                .values()
+                .filter(|b| &b.component == id)
+                .map(|b| b.id.clone())
+                .collect();
+            for b in &gone {
+                self.remove_binding(b);
+            }
+        }
+        Ok(())
+    }
+
     /// Takes a binding, by its ID in the running core, out of the core, with
     /// its helpers' cells.
     fn remove_binding(&self, id: &str) {

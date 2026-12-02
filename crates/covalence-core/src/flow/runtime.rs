@@ -253,15 +253,7 @@ impl Owner {
         Owner {
             component: component.id.clone(),
             home: component.home(),
-            chain: component
-                .template
-                .iter()
-                .map(|t| Link {
-                    template: t.clone(),
-                    instance: component.id.clone(),
-                    key: None,
-                })
-                .collect(),
+            chain: component.chain(),
             controls: None,
         }
     }

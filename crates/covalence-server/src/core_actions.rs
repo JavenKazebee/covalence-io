@@ -26,6 +26,8 @@ struct Navigate {
     #[serde(default)]
     group: Option<String>,
     component: Option<String>,
+    #[serde(default)]
+    item: Option<covalence_protocol::state::PathSegment>,
 }
 
 #[derive(Deserialize)]
@@ -87,8 +89,15 @@ impl CoreActions for AppCore {
                         .group
                         .as_deref()
                         .unwrap_or(covalence_core::surface::MAIN_GROUP);
+                    let shown = match &p.component {
+                        None => None,
+                        Some(c) => Some(
+                            app.shown_id(c, p.item.as_ref())
+                                .map_err(|m| error(ErrorCode::InvalidParams, "unknownItem", m))?,
+                        ),
+                    };
                     app.surfaces()
-                        .navigate(&p.surface, group, p.component.as_deref(), call.origin)
+                        .navigate(&p.surface, group, shown.as_deref(), call.origin)
                         .map_err(|e| match e {
                             ShowError::BadGroup(_) => {
                                 error(ErrorCode::InvalidParams, "invalid", e.to_string())
@@ -109,7 +118,15 @@ impl CoreActions for AppCore {
                     // Answers once the surface has been sent its outputs.
                     app.surfaces().flush().await;
                     let component = p.component.map_or(Value::Nil, Value::from);
-                    Ok(Some(Value::Map(vec![("component".into(), component)])))
+                    let mut out = vec![("component".into(), component)];
+                    if let Some(item) = p.item {
+                        let item = match item {
+                            covalence_protocol::state::PathSegment::Key(k) => Value::from(k),
+                            covalence_protocol::state::PathSegment::Index(i) => Value::from(i),
+                        };
+                        out.push(("item".into(), item));
+                    }
+                    Ok(Some(Value::Map(out)))
                 }
                 "inject" => {
                     let p: Inject = params(json)?;

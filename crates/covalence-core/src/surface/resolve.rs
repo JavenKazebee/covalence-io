@@ -327,8 +327,12 @@ impl Resolver {
             // (composition spec §7.3).
             let mut named = vec![("self".to_owned(), self_path.clone())];
             named.extend(component.params_at().map(|p| ("params".to_owned(), p)));
+            // An item of a shown instance with `forEach` sees its item
+            // (composition spec §7.3).
+            let values = component.item_values();
             let scope = Scope {
                 named: &named,
+                values: &values,
                 ..Scope::new(state, &aliases)
             };
             if let Some(on) = &component.shows().on {

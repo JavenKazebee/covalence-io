@@ -20,6 +20,13 @@
             "string",
             "null"
           ]
+        },
+        "item": {
+          "type": [
+            "string",
+            "integer"
+          ],
+          "description": "One item of a shown component with forEach, by key."
         }
       },
       "required": [
@@ -35,6 +42,12 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "item": {
+          "type": [
+            "string",
+            "integer"
           ]
         }
       }

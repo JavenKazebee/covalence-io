@@ -315,6 +315,9 @@ pub struct App {
     /// What each `forEach` child's list read when it was last listed, by
     /// the list's ID (composition spec §8.2).
     list_reads: RwLock<BTreeMap<String, BTreeSet<covalence_core::state::StatePath>>>,
+    /// The shown components each component last applied as, by its ID:
+    /// itself, or a shown instance's items (composition spec §4).
+    shown_before: Mutex<BTreeMap<ComponentId, Vec<ComponentId>>>,
 }
 
 impl App {
@@ -357,6 +360,7 @@ impl App {
         }
         let bindings: BTreeMap<String, ControlBinding> = components
             .values()
+            .flat_map(Component::shown_all)
             .flat_map(Component::runtime_bindings)
             .map(|b| (b.id.clone(), b))
             .collect();
@@ -393,7 +397,11 @@ impl App {
             }
         }
         for b in bindings.values() {
-            if let Some(component) = components.get(&b.component) {
+            if let Some(component) = components
+                .values()
+                .flat_map(Component::shown_all)
+                .find(|c| c.id == b.component)
+            {
                 dataflow.replace(
                     &binding::helper_cell_id(&b.id, ""),
                     helper_cells(b, &component.slug, &shown_on, &surface_entities, None),
@@ -403,7 +411,7 @@ impl App {
         }
         let surfaces = Surfaces::new(core.shared().clone(), Timing::default());
         surfaces.set_aliases(alias_map(&conns));
-        for component in components.values() {
+        for component in components.values().flat_map(Component::shown_all) {
             surfaces.set_component(component.clone())?;
         }
         for surface in surface_entities.values() {
@@ -421,6 +429,13 @@ impl App {
         if let Some(devices) = &devices {
             core.host().io().set_devices(devices.clone());
         }
+        let shown_before: BTreeMap<ComponentId, Vec<ComponentId>> = components
+            .values()
+            .map(|c| {
+                let ids = c.shown_all().iter().map(|s| s.id.clone()).collect();
+                (c.id.clone(), ids)
+            })
+            .collect();
         let app = Arc::new_cyclic(|app: &Weak<App>| {
             core.set_core_actions(Arc::new(core_actions::AppCore(app.clone())));
             core.host()
@@ -483,6 +498,7 @@ impl App {
                 dataflow,
                 shown_on: Mutex::new(shown_on),
                 list_reads: RwLock::default(),
+                shown_before: Mutex::new(shown_before),
             }
         });
         {
@@ -579,7 +595,9 @@ impl App {
             .collect();
         for b in bindings {
             let slug = read(&self.components)
-                .get(&b.component)
+                .values()
+                .flat_map(Component::shown_all)
+                .find(|c| c.id == b.component)
                 .map(|l| l.slug.clone());
             if let Some(slug) = slug {
                 self.sync_helpers_with(&b, &slug, renamed);

@@ -67,6 +67,27 @@ pub struct Component {
     /// app last found them. [`Component::filled`] makes a part of each.
     /// Not stored.
     pub items: BTreeMap<String, ListItems>,
+    /// A shown instance's: one shown component per item (composition spec
+    /// §4, §7.3).
+    pub for_each: Option<compose::ForEach>,
+    /// One item of a shown instance with `forEach`, as the app keeps it
+    /// ([`Component::filled`]). Not stored.
+    pub item: Option<ShownItem>,
+    /// A shown instance with `forEach`: a shown component per item, as the
+    /// app keeps them ([`Component::filled`]). Not stored.
+    pub shown_items: Vec<Component>,
+}
+
+/// What makes a shown component one item of a shown instance with
+/// `forEach` (composition spec §4): its ID is `<instance>[<key>]`, its slug
+/// `<instance's slug>[<key>]`, and its home `component.<slug>.items[<key>]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShownItem {
+    /// The instance with `forEach`.
+    pub of: ComponentId,
+    /// The instance's slug.
+    pub slug: String,
+    pub item: compose::Item,
 }
 
 /// A child (composition spec §8): an instance of a component on some of
@@ -259,6 +280,8 @@ struct Wire {
     children: BTreeMap<String, Child>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     show: Option<Show>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    for_each: Option<compose::ForEach>,
 }
 
 impl TryFrom<Wire> for Component {
@@ -280,6 +303,11 @@ impl TryFrom<Wire> for Component {
             }
         } else if w.controls.is_none() {
             return Err("missing field `controls`".into());
+        } else if w.for_each.is_some() {
+            return Err(
+                "only an instance has `forEach`: it's one shown component per item of its template"
+                    .into(),
+            );
         }
         let mut params = BTreeMap::new();
         let mut param_bindings = BTreeMap::new();
@@ -304,6 +332,7 @@ impl TryFrom<Wire> for Component {
             bindings: w.bindings,
             children: w.children,
             show: w.show,
+            for_each: w.for_each,
             ..Component::default()
         })
     }
@@ -342,6 +371,7 @@ impl From<Component> for Wire {
                 c.children
             },
             show: c.show,
+            for_each: c.for_each,
         }
     }
 }
@@ -433,6 +463,8 @@ impl Component {
             children: template.children.clone(),
             show: self.show.clone(),
             items: self.items.clone(),
+            for_each: self.for_each.clone(),
+            item: self.item.clone(),
             ..Component::default()
         }
     }
@@ -448,15 +480,85 @@ impl Component {
             _ => self.clone(),
         };
         c.lists.clear();
-        let chain: compose::InstanceChain = c
-            .template
+        c.parts.clear();
+        c.shown_items.clear();
+        if let (Some(for_each), None) = (&c.for_each, &c.item) {
+            // A list of its own, whose items are shown components
+            // (composition spec §4, §7.3).
+            let list = List {
+                id: c.id.clone(),
+                home: c.home(),
+                chain: Vec::new(),
+                template: c.template.clone().unwrap_or_default(),
+                for_each: for_each.clone(),
+                outer: None,
+                over: Vec::new(),
+                overflow: Overflow::Clip,
+            };
+            let now = c.items.get(&c.id).cloned().unwrap_or_default();
+            c.shown_items = now
+                .items
+                .iter()
+                .map(|item| {
+                    let key = compose::key_text(&item.key);
+                    let mut shown = Component {
+                        id: format!("{}[{key}]", c.id),
+                        slug: format!("{}[{key}]", c.slug),
+                        item: Some(ShownItem {
+                            of: c.id.clone(),
+                            slug: c.slug.clone(),
+                            item: item.clone(),
+                        }),
+                        for_each: None,
+                        items: BTreeMap::new(),
+                        ..c.clone()
+                    };
+                    shown.expand_children(components);
+                    shown
+                })
+                .collect();
+            c.lists.push(list);
+            return c;
+        }
+        c.expand_children(components);
+        c
+    }
+
+    /// The shown components it is: itself, or with `forEach`, one per item.
+    pub fn shown_all(&self) -> Vec<&Component> {
+        if self.for_each.is_some() && self.item.is_none() {
+            self.shown_items.iter().collect()
+        } else {
+            vec![self]
+        }
+    }
+
+    /// The instances it's made inside: none for a plain component, or its
+    /// instance of its template, with the item's key for an item.
+    pub fn chain(&self) -> compose::InstanceChain {
+        self.template
             .iter()
             .map(|t| compose::Link {
                 template: t.clone(),
-                instance: c.id.clone(),
-                key: None,
+                instance: self.item.as_ref().map_or(&self.id, |i| &i.of).clone(),
+                key: self.item.as_ref().map(|i| i.item.key.clone()),
             })
-            .collect();
+            .collect()
+    }
+
+    /// `item`, `index` and `key` for one item of a shown instance with
+    /// `forEach`: in scope in its params and `show`.
+    pub fn item_values(&self) -> Vec<(String, covalence_protocol::Value)> {
+        self.item
+            .as_ref()
+            .map(|i| i.item.values())
+            .unwrap_or_default()
+    }
+
+    /// Its children at every depth as parts, and lists (composition spec §8).
+    fn expand_children(&mut self, components: &BTreeMap<ComponentId, Component>) {
+        let c = self;
+        let chain = c.chain();
         let controls: BTreeMap<String, String> = c
             .controls
             .iter()
@@ -481,7 +583,6 @@ impl Component {
         );
         c.parts = out.parts;
         c.lists = out.lists;
-        c
     }
 
     /// The `forEach` item input on `control` is made inside, if any: the
@@ -505,22 +606,21 @@ impl Component {
             .max_by_key(|p| p.chain.len());
         match deepest {
             Some(part) => Some(part.chain.clone()),
-            None => self.template.as_ref().map(|t| {
-                vec![compose::Link {
-                    template: t.clone(),
-                    instance: self.id.clone(),
-                    key: None,
-                }]
-            }),
+            None => Some(self.chain()).filter(|c| !c.is_empty()),
         }
     }
 
     /// Its home in the state tree: `component.<slug>` (composition spec §1.1).
+    /// One item of a shown instance with `forEach` is at
+    /// `component.<slug>.items[<key>]` (composition spec §1.1).
     pub fn home(&self) -> StatePath {
-        StatePath::new(
-            crate::source::Root::Component.as_str(),
-            vec![PathSegment::Key(self.slug.clone())],
-        )
+        let root = crate::source::Root::Component.as_str();
+        match &self.item {
+            None => StatePath::new(root, vec![PathSegment::Key(self.slug.clone())]),
+            Some(i) => StatePath::new(root, vec![PathSegment::Key(i.slug.clone())])
+                .key("items")
+                .child(i.item.key.clone()),
+        }
     }
 
     /// Where its bindings, helpers and `show` find `params`: `<home>.params`,
@@ -536,14 +636,18 @@ impl Component {
     /// Its children's params are cells too, at `<child's home>.params`,
     /// reading their container's as `params` (composition spec §8).
     pub fn param_cells(&self) -> Vec<crate::dataflow::CellDef> {
-        if self.show.is_none() || self.is_abstract() {
+        // A shown instance with `forEach` is shown through its items.
+        if self.show.is_none()
+            || self.is_abstract()
+            || (self.for_each.is_some() && self.item.is_none())
+        {
             return Vec::new();
         }
         let mut cells = compose::param_cells(
             &compose::param_prefix(&self.id, None),
             &self.home(),
             &compose::bound(&self.params, &self.param_bindings),
-            &[],
+            &self.item_values(),
         );
         for part in &self.parts {
             let named: Vec<(String, StatePath)> = part
@@ -574,10 +678,12 @@ impl Component {
     /// `<child's ID>/<binding>` and its child's `params` (composition spec §8).
     pub fn runtime_bindings(&self) -> Vec<ControlBinding> {
         let params = self.params_at();
+        // An item's helpers live under its home (composition spec §4).
         let own = self.bindings.iter().map(|b| ControlBinding {
             id: binding_id(&self.id, &b.id),
             component: self.id.clone(),
             params: params.clone(),
+            part: self.item.as_ref().map(|_| (self.home(), b.control.clone())),
             ..b.clone()
         });
         let parts = self.parts.iter().flat_map(|part| {
@@ -909,8 +1015,11 @@ fn instance_problems(component: &Component, ctx: &Context<'_>) -> Vec<Problem> {
             errors.extend(compose::check_bindings(
                 &template.params,
                 &component.param_bindings,
-                false,
+                component.for_each.is_some(),
             ));
+            if let Some(for_each) = &component.for_each {
+                errors.extend(shown_list_problems(for_each, template, ctx.evaluator));
+            }
             errors.extend(choice_problems(
                 template,
                 &component.param_bindings,
@@ -935,6 +1044,67 @@ fn instance_problems(component: &Component, ctx: &Context<'_>) -> Vec<Problem> {
             vec![key("show")],
             Code::Invalid,
             "an instance of a component is shown: one inside another component is a child, written in its container",
+        ));
+    }
+    errors
+}
+
+/// A shown instance with `forEach` (composition spec §4): its list is
+/// `items` of expressions that compile, and its template has no child with
+/// `forEach` of its own.
+fn shown_list_problems(
+    for_each: &compose::ForEach,
+    template: &Component,
+    evaluator: &dyn crate::expr::Evaluator,
+) -> Vec<Problem> {
+    let mut errors = Vec::new();
+    match &for_each.from {
+        compose::ItemsFrom::Items(items) => {
+            items.walk(
+                &mut vec![key("forEach"), key("items")],
+                &mut |at, part| match part {
+                    crate::source::Part::Expr(e) => {
+                        if let Err(e) = evaluator.check(e) {
+                            errors.push(Problem::new(at.clone(), Code::ExprSyntax, e.message));
+                        }
+                    }
+                    crate::source::Part::Ref(crate::source::Ref::Scope { scope, .. }) => {
+                        errors.push(Problem::new(
+                            at.clone(),
+                            Code::NotInScope,
+                            format!(
+                                "{:?} isn't in scope where a shown component's list is",
+                                scope.as_str()
+                            ),
+                        ));
+                    }
+                    _ => {}
+                },
+            );
+        }
+        compose::ItemsFrom::Targets(_) => errors.push(Problem::new(
+            vec![key("forEach"), key("targets")],
+            Code::Unsupported,
+            "a shown component's forEach takes `items` for now",
+        )),
+    }
+    if let Some(k) = &for_each.key
+        && let Err(e) = evaluator.check(k)
+    {
+        errors.push(Problem::new(
+            vec![key("forEach"), key("key")],
+            Code::ExprSyntax,
+            e.message,
+        ));
+    }
+    if template.children.values().any(|c| c.for_each.is_some()) {
+        errors.push(Problem::new(
+            vec![key("forEach")],
+            Code::Unsupported,
+            format!(
+                "{:?} has a child with forEach, and lists inside a shown component's items aren't built yet",
+                template.name
+            ),
         ));
     }
     errors

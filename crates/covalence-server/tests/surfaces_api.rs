@@ -2396,3 +2396,164 @@ async fn a_child_with_for_each_puts_a_key_per_item() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(codes(&body), [(json!(["params"]), "badInstance".into())]);
 }
+
+/// composition spec §4, §7.3: a shown instance with `forEach` is a page per
+/// camera, each with its own params, helpers and owned flows, navigated
+/// by `{component, item}`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shown_instance_with_for_each_is_a_page_per_item() {
+    let server = Server::start();
+    let addr = server.listen().await;
+    let home = create(&server, "/components", "component", deck_page("Home")).await;
+    let template = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Camera page", "controls": keys(15),
+            "params": { "camera": { "type": "string", "required": true } },
+            "bindings": [{
+                "id": "look", "control": "k0",
+                "props": { "label": { "ref": { "scope": "params", "path": ["camera"] } } },
+                "helpers": { "latched": { "use": "toggle" } },
+            }],
+        }),
+    )
+    .await;
+    create(
+        &server,
+        "/flows",
+        "flow",
+        json!({
+            "name": "Pick", "enabled": true, "concurrency": "parallel", "owner": id(&template),
+            "triggers": [{ "kind": "event", "from": { "controls": "k0" }, "event": "press" }],
+            "body": [{ "id": "pick", "kind": "set", "path": "vars.selected", "value": "params.camera" }],
+        }),
+    )
+    .await;
+    let pages = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Cam pages", "template": id(&template), "show": {},
+            "forEach": { "items": { "ref": { "root": "vars", "path": ["cams"] } } },
+            "params": { "camera": { "expr": "item" } },
+        }),
+    )
+    .await;
+    assert_eq!(pages["forEach"]["items"]["ref"]["path"], json!(["cams"]));
+    let deck = create(
+        &server,
+        "/surfaces",
+        "surface",
+        json!({ "name": "FOH deck", "model": "virtual.deck15", "startComponent": id(&home) }),
+    )
+    .await;
+    let mut ws = connect(&addr, id(&deck)).await;
+    send(&mut ws, attach("fohDeck")).await;
+    server
+        .eventually(WAIT, "the deck to attach", || async {
+            (server.value("surface.fohDeck.current.main").await == Some(json!("home")))
+                .then_some(())
+        })
+        .await;
+
+    set_cams(&server, &["Cam A", "Cam B"]).await;
+    let item = |cam: &str, rest: &str| format!("component.camPages.items[\"{cam}\"].{rest}");
+    for cam in ["Cam A", "Cam B"] {
+        let path = item(cam, "params.camera");
+        server
+            .eventually(WAIT, &path, || async {
+                (server.value(&path).await == Some(json!(cam))).then_some(())
+            })
+            .await;
+    }
+
+    // Navigating needs the item, and one the list has.
+    let uri = format!("/surfaces/{}/current", id(&deck));
+    let (status, body) = server.post(&uri, json!({ "component": id(&pages) })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "unknownItem");
+    let (status, body) = server
+        .post(&uri, json!({ "component": id(&pages), "item": "Cam Z" }))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "unknownItem");
+    let (status, body) = server
+        .post(&uri, json!({ "component": id(&pages), "item": "Cam B" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["item"], "Cam B");
+    assert_eq!(
+        server.value("surface.fohDeck.current.main").await,
+        Some(json!("camPages[\"Cam B\"]"))
+    );
+    press_for(&server, &mut ws, "k0", "Cam B", 1.0).await;
+    let latched = item("Cam B", "controls.k0.latched");
+    server
+        .eventually(WAIT, &latched, || async {
+            (server.value(&latched).await == Some(json!(true))).then_some(())
+        })
+        .await;
+    let problems = server.get("/components/problems").await;
+    assert_eq!(problems, json!([]), "{problems}");
+
+    // A flow navigates to the other camera's page with `core`.
+    let go = create(
+        &server,
+        "/flows",
+        "flow",
+        json!({
+            "name": "Go to A", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
+            "body": [{
+                "id": "nav", "kind": "action", "target": { "conn": "core" }, "action": "navigate",
+                "params": { "surface": id(&deck), "component": id(&pages), "item": "Cam A" },
+            }],
+        }),
+    )
+    .await;
+    let info = run_flow(&server, &go).await;
+    assert_eq!(info["status"], "ok", "{info}");
+    press_for(&server, &mut ws, "k0", "Cam A", 2.0).await;
+
+    // Its item leaving the list takes the page away, journaled.
+    set_cams(&server, &["Cam B"]).await;
+    server
+        .eventually(WAIT, "Cam A's page to go", || async {
+            (server.value("surface.fohDeck.current.main").await == Some(Value::Null)).then_some(())
+        })
+        .await;
+    let journal = server
+        .get(&format!(
+            "/journal?from=1&limit=2000&instance={}",
+            id(&pages)
+        ))
+        .await;
+    assert!(
+        journal
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "instance.removed" && e["instance"][0]["key"] == "Cam A"),
+        "{journal}"
+    );
+
+    // Only an instance has `forEach`, and it lists `items`.
+    let (status, body) = server
+        .post(
+            "/components",
+            json!({ "name": "Bad", "controls": [], "forEach": { "items": [] } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = edit(&server, id(&pages), |c| {
+        c["forEach"] = json!({ "targets": { "plugin": "io.covalence.videohub" } });
+    })
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        codes(&body),
+        [(json!(["forEach", "targets"]), "unsupported".into())]
+    );
+}

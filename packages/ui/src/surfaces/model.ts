@@ -88,6 +88,8 @@ export interface Component {
   params?: Record<string, unknown>;
   /** Components on some of its controls, by slug (composition spec §8). */
   children?: Record<string, Child>;
+  /** A shown instance's: a shown component per item (composition spec §4). */
+  forEach?: { items: unknown; key?: string };
 }
 
 /** A component inside another, on some of its controls (composition spec §8). */
