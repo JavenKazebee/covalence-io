@@ -521,6 +521,8 @@ impl Reducer {
     /// Whether `id` (without a version) names a reducer.
     pub fn is_reducer(id: &str) -> bool {
         REDUCERS.contains(&id)
+            || super::definition::lookup(id)
+                .is_some_and(|d| d.kind == super::definition::Kind::Reducer)
     }
 
     /// Reads a reducer from a source's object, `use` included.
@@ -530,7 +532,7 @@ impl Reducer {
             _ => return Err("`use` names a transform".into()),
         };
         let (id, version) = split_use(&name)?;
-        let definition = super::definition::builtin(id)
+        let definition = super::definition::lookup(id)
             .ok_or_else(|| format!("unknown variant `{id}`: no such transform"))?;
         if let Some(v) = version
             && v != definition.version
@@ -608,13 +610,17 @@ impl Reducer {
         Ok(map)
     }
 
-    /// Its definition.
-    pub fn definition(&self) -> &'static super::definition::Definition {
-        super::definition::builtin(&self.id).expect("a parsed reducer has a definition")
+    /// Its definition: a built-in's, or a plugin's or the project's while
+    /// it's loaded.
+    pub fn definition(&self) -> Option<std::sync::Arc<super::definition::Definition>> {
+        super::definition::lookup(&self.id)
     }
 
     /// `toggle@1`: what the kept-state rule compares (dataflow §5.4).
     pub fn name(&self) -> String {
-        self.definition().name()
+        match self.definition() {
+            Some(d) => d.name(),
+            None => self.id.clone(),
+        }
     }
 }

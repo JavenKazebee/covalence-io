@@ -1004,7 +1004,7 @@ impl Turn<'_> {
                 || match &on.event {
                     Some(names) => names.contains(&event.event),
                     None => {
-                        r.definition().steps_on(&event.event)
+                        r.definition().is_some_and(|d| d.steps_on(&event.event))
                             || (control_input && matches!(event.event.as_str(), "turn" | "change"))
                     }
                 };
@@ -1124,7 +1124,11 @@ impl Turn<'_> {
         r: &Reducer,
         events: Vec<(Option<Seq>, StepEvent)>,
     ) -> Option<StatePath> {
-        let d = r.definition();
+        let Some(d) = r.definition() else {
+            tracing::warn!(cell = %id, transform = %r.id, "the transform isn't loaded; the cell keeps its value");
+            return None;
+        };
+        let d = &*d;
         let aliases = self.inner.aliases.clone();
         let scope = Scope {
             values: &def.values,

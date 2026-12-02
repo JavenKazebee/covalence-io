@@ -1,6 +1,6 @@
 # Milestone 9: Composition
 
-- **Status:** In progress: the template primitive is built for flows, components replace layers and own flows, components are templates shown through instances, which run their template's owned flows, components contain children at any depth, a param can hold the component a child is made of, children with `forEach` put a key per item, shown instances with `forEach` a page per item, `target(t)` reads connections named in state, and composites have state, `connected`, `forward` and owned-flow actions, events, `{template}` constraints, `forEach` and the loop guard; Detach for components and composites, and transforms, are next
+- **Status:** In progress: the template primitive is built for flows, components replace layers and own flows, components are templates shown through instances, which run their template's owned flows, components contain children at any depth, a param can hold the component a child is made of, children with `forEach` put a key per item, shown instances with `forEach` a page per item, `target(t)` reads connections named in state, and composites have state, `connected`, `forward` and owned-flow actions, events, `{template}` constraints, `forEach` and the loop guard, and plugins and the project add transforms and plugins components; Detach for components and composites, and the UI, are next
 
 Users build bigger things out of smaller ones, and reuse them by parameters, never by copying ([composition §11.4](../specs/composition.md#114-composite-connections), [composition §11.1](../specs/composition.md#111-reuse-is-by-parameters-never-by-copying-or-overriding), [composition §11.2](../specs/composition.md#112-one-template-primitive-for-three-kinds)):
 - **One template primitive.** Composite connections, components and flows declare `params`, and instances bind them. Binding, scope, identity, validation and Detach are built once, for all three.
@@ -22,8 +22,8 @@ Users build bigger things out of smaller ones, and reuse them by parameters, nev
 - [ ] A "Camera strip" component with a "Tally key" child, inside an instance of a shown component template. The tally follows the strip's camera, which follows the page instance's. `why` on its owned flow's action shows the chain: page instance, strip, key. A component that contains itself can't be saved (`recursiveTemplate`).
 - [x] A child with `forEach` puts a "Tally key" on the next key per camera in a live list, scrolls when there are more cameras than keys, and a press carries `trigger.item`.
 - [ ] A flow template "Recorder watchdog" with a `recorder` param, instanced with `forEach: {targets: {plugin: <recorder sim>}}`, runs once per recorder, including one connected during the test. A `call` to a flow with `inputs` still binds them per run.
-- [ ] A test plugin ships a component and a transform. The component can be placed; the transform runs in the core (it still works with the plugin host stopped) and is named `<plugin id>/<id>`.
-- [ ] A project transform (`project/<slug>`) is defined in the UI and used as a helper.
+- [x] A test plugin ships a component and a transform. The component can be placed; the transform runs in the core (it still works with the plugin host stopped) and is named `<plugin id>/<id>`.
+- [ ] A project transform (`project/<slug>`) is defined in the UI and used as a helper. Built through the API (`surfaces_api`: project transform); the editor is Phase 6.
 - [ ] "Detach" turns an instance of each kind, and a child, into plain entities with no link back, and a `forEach` instance into one entity per current item.
 
 ## Phases
@@ -71,9 +71,9 @@ Users build bigger things out of smaller ones, and reuse them by parameters, nev
 - [x] Children with `forEach`: one item per control of `over`, `item` bound into params, `overflow: "scroll"` with its offset (moved by a `scroll` core action), and `item`, `index` and `key` in `trigger`. Over `items` only; `targets` isn't built.
 
 ### Phase 5: Transforms from plugins and projects (Rust + SDK)
-- [ ] Manifest `transforms` and `components` (plugin protocol §4) in TypeSpec and the SDK; loading transforms into the core's sandbox with type checks; namespacing.
-- [ ] The `transform` project entity.
-- [ ] Manifest `presets` retired.
+- [x] Manifest `transforms` and `components` (plugin protocol §4) in TypeSpec and the SDK; loading transforms into the core's sandbox with type checks; namespacing. Reducers only; a plugin component's inline owned flows aren't built.
+- [x] The `transform` project entity, at `/transforms`.
+- [x] Manifest `presets` retired.
 
 ### Phase 6: UI
 - [ ] One instance panel for every kind: the template it uses, its params form, `forEach`, its live items, "Detach", and where the template is used.

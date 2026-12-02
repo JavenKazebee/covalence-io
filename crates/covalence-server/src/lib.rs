@@ -89,8 +89,10 @@ mod devices;
 mod entity;
 mod flows;
 mod lists;
+mod plugin_content;
 mod plugin_surfaces;
 mod surfaces;
+mod transforms;
 mod ui;
 mod variables;
 mod web_surface;
@@ -323,6 +325,8 @@ pub struct App {
     /// Composite connections, instances with their templates' bodies
     /// (composition spec §6).
     composites: RwLock<BTreeMap<String, covalence_core::composite::Composite>>,
+    /// The project's transforms (dataflow spec §4.4).
+    transforms: RwLock<BTreeMap<String, covalence_core::project_transform::ProjectTransform>>,
     /// The connections each composite last ran as: itself, or its items.
     connection_ids_of: RwLock<BTreeMap<String, Vec<String>>>,
 }
@@ -354,11 +358,34 @@ impl App {
             .collect();
 
         let conns = load(&store, CONNECTION, |c: &Connection| c.id.clone())?;
+        // What plugins shipped, as last loaded, and the project's transforms
+        // load first: entities that use them name them (dataflow spec §4.4).
+        let mut shipped: Vec<plugin_content::Content> = Vec::new();
+        for row in store.entities(plugin_content::ENTITY)? {
+            match serde_json::from_str::<plugin_content::Content>(&row.body) {
+                Ok(content) => {
+                    content.register_transforms();
+                    shipped.push(content);
+                }
+                Err(e) => {
+                    tracing::error!(plugin = %row.id, "a plugin's kept content doesn't read: {e}")
+                }
+            }
+        }
+        let project_transforms =
+            load_kind::<covalence_core::project_transform::ProjectTransform>(&store)?;
+        for t in project_transforms.values() {
+            transforms::register(t);
+        }
         // Flows were validated when they were saved; they aren't checked again
         // here (flow spec §8.4).
         let flows = load_kind::<Flow>(&store)?;
         let surface_entities = load_kind::<Surface>(&store)?;
         let mut components = load_kind::<Component>(&store)?;
+        // Plugins' components can be used as templates and children (composition spec §7).
+        for c in shipped.iter().flat_map(plugin_content::Content::components) {
+            components.insert(c.id.clone(), c);
+        }
         // Instances are kept with their templates' bodies, and children as
         // parts (composition spec §2, §8).
         let stored = components.clone();
@@ -548,6 +575,7 @@ impl App {
                         .collect(),
                 ),
                 composites: RwLock::new(composites),
+                transforms: RwLock::new(project_transforms),
                 shown_before: Mutex::new(shown_before),
             }
         });
@@ -589,6 +617,16 @@ impl App {
             }
             if let Err(e) = host.create_connection(&conn.id, conn.create_params()).await {
                 tracing::error!(alias = %conn.alias, "cannot create connection: {e}");
+            }
+        }
+        // What plugins ship with no code of their own running, once the host
+        // has loaded them (plugin protocol spec §4). Until then, what they
+        // shipped last time is what runs.
+        if self.host_ready(Duration::from_secs(60)).await {
+            for plugin in &self.plugins {
+                if let Some(manifest) = self.manifest(&plugin.id).await {
+                    self.load_plugin_content(plugin, &manifest);
+                }
             }
         }
     }

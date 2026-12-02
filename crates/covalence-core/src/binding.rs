@@ -447,7 +447,10 @@ impl ControlBinding {
                 })
             }
         }
-        let input = reducer.input.is_none() && reducer.definition().steps.input.is_some();
+        let input = reducer.input.is_none()
+            && reducer
+                .definition()
+                .is_some_and(|d| d.steps.input.is_some());
         CellDef {
             named: self.named(),
             journal: match &h.journal {

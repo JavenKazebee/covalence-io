@@ -8,7 +8,7 @@
 //! the definition; [`super::conformance`] checks that they do.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -144,8 +144,8 @@ impl Definition {
 }
 
 /// The built-in definitions, loaded once.
-pub fn builtins() -> &'static BTreeMap<String, Definition> {
-    static LOADED: OnceLock<BTreeMap<String, Definition>> = OnceLock::new();
+pub fn builtins() -> &'static BTreeMap<String, Arc<Definition>> {
+    static LOADED: OnceLock<BTreeMap<String, Arc<Definition>>> = OnceLock::new();
     LOADED.get_or_init(|| {
         let sandbox = Sandbox::with_time(BUILTIN_LOAD_TIME);
         BUILTIN
@@ -154,7 +154,7 @@ pub fn builtins() -> &'static BTreeMap<String, Definition> {
                 let d = Definition::load(&sandbox, source)
                     .unwrap_or_else(|e| panic!("the built-in {id} definition loads: {e}"));
                 assert_eq!(d.id, *id, "{id}.js defines {}", d.id);
-                (d.id.clone(), d)
+                (d.id.clone(), Arc::new(d))
             })
             .collect()
     })
@@ -162,7 +162,74 @@ pub fn builtins() -> &'static BTreeMap<String, Definition> {
 
 /// A built-in definition by ID.
 pub fn builtin(id: &str) -> Option<&'static Definition> {
-    builtins().get(id)
+    builtins().get(id).map(AsRef::as_ref)
+}
+
+/// Definitions from plugins and the project, by name: `<plugin id>/<id>`
+/// and `project/<slug>` (dataflow spec §4.4).
+fn others() -> &'static RwLock<BTreeMap<String, Arc<Definition>>> {
+    static OTHERS: OnceLock<RwLock<BTreeMap<String, Arc<Definition>>>> = OnceLock::new();
+    OTHERS.get_or_init(RwLock::default)
+}
+
+/// A definition by name: a built-in, or one a plugin or the project added.
+pub fn lookup(name: &str) -> Option<Arc<Definition>> {
+    builtins().get(name).cloned().or_else(|| {
+        others()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .cloned()
+    })
+}
+
+/// Adds or replaces a plugin's or the project's definition, under `name`,
+/// which becomes its ID. A built-in's name can't be taken.
+pub fn register(name: &str, mut definition: Definition) -> Result<(), String> {
+    if builtins().contains_key(name) || !name.contains('/') {
+        return Err(format!(
+            "{name:?} isn't a name a plugin or the project can give a transform"
+        ));
+    }
+    definition.id = name.to_owned();
+    others()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(name.to_owned(), Arc::new(definition));
+    Ok(())
+}
+
+/// Forgets a plugin's or the project's definition.
+pub fn unregister(name: &str) {
+    others()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(name);
+}
+
+/// Loads a definition from a plugin or the project, with its type checks
+/// (dataflow spec §4.4): it describes itself, its options, result and
+/// events are schemas, and a reducer has `init` and `step` while a
+/// stateless one has `compute`.
+pub fn load_checked(source: &str) -> Result<Definition, ExprError> {
+    let sandbox = Sandbox::new();
+    let d = Definition::load(&sandbox, source)?;
+    let bad = |what: String| Err(ExprError::new(ExprCode::Error, what));
+    if !d.result.is_object() {
+        return bad("its `result` is a schema: an object".into());
+    }
+    for (what, map) in [("options", &d.options), ("events", &d.events)] {
+        if let Some((name, _)) = map.iter().find(|(_, v)| !v.is_object()) {
+            return bad(format!("its `{what}.{name}` is a schema: an object"));
+        }
+    }
+    if d.kind == Kind::Stateless {
+        return bad(
+            "a plugin's or the project's transform is a reducer for now: `kind: \"reducer\"`"
+                .into(),
+        );
+    }
+    Ok(d)
 }
 
 /// An event that steps a reducer.

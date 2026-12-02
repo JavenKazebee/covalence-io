@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Object, Value};
+use crate::Object;
 
 /// `plugin.load` params (core → host, req).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,8 +48,14 @@ pub struct Manifest {
     pub events: Vec<EventDef>,
     /// State schema (state spec §1.2–1.4).
     pub state: Object,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub presets: Option<Vec<Value>>,
+    /// Reusable keys, strips and pages, as composition spec §7's `Component`,
+    /// with IDs local to the plugin (§4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<Object>,
+    /// Transform definition modules, as paths in the package, run in the
+    /// core's sandbox (dataflow spec §4.4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transforms: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surfaces: Option<Object>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

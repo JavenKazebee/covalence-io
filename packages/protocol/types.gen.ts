@@ -313,7 +313,16 @@ export interface Manifest {
   state: {
     [k: string]: unknown | undefined;
   };
-  presets?: unknown[];
+  /**
+   * Reusable keys, strips and pages, as composition spec §7's `Component`, IDs local to the plugin (§4).
+   */
+  components?: {
+    [k: string]: unknown | undefined;
+  }[];
+  /**
+   * Transform definition modules, as paths in the package, run in the core's sandbox (dataflow spec §4.4).
+   */
+  transforms?: string[];
   surfaces?: {
     [k: string]: unknown | undefined;
   };

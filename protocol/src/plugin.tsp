@@ -58,7 +58,12 @@ model Manifest {
   /** State schema (state spec §1.2–1.4). */
   state: Record<unknown>;
 
-  presets?: unknown[];
+  /** Reusable keys, strips and pages, as composition spec §7's `Component`, IDs local to the plugin (§4). */
+  components?: Record<unknown>[];
+
+  /** Transform definition modules, as paths in the package, run in the core's sandbox (dataflow spec §4.4). */
+  transforms?: string[];
+
   surfaces?: Record<unknown>;
   simulator?: SimulatorSupport;
 

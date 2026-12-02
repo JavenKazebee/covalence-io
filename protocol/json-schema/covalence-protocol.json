@@ -515,9 +515,19 @@
                     "$ref": "#/$defs/RecordUnknown",
                     "description": "State schema (state spec §1.2–1.4)."
                 },
-                "presets": {
+                "components": {
                     "type": "array",
-                    "items": {}
+                    "items": {
+                        "$ref": "#/$defs/RecordUnknown"
+                    },
+                    "description": "Reusable keys, strips and pages, as composition spec §7's `Component`, IDs local to the plugin (§4)."
+                },
+                "transforms": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Transform definition modules, as paths in the package, run in the core's sandbox (dataflow spec §4.4)."
                 },
                 "surfaces": {
                     "$ref": "#/$defs/RecordUnknown"

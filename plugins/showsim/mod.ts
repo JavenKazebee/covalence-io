@@ -30,6 +30,20 @@ const showSim: Plugin = definePlugin({
     contact: s.object({}, { label: "Contact closed" }),
   },
 
+  // Content the core runs, with the host stopped too (dataflow spec §4.4).
+  transforms: ["transforms/latchCount.js"],
+  components: [{
+    id: "contactKey",
+    name: "Contact key",
+    controls: [{ id: "key", inputs: ["momentary"], outputs: ["image"] }],
+    bindings: [{
+      id: "look",
+      control: "key",
+      props: { label: "Contact" },
+      helpers: { count: { use: "io.covalence.test.showsim/latchCount" } },
+    }],
+  }],
+
   connect() {
     throw new ActionError("action_failed", "this plugin only simulates");
   },

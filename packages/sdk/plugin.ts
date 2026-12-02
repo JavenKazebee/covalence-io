@@ -181,6 +181,18 @@ export interface PluginDefinition<C, E, S, A> {
   devices?: DeviceMatch[];
   /** Opens network sockets itself, not through host transports (§7). */
   directNetwork?: boolean;
+
+  /**
+   * Reusable keys, strips and pages, as composition spec §7's `Component`,
+   * with IDs local to the plugin; the core names them `<plugin id>/<id>`.
+   */
+  components?: Record<string, unknown>[];
+  /**
+   * Transform definition modules (`defineTransform`), as paths relative to
+   * the plugin's module. The core runs them in its own sandbox, named
+   * `<plugin id>/<id>` (dataflow spec §4.4).
+   */
+  transforms?: string[];
 }
 
 /** A defined plugin: its manifest plus the hooks the runtime calls. */
@@ -249,6 +261,8 @@ function buildManifest<C, E, S, A>(
     actions,
     events,
     state: def.state,
+    components: def.components,
+    transforms: def.transforms,
     simulator: {
       stateLevel: def.simulator !== undefined,
       protocolLevel: def.protocolSimulator ?? false,

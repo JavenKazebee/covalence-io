@@ -152,7 +152,6 @@ interface Manifest {
   actions: ActionDef[];
   events: EventDef[];
   state: StateSchema;            // see the state spec §1.2–1.4
-  presets?: PresetDef[];         // suggested button and page templates; (M9) replaced by `components`
   components?: ComponentDef[];   // (M9) reusable keys, strips and pages: look, helpers, flows, params, children (composition §7)
   transforms?: string[];         // (M9) transform definition modules, run in the core's sandbox (dataflow §4.4)
   surfaces?: SurfaceProviderDef; // if the plugin provides surfaces (for example a web panel)
@@ -180,8 +179,9 @@ interface EventDef {
 }
 ```
 
-- **(M9) `components`** are content with no code ([§13.6](#136-device-drivers-are-plugins-the-core-performs-hardware-io)): the `Component` shape of [composition §7](composition.md#7-components), with its owned flows inline and IDs namespaced by the plugin. They replace `presets`.
+- **(M9) `components`** are content with no code ([§13.6](#136-device-drivers-are-plugins-the-core-performs-hardware-io)): the `Component` shape of [composition §7](composition.md#7-components), with its owned flows inline and IDs namespaced by the plugin. They replace `presets`, which are gone. The core names each `<plugin id>/<id>` (its `slug` defaults to its `id`) and puts it beside the project's components, where it can be a template or a child but isn't stored or edited. **Not built:** owned flows inline.
 - **(M9) `transforms`** are paths to modules in the package, each a `defineTransform` ([dataflow §4.4](dataflow.md)). The core loads them into its own sandbox, never into the plugin host, and names them `<plugin id>/<id>`. A module that fails to load or to pass its declared types is skipped with an error on the plugin; the rest of the plugin is unaffected.
+- **They're read when the host has loaded the plugin,** from the package next to its module (a path can't leave it), and kept in the store: at startup the core loads what each plugin shipped last time before any entity that names it, so they run while the host is down or restarting. Only reducers for now; a stateless transform from a plugin is skipped.
 
 ### 4.1 Instance schema updates (host → core, ntf `schema.update`)
 
@@ -503,7 +503,7 @@ Why the protocol and the plugin host are the way they are, and what was rejected
 - **Rejected:** requiring host transports for all network I/O.
 
 ### 13.8 What plugins can define
-- **Now:** connections (actions, state, events), surfaces, and content with no code (presets; **(M9)** components).
+- **Now:** connections (actions, state, events), surfaces, and content with no code: **(M9)** components and transforms.
 - **Later:** time sources, flow templates, and pure functions such as transforms, key widgets and expression libraries. Pure functions run in the core's QuickJS sandbox, not the plugin host, so they fit the render budget (dataflow §4.4).
 - **Never:** flow step kinds, scheduling, gesture rules, helpers or deciding which component controls a control. Cancellation, `why`, replay and timing depend on these being the core's.
 

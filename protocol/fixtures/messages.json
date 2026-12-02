@@ -83,7 +83,8 @@
           "state": {
             "outputs": { "collection": { "key": "index", "label": "name" }, "item": { "source": { "type": "number", "kind": "id" } } }
           },
-          "presets": [{ "name": "Route button" }],
+          "components": [{ "id": "routeKey", "name": "Route key", "controls": [{ "id": "key" }] }],
+          "transforms": ["transforms/ring.js"],
           "surfaces": {},
           "simulator": { "stateLevel": true, "protocolLevel": true }, "devices": [{ "kind": "hid", "vendorId": 4057, "productId": [128, 165], "usagePage": 12, "name": "Stream Deck*", "autoCreate": true }], "directNetwork": false
         }

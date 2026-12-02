@@ -2632,3 +2632,196 @@ async fn composites_survive_a_restart() {
         })
         .await;
 }
+
+/// A reducer the project defines, counting presses round a cycle.
+const CYCLE: &str = r#"export default defineTransform({
+  id: "cycle",
+  version: 1,
+  kind: "reducer",
+  options: { size: { type: "integer", default: 3 } },
+  steps: { on: ["press"] },
+  result: { type: "integer" },
+  events: { wrapped: {} },
+  init: () => 0,
+  step: (state, { event, options }) => {
+    if (event === undefined) return undefined;
+    const next = (state + 1) % options.size;
+    return { state: next, value: next, events: next === 0 ? ["wrapped"] : [] };
+  },
+});"#;
+
+/// dataflow spec §4.4: a project transform, `project/<slug>`, used as a
+/// key's helper. It runs in the core's sandbox, comes back after a
+/// restart before the page that uses it, and stays while it's used.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_transform_is_a_helper() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = || {
+        Server::with_app(
+            App::start(Config {
+                data_dir: dir.path().to_owned(),
+                root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+                plugins: Config::default_plugins(),
+                deno: "deno".into(),
+                devices: Default::default(),
+            })
+            .unwrap(),
+        )
+    };
+    let server = start();
+    let addr = server.listen().await;
+    // One that doesn't load, or isn't a reducer, is refused.
+    let (status, body) = server
+        .post(
+            "/transforms",
+            json!({ "name": "Broken", "source": "export default 3 +" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let stateless = CYCLE.replace("kind: \"reducer\"", "kind: \"stateless\"");
+    let (status, body) = server
+        .post(
+            "/transforms",
+            json!({ "name": "Flat", "source": stateless }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let cycle = create(
+        &server,
+        "/transforms",
+        "transform",
+        json!({ "name": "Cycle", "source": CYCLE }),
+    )
+    .await;
+    assert_eq!(cycle["slug"], "cycle");
+    let page = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Home", "controls": keys(15), "show": {},
+            "bindings": [{
+                "id": "k0", "control": "k0", "props": { "label": "Cue" },
+                "helpers": { "step": { "use": "project/cycle", "size": 2 } },
+            }],
+        }),
+    )
+    .await;
+    let deck = create(
+        &server,
+        "/surfaces",
+        "surface",
+        json!({ "name": "FOH deck", "model": "virtual.deck15", "startComponent": id(&page) }),
+    )
+    .await;
+    let mut ws = connect(&addr, id(&deck)).await;
+    send(&mut ws, attach("fohDeck")).await;
+    let step = "component.home.controls.k0.step";
+    server
+        .eventually(WAIT, step, || async {
+            (server.value(step).await == Some(json!(0))).then_some(())
+        })
+        .await;
+    send(&mut ws, input("fohDeck", "k0", "down", 1.0)).await;
+    send(&mut ws, input("fohDeck", "k0", "up", 1.1)).await;
+    server
+        .eventually(WAIT, "one press", || async {
+            (server.value(step).await == Some(json!(1))).then_some(())
+        })
+        .await;
+    send(&mut ws, input("fohDeck", "k0", "down", 2.0)).await;
+    send(&mut ws, input("fohDeck", "k0", "up", 2.1)).await;
+    server
+        .eventually(WAIT, "round to 0", || async {
+            (server.value(step).await == Some(json!(0))).then_some(())
+        })
+        .await;
+    assert_eq!(
+        server.delete(&format!("/transforms/{}", id(&cycle))).await,
+        StatusCode::CONFLICT
+    );
+    drop(ws);
+    server.stop().await;
+
+    // After a restart the page loads with it, and the helper is there.
+    let server = start();
+    server
+        .eventually(WAIT, "the helper after a restart", || async {
+            (server.value(step).await == Some(json!(0))).then_some(())
+        })
+        .await;
+    let problems = server.get("/components/problems").await;
+    assert_eq!(problems, json!([]), "{problems}");
+}
+
+/// plugin protocol spec §4, dataflow spec §4.4: a test plugin ships a
+/// component and a transform. The component is a child on a page; its
+/// helper is the plugin's transform, named `<plugin id>/<id>`, which runs in
+/// the core's sandbox, so it counts presses with the plugin host stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_ships_a_component_and_a_transform() {
+    let server = Server::start_with(&["io.covalence.test.showsim@0.1.0=plugins/showsim/mod.ts"]);
+    let addr = server.listen().await;
+    let key = "io.covalence.test.showsim/contactKey";
+    let listed = server
+        .eventually(WAIT, "the plugin's component", || async {
+            let all = server.get("/components").await;
+            all.as_array()?.iter().find(|c| c["id"] == key).cloned()
+        })
+        .await;
+    assert_eq!(listed["name"], "Contact key");
+    let page = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Home", "controls": keys(15), "show": {},
+            "children": { "contact": { "template": key, "controls": { "key": "k2" } } },
+        }),
+    )
+    .await;
+    let deck = create(
+        &server,
+        "/surfaces",
+        "surface",
+        json!({ "name": "FOH deck", "model": "virtual.deck15", "startComponent": id(&page) }),
+    )
+    .await;
+    let mut ws = connect(&addr, id(&deck)).await;
+    send(&mut ws, attach("fohDeck")).await;
+    let count = "component.home.parts.contact.controls.key.count";
+    server
+        .eventually(WAIT, count, || async {
+            (server.value(count).await == Some(json!(0))).then_some(())
+        })
+        .await;
+    send(&mut ws, input("fohDeck", "k2", "down", 1.0)).await;
+    send(&mut ws, input("fohDeck", "k2", "up", 1.1)).await;
+    server
+        .eventually(WAIT, "one press", || async {
+            (server.value(count).await == Some(json!(1))).then_some(())
+        })
+        .await;
+
+    // With the plugin host paused, the transform still runs in the core.
+    let pid = server.get("/health").await["host"]["pid"].as_u64().unwrap();
+    let signal = |sig: &str| {
+        std::process::Command::new("kill")
+            .args([sig, &pid.to_string()])
+            .status()
+            .unwrap()
+    };
+    assert!(signal("-STOP").success());
+    send(&mut ws, input("fohDeck", "k2", "down", 2.0)).await;
+    send(&mut ws, input("fohDeck", "k2", "up", 2.1)).await;
+    let counted = server
+        .eventually(WAIT, "a press with the host paused", || async {
+            (server.value(count).await == Some(json!(2))).then_some(())
+        })
+        .await;
+    let _ = signal("-CONT");
+    let _ = counted;
+    let problems = server.get("/components/problems").await;
+    assert_eq!(problems, json!([]), "{problems}");
+}

@@ -235,6 +235,7 @@ export default defineTransform({
 - **Limits:** the bindings' 10 ms per call and the expression memory limit. A failing step keeps the previous state and value and is reported like a binding error.
 - **Native implementations are allowed** for speed, if a conformance suite runs the definition and the native code over the same inputs and requires equal states, values and events. The definition is the specification.
 - **Names.** Built-ins are bare (`toggle`). **(M9)** A plugin's are `<plugin id>/<id>` (`io.covalence.streamdeck/ringLevel`), and a project's are `project/<slug>`. A breaking change is a new `version`, and a saved `use` may name one (`toggle@1`).
+- **(M9) Plugins' and the project's** definitions are checked as they load: the module describes itself, `result`, each option and each event is a schema, and it's a reducer. A stateless one isn't supported yet. They have no native implementation, so the core steps them in the sandbox. A project's is the `transform` entity, `{id, name, slug, source}`, at `/transforms`: saving one that doesn't load is `invalid` at `source`, and one that's used can't be deleted (`409`). The project's and plugins' definitions load at startup before anything that names them; a cell whose definition isn't loaded keeps its value.
 
 ---
 

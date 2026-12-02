@@ -147,7 +147,8 @@ pub fn validate(var: &Variable, ctx: &Context<'_>) -> Report {
         if let Source::Use { transform, .. } = value
             && let Transform::Reducer(r) = &**transform
         {
-            let steps = &r.definition().steps;
+            let steps = r.definition().map(|d| d.steps.clone()).unwrap_or_default();
+            let steps = &steps;
             if r.on.as_ref().is_some_and(|on| on.from.is_none()) {
                 error(
                     vec![key("value"), key("on"), key("from")],
