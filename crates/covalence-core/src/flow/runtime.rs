@@ -1107,7 +1107,8 @@ impl Inner {
                 if !names.contains(&event.event) {
                     continue;
                 }
-                let Some((captures, source)) = self.source_matches(from, event, &aliases, seen)
+                let Some((captures, source)) =
+                    self.source_matches(&flow.id, from, event, &aliases, seen)
                 else {
                     continue;
                 };
@@ -1154,15 +1155,20 @@ impl Inner {
         out
     }
 
-    /// Whether `from` picks the event: `Some((captures, source))`.
+    /// Whether `from` picks the event: `Some((captures, source))`, with
+    /// `flow`'s `params` in scope, so an instance's source can name the
+    /// target it's bound to (composition spec §9).
     fn source_matches(
         &self,
+        flow: &str,
         from: &EventSource,
         event: &EventRecord,
         aliases: &Arc<BTreeMap<String, ConnId>>,
         seen: Seen<'_>,
     ) -> Option<(Option<Vec<String>>, Option<Target>)> {
-        let scope = Scope::new(&self.shared.state, aliases);
+        let named = self.named(flow);
+        let mut scope = Scope::new(&self.shared.state, aliases);
+        scope.named = &named;
         let mut eval = Eval::new(&scope, self.evaluator.as_ref());
         let view = event.conn.as_ref().and_then(|conn| {
             self.targets
