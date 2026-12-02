@@ -1417,3 +1417,70 @@ async fn a_composite_with_for_each_is_a_connection_per_item() {
     );
     server.stop().await;
 }
+
+/// composition spec §6.6: two composites whose actions forward to each
+/// other are stopped by the loop guard, and actions nest at most 16 deep.
+#[tokio::test(flavor = "multi_thread")]
+async fn composite_actions_that_loop_or_nest_too_deep_are_stopped() {
+    let server = Server::start();
+    let vh = videohub(&server, "vh").await;
+    let composite =
+        |name: &str, actions: Value| json!({ "name": name, "alias": name, "actions": actions });
+    let forward = |action: &str, to: &str, then: &str| json!({ action: { "params": { "type": "object" }, "forward": { "target": { "conn": to }, "action": then } } });
+    let made = |body: Value| body["composite"]["id"].as_str().unwrap().to_owned();
+
+    // ping → pong → ping.
+    let (status, body) = server
+        .post("/composites", composite("pinger", json!({})))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let a = made(body);
+    let (status, body) = server
+        .post(
+            "/composites",
+            composite("ponger", forward("pong", &a, "ping")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let b = made(body);
+    let (status, body) = server
+        .put(
+            &format!("/composites/{a}"),
+            composite("pinger", forward("ping", &b, "pong")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run_one = |name: &str, conn: &str, action: &str| {
+        json!({
+            "name": name, "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
+            "body": [{ "id": "go", "kind": "action", "target": { "conn": conn }, "action": action, "params": {} }],
+        })
+    };
+    let ping = create(&server, run_one("Ping", &a, "ping")).await;
+    let run = start(&server, &ping).await;
+    let info = finished(&server, &run).await;
+    assert_eq!(info["status"], "failed", "{info}");
+    assert_eq!(info["error"]["code"], "loop", "{info}");
+
+    // A chain of 17 composites, each forwarding to the next, the last to the router.
+    let mut next = (vh.clone(), "route".to_owned());
+    let mut first = String::new();
+    for i in (0..17).rev() {
+        let mut actions = forward("go", &next.0, &next.1);
+        if next.1 == "route" {
+            actions["go"]["forward"]["params"] = json!({ "output": 1, "input": 3 });
+        }
+        let (status, body) = server
+            .post("/composites", composite(&format!("link{i}"), actions))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        first = made(body);
+        next = (first.clone(), "go".to_owned());
+    }
+    let deep = create(&server, run_one("Deep", &first, "go")).await;
+    let run = start(&server, &deep).await;
+    let info = finished(&server, &run).await;
+    assert_eq!(info["status"], "failed", "{info}");
+    assert_eq!(info["error"]["code"], "tooDeep", "{info}");
+    server.stop().await;
+}

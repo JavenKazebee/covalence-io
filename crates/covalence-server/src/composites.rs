@@ -212,6 +212,7 @@ impl App {
                 format!("no composite {}", call.conn),
             )
         })?;
+        self.guard_composite_call(&call)?;
         let Some(action) = c.actions.get(&call.action) else {
             return Err(error(
                 ErrorCode::InvalidParams,
@@ -314,6 +315,59 @@ impl App {
             // composite's action did what the gate let it.
             _ => Ok(None),
         }
+    }
+
+    /// The loop guard for composite actions (composition spec §6.6, flows
+    /// spec §8.6): an action whose request descends, through `cause`, from
+    /// a request for the same action on the same composite is `loop`, and
+    /// one made inside more than [`compose::MAX_DEPTH`] composite actions is
+    /// `tooDeep`. A loop through an owned flow is the runtime's to block.
+    fn guard_composite_call(
+        &self,
+        call: &CoreCall,
+    ) -> Result<(), covalence_protocol::ProtocolError> {
+        use covalence_core::journal::Record;
+        const LONGEST: usize = 4096;
+        let journal = &self.core.shared().journal;
+        let composites = self.composite_ids();
+        let mut next = journal
+            .get(call.requested)
+            .ok()
+            .flatten()
+            .and_then(|e| e.cause);
+        let mut depth = 0;
+        for _ in 0..LONGEST {
+            let Some(seq) = next else { break };
+            let Ok(Some(entry)) = journal.get(seq) else {
+                break;
+            };
+            if let Record::ActionRequested(r) = &entry.record
+                && composites.contains(&r.conn)
+            {
+                if r.conn == call.conn && r.action == call.action {
+                    return Err(error(
+                        ErrorCode::ActionFailed,
+                        "loop",
+                        format!("{:?} on {} ends up invoking itself", call.action, call.conn),
+                    ));
+                }
+                depth += 1;
+                if depth >= compose::MAX_DEPTH {
+                    return Err(error(
+                        ErrorCode::ActionFailed,
+                        "tooDeep",
+                        format!(
+                            "{:?} on {} is made inside more than {} composite actions",
+                            call.action,
+                            call.conn,
+                            compose::MAX_DEPTH
+                        ),
+                    ));
+                }
+            }
+            next = entry.cause;
+        }
+        Ok(())
     }
 
     /// An action that runs an owned flow (composition spec §6.2): a run of
