@@ -1016,3 +1016,133 @@ async fn a_composite_forwards_to_the_device_it_is_built_from() {
     );
     server.stop().await;
 }
+
+/// composition spec §6.2: a composite action that runs a flow the composite
+/// owns, per instance with that instance's params, the action's params as
+/// `input` and the flow's outputs as the result; `why` walks from the
+/// router's action through the run to the composite's action. A flow that
+/// can't carry the action out is `badAction`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_composite_action_runs_a_flow_it_owns() {
+    let server = Server::start();
+    let vh = videohub(&server, "vh").await;
+    let monitor = json!({
+        "name": "Monitor", "alias": "monitor",
+        "params": {
+            "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true },
+            "output": { "type": "integer", "required": true },
+        },
+    });
+    let (status, body) = server.post("/composites", monitor.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    let take = create(
+        &server,
+        json!({
+            "name": "Take live", "enabled": true, "concurrency": "queue", "owner": template,
+            "triggers": [{ "kind": "action" }],
+            "inputs": { "input": { "type": "integer", "required": true } },
+            "outputs": { "routed": { "type": "string" } },
+            "body": [
+                {
+                    "id": "route", "kind": "action",
+                    "target": { "ref": { "scope": "params", "path": ["hub"] } },
+                    "constraint": { "plugin": "io.covalence.videohub" },
+                    "action": "route",
+                    "params": { "output": { "expr": "params.output" }, "input": { "expr": "input.input" } },
+                },
+                { "id": "seen", "kind": "set", "path": "vars.trigger", "value": "[trigger.kind, trigger.conn, typeof trigger.call]" },
+                { "id": "done", "kind": "stop", "outputs": { "routed": { "expr": "`${input.input} → ${params.output}`" } } },
+            ],
+        }),
+    )
+    .await;
+    let take_id = take["id"].as_str().unwrap().to_owned();
+
+    // A flow that can't carry the action out is refused.
+    let mut bad = monitor.clone();
+    bad["actions"] = json!({ "takeLive": {
+        "params": { "type": "object", "properties": { "input": { "type": "integer" }, "speed": { "type": "number" } }, "required": ["input"] },
+        "result": { "type": "object", "properties": { "routed": { "type": "string" } } },
+        "flow": take_id,
+    } });
+    let (status, body) = server.put(&format!("/composites/{template}"), bad).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("badAction"), "{body}");
+
+    let mut good = monitor.clone();
+    good["actions"] = json!({ "takeLive": {
+        "params": { "type": "object", "properties": { "input": { "type": "integer" } }, "required": ["input"] },
+        "result": { "type": "object", "properties": { "routed": { "type": "string" } } },
+        "flow": take_id,
+    } });
+    let (status, body) = server.put(&format!("/composites/{template}"), good).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = server
+        .post(
+            "/composites",
+            json!({ "name": "Mon B", "alias": "monB", "template": template, "params": { "hub": { "conn": vh }, "output": 3 } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let mon = body["composite"]["id"].as_str().unwrap().to_owned();
+
+    // A flow invokes the instance's action, and gets the run's outputs.
+    let go = create(
+        &server,
+        json!({
+            "name": "Go", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
+            "body": [
+                { "id": "take", "kind": "action", "target": { "conn": mon }, "action": "takeLive", "params": { "input": 7 } },
+                { "id": "note", "kind": "set", "path": "vars.routed", "value": "steps.take.result.routed" },
+            ],
+        }),
+    )
+    .await;
+    let run = start(&server, &go).await;
+    let info = finished(&server, &run).await;
+    assert_eq!(info["status"], "ok", "{info}");
+    assert_eq!(server.value("vars.routed").await, Some(json!("7 → 3")));
+    assert_eq!(
+        server.value("vars.trigger").await,
+        Some(json!(["action", mon, "string"]))
+    );
+    server
+        .eventually(WAIT, "the router to follow", || async {
+            (server.value("vh.outputs[3].source").await == Some(json!(7))).then_some(())
+        })
+        .await;
+
+    // The run is the instance's, and the router's request is caused by it,
+    // which the composite's request caused.
+    let journal = server.get("/journal?from=1&limit=3000").await;
+    let entries = journal.as_array().unwrap();
+    let by_seq = |seq: u64| entries.iter().find(|e| e["seq"] == seq).unwrap();
+    let to_router = entries
+        .iter()
+        .find(|e| e["kind"] == "action.requested" && e["data"]["conn"] == vh.as_str())
+        .unwrap_or_else(|| panic!("no request to the router: {journal}"));
+    assert_eq!(
+        to_router["instance"][0]["instance"],
+        mon.as_str(),
+        "{to_router}"
+    );
+    let mut at = to_router.clone();
+    let mut kinds = Vec::new();
+    while let Some(cause) = at["cause"].as_u64() {
+        at = by_seq(cause).clone();
+        kinds.push(at["kind"].as_str().unwrap().to_owned());
+        if at["kind"] == "action.requested" && at["data"]["conn"] == mon.as_str() {
+            break;
+        }
+    }
+    assert_eq!(
+        kinds.last().map(String::as_str),
+        Some("action.requested"),
+        "{kinds:?}"
+    );
+    assert!(kinds.iter().any(|k| k == "run.started"), "{kinds:?}");
+    let runs = server.get(&format!("/runs?flow={take_id}@{mon}")).await;
+    assert!(!runs.as_array().unwrap().is_empty(), "{runs}");
+    server.stop().await;
+}

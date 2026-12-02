@@ -137,6 +137,8 @@ pub enum FireError {
     Disabled(FlowId),
     #[error("flow {0} has no api trigger")]
     NoApiTrigger(FlowId),
+    #[error("flow {0} has no action trigger")]
+    NoActionTrigger(FlowId),
     /// Inputs that don't fit the flow's `inputs` (spec §8.1).
     #[error("{}", .0.message)]
     BadInputs(RunError),
@@ -254,6 +256,17 @@ impl Owner {
             component: component.id.clone(),
             home: component.home(),
             chain: component.chain(),
+            controls: None,
+        }
+    }
+
+    /// A composite that runs the flows it owns, as a template by itself or
+    /// an instance of it (composition spec §6.2).
+    pub fn composite(c: &crate::composite::Composite) -> Owner {
+        Owner {
+            component: c.id.clone(),
+            home: c.home(),
+            chain: c.chain(),
             controls: None,
         }
     }
@@ -690,6 +703,67 @@ impl Runtime {
             failed_condition: failed,
         };
         Ok(self.inner.fire(&mut book, id, fire)?)
+    }
+
+    /// Starts a flow's run for its composite's action (composition spec
+    /// §6.2): its `action` trigger, with the action's params bound to its
+    /// inputs, caused by the composite's `action.requested`.
+    pub fn fire_action(
+        &self,
+        id: &str,
+        origin: Origin,
+        inputs: BTreeMap<String, serde_json::Value>,
+        cause: Seq,
+        payload: Value,
+    ) -> Result<Fired, FireError> {
+        let flow = self
+            .inner
+            .book()
+            .flows
+            .get(id)
+            .map(|slot| slot.flow.clone())
+            .ok_or_else(|| FireError::UnknownFlow(id.to_owned()))?;
+        if !flow.enabled {
+            return Err(FireError::Disabled(id.to_owned()));
+        }
+        let trigger = flow
+            .triggers
+            .iter()
+            .position(|t| matches!(t, Trigger::Action {}))
+            .ok_or_else(|| FireError::NoActionTrigger(id.to_owned()))?;
+        let input = self
+            .inner
+            .bind_inputs(&flow, inputs, true)
+            .map_err(FireError::BadInputs)?;
+        let failed = self.inner.failed_condition(&flow, &payload);
+        let mut book = self.inner.book();
+        if !book.flows.contains_key(id) {
+            return Err(FireError::UnknownFlow(id.to_owned()));
+        }
+        let fire = Fire {
+            trigger,
+            cause: Some(cause),
+            origin,
+            payload,
+            input,
+            failed_condition: failed,
+        };
+        Ok(self.inner.fire(&mut book, id, fire)?)
+    }
+
+    /// Waits for a run to finish, and how it did.
+    pub async fn finished(&self, run: &str) -> Option<RunInfo> {
+        let done = self.inner.book().live.get(run).map(|l| l.done.clone());
+        if let Some(mut done) = done {
+            let _ = done.wait_for(|d| *d).await;
+        }
+        self.inner
+            .book()
+            .recent
+            .iter()
+            .rev()
+            .find(|r| r.run == run)
+            .cloned()
     }
 
     /// Cancels a run. A queued run is dropped at once; a running one stops at

@@ -57,7 +57,7 @@ type Expr = string;                   // JS expression source (§11.2)
 | `schedule` | per [state spec §7.7](state-and-event-log.md#77-time-sources-and-scheduling-proposed) | `{scheduled, fired}` |
 | `call` | none; any flow may call this one | `{caller: {flow, run}}` |
 | `api` / `osc` | `address?` for OSC | `{args}` |
-| `action` **(M9)** | none: set by a composite whose action names this flow ([composition §6.2](composition.md)) | `{conn, call}`; the action's params are `input`, and `params` are the composite instance's |
+| `action` **(M9)** | none: a flow its composite owns declares it, and that composite's action names the flow ([composition §6.2](composition.md)) | `{kind: "action", conn, call}`; the action's params are `input`, and `params` are the composite instance's. Only a flow a composite owns may have it |
 
 - **(M6) One trigger kind for every event** ([dataflow §10.2](dataflow.md#102-events-are-addressed-by-state-path)). Events happen at a node in the state tree and have a name (`pp:timerEnded`, `surface.deck.controls.k3:press`, `flow.preService:finished`, `sys:startup`). `from` picks the nodes with a path selector, a target selector, a component or surface with a control selector. The M5 `control` and the planned `startup` kinds are event triggers now: `{from: {component, controls}, event: "press"}` (M8: `layer`) and `{from: {path: "sys"}, event: "startup"}`.
 - An `event` trigger can listen to many targets instead of one connection. `from: {target: {template: <Camera's ID>}}` fires for every instance of a composite template, and `{target: {plugin: …}}` for every connection of a plugin; `trigger.source` says which ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)).

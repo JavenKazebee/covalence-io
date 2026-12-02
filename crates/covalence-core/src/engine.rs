@@ -241,6 +241,7 @@ impl Core {
                     handler
                         .invoke(CoreCall {
                             conn: req.conn.clone(),
+                            call: call.clone(),
                             origin,
                             run: req.run.clone(),
                             requested,

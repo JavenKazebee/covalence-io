@@ -74,6 +74,7 @@ impl EntityKind for Composite {
                 conns: &app.conns().keys().cloned().collect(),
                 taken_aliases: &taken,
                 valid_alias: &crate::is_valid_alias,
+                flows: &read(&app.flows),
                 evaluator: app.evaluator.as_ref(),
             },
         )
@@ -96,6 +97,12 @@ impl EntityKind for Composite {
         }
         crate::write(&app.composites).insert(self.id.clone(), self.clone());
         app.sync_aliases();
+        app.place_composite_flows(
+            &[self.id.as_str()]
+                .into_iter()
+                .chain(self.template.as_deref())
+                .collect(),
+        );
         Ok(())
     }
 
@@ -106,6 +113,9 @@ impl EntityKind for Composite {
             .replace(&Composite::cell_prefix(id), Vec::new(), None);
         app.forget_conn_state(id);
         app.sync_aliases();
+        // An instance's runs of its template's flows end with it.
+        let owners: BTreeSet<String> = read(&app.composites).keys().cloned().collect();
+        app.place_composite_flows(&owners.iter().map(String::as_str).collect());
         Ok(())
     }
 
@@ -130,6 +140,14 @@ impl EntityKind for Composite {
 }
 
 impl App {
+    /// Places again the flows the composites in `owners` own (composition spec §6.2).
+    fn place_composite_flows(&self, owners: &BTreeSet<&str>) {
+        let flows = read(&self.flows).clone();
+        let components = read(&self.components).clone();
+        let composites = read(&self.composites).clone();
+        crate::flows::place_owned(&self.runtime, owners, &flows, &components, &composites);
+    }
+
     /// Makes the running core match one composite: its params' and state's cells.
     fn run_composite(&self, c: &Composite) {
         let (params, cells) = c.cells();
@@ -165,11 +183,14 @@ impl App {
                 format!("{} has no action {:?}", c.alias, call.action),
             ));
         };
+        if let Some(flow) = &action.flow {
+            return self.run_composite_flow(&c, &call, flow).await;
+        }
         let Some(forward) = &action.forward else {
             return Err(error(
                 ErrorCode::InvalidParams,
-                "unsupported",
-                "an action that runs an owned flow isn't built yet",
+                "invalid",
+                "an action has one of `forward` or `flow`",
             ));
         };
         let (conn, params) = {
@@ -256,6 +277,62 @@ impl App {
             // Suppressed in simulate mode, or refused by the gate: the
             // composite's action did what the gate let it.
             _ => Ok(None),
+        }
+    }
+
+    /// An action that runs an owned flow (composition spec §6.2): a run of
+    /// the composite's slot of it, with `input` the action's params and
+    /// `trigger` `{kind: "action", conn, call}`, caused by the composite's
+    /// request. Its outputs are the result, and a failed run the error.
+    async fn run_composite_flow(&self, c: &Composite, call: &CoreCall, flow: &str) -> CoreResult {
+        use covalence_core::flow::runtime::{FireOutcome, Owner, RunPhase, owned_slot};
+        let slot = owned_slot(flow, &Owner::composite(c));
+        let inputs: BTreeMap<String, JsonValue> = match expr::to_json(&call.params) {
+            JsonValue::Object(map) => map.into_iter().collect(),
+            _ => BTreeMap::new(),
+        };
+        let payload = Value::Map(vec![
+            ("kind".into(), "action".into()),
+            ("conn".into(), c.id.as_str().into()),
+            ("call".into(), call.call.as_str().into()),
+        ]);
+        let fired = self
+            .runtime
+            .fire_action(&slot, call.origin.clone(), inputs, call.requested, payload)
+            .map_err(|e| error(ErrorCode::ActionFailed, "actionFailed", e.to_string()))?;
+        let run = match fired.outcome {
+            FireOutcome::Started(run) | FireOutcome::Queued(run) => run,
+            FireOutcome::Blocked(reason) => {
+                return Err(error(
+                    ErrorCode::ActionFailed,
+                    "busy",
+                    format!("{}'s {:?} didn't start: {reason:?}", c.alias, call.action),
+                ));
+            }
+        };
+        let info = self.runtime.finished(&run).await.ok_or_else(|| {
+            error(
+                ErrorCode::Internal,
+                "internal",
+                format!("run {run} finished out of sight"),
+            )
+        })?;
+        match info.status {
+            RunPhase::Ok => Ok(Some(expr::json_to_value(
+                &info.outputs.unwrap_or_else(|| serde_json::json!({})),
+            ))),
+            RunPhase::Failed => {
+                let e = info.error;
+                let (code, message) = e
+                    .map(|e| (e.code, e.message))
+                    .unwrap_or_else(|| ("failed".into(), "its flow failed".into()));
+                Err(error(ErrorCode::ActionFailed, &code, message))
+            }
+            _ => Err(error(
+                ErrorCode::ActionFailed,
+                "cancelled",
+                format!("{}'s {:?} was cancelled", c.alias, call.action),
+            )),
         }
     }
 

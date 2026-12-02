@@ -313,6 +313,9 @@ pub enum Trigger {
     Api {},
     /// A `call` step in another flow (spec §2.1): any flow may call one that has this.
     Call {},
+    /// An action of the composite that owns it (composition spec §6.2):
+    /// the action's params are its `input`, and its outputs the result.
+    Action {},
     /// Events named `event` from the nodes `from` picks (dataflow §3.1).
     Event {
         from: EventSource,

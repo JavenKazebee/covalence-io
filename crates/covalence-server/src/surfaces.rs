@@ -520,7 +520,13 @@ impl EntityKind for Component {
         let flows = read(&app.flows).clone();
         let components = read(&app.components).clone();
         let owners: BTreeSet<&str> = components.keys().map(String::as_str).collect();
-        crate::flows::place_owned(&app.runtime, &owners, &flows, &components);
+        crate::flows::place_owned(
+            &app.runtime,
+            &owners,
+            &flows,
+            &components,
+            &read(&app.composites),
+        );
         Ok(())
     }
 
@@ -587,7 +593,13 @@ impl App {
             .chain(before.iter().map(String::as_str))
             .chain(parts.iter().map(String::as_str))
             .collect();
-        crate::flows::place_owned(&app.runtime, &owners, &flows, &components);
+        crate::flows::place_owned(
+            &app.runtime,
+            &owners,
+            &flows,
+            &components,
+            &read(&app.composites),
+        );
         Ok(())
     }
 }

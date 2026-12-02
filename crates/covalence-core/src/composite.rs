@@ -465,6 +465,8 @@ pub struct Context<'a> {
     pub taken_aliases: &'a BTreeSet<String>,
     /// Whether an alias may be one: a name, not a reserved root or global.
     pub valid_alias: &'a dyn Fn(&str) -> bool,
+    /// Every flow, by ID: an action's owned flow.
+    pub flows: &'a BTreeMap<String, crate::flow::Flow>,
     pub evaluator: &'a dyn crate::expr::Evaluator,
 }
 
@@ -644,10 +646,12 @@ pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
                     sources(s, &mut here, &c.params, true, ctx, &mut errors);
                 }
             }
-            (None, Some(_)) => errors.push(Problem::new(
-                join(&at, "flow"),
-                Code::Unsupported,
-                "an action that runs an owned flow isn't built yet: use `forward`",
+            (None, Some(flow)) => errors.extend(flow_action_problems(
+                c,
+                action,
+                flow,
+                &join(&at, "flow"),
+                ctx,
             )),
             _ => errors.push(Problem::new(
                 at.clone(),
@@ -681,6 +685,76 @@ pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
         errors,
         warnings: Vec::new(),
     }
+}
+
+/// An action that runs an owned flow (composition spec §6.2): the flow is
+/// the composite's, has an `action` trigger, its `inputs` take the action's
+/// params, and its `outputs` give the action's result (`badAction`).
+fn flow_action_problems(
+    c: &Composite,
+    action: &CompositeAction,
+    id: &str,
+    at: &[PathSegment],
+    ctx: &Context<'_>,
+) -> Vec<Problem> {
+    let bad = |message: String| vec![Problem::new(at.to_vec(), Code::BadAction, message)];
+    let Some(flow) = ctx.flows.get(id) else {
+        return vec![Problem::new(
+            at.to_vec(),
+            Code::UnknownFlow,
+            format!("no flow {id:?}"),
+        )];
+    };
+    if flow.owner.as_deref() != Some(c.id.as_str()) {
+        return bad(format!("{:?} isn't a flow this composite owns", flow.name));
+    }
+    if !flow
+        .triggers
+        .iter()
+        .any(|t| matches!(t, crate::flow::Trigger::Action {}))
+    {
+        return bad(format!("{:?} has no `action` trigger", flow.name));
+    }
+    let mut out = Vec::new();
+    let props = action.params.get("properties").and_then(Json::as_object);
+    let required: BTreeSet<&str> = action
+        .params
+        .get("required")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .collect();
+    for name in props.into_iter().flat_map(|p| p.keys()) {
+        if !flow.inputs.contains_key(name) {
+            out.extend(bad(format!(
+                "{:?} has no input {name:?} for the action's param",
+                flow.name
+            )));
+        }
+    }
+    for (name, def) in &flow.inputs {
+        if def.needs_value() && !required.contains(name.as_str()) {
+            out.extend(bad(format!(
+                "{:?} needs input {name:?}, which the action's params don't require",
+                flow.name
+            )));
+        }
+    }
+    let wanted = action
+        .result
+        .as_ref()
+        .and_then(|r| r.get("properties"))
+        .and_then(Json::as_object);
+    for name in wanted.into_iter().flat_map(|p| p.keys()) {
+        if !flow.outputs.contains_key(name) {
+            out.extend(bad(format!(
+                "{:?} has no output {name:?} for the action's result",
+                flow.name
+            )));
+        }
+    }
+    out
 }
 
 /// A source's expressions compile, and its `{scope}` refs name what's in

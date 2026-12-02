@@ -90,6 +90,8 @@ pub fn manifest() -> &'static Manifest {
 pub struct CoreCall {
     /// `core`, or a composite connection (composition spec §6).
     pub conn: String,
+    /// The call's ID, as `action.requested` has it.
+    pub call: String,
     /// Whose request it was: a run, the API, a user.
     pub origin: Origin,
     pub run: Option<String>,
