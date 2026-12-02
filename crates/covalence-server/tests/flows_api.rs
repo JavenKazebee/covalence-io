@@ -1418,6 +1418,86 @@ async fn a_composite_with_for_each_is_a_connection_per_item() {
     server.stop().await;
 }
 
+/// composition spec §6.4: a composite with `forEach` over targets is a
+/// connection per plugin connection the selector picks, keyed by its ID,
+/// and one more when a connection is added. It never picks composites.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_composite_over_targets_is_one_per_connection() {
+    let server = Server::start();
+    let vh1 = videohub(&server, "vh1").await;
+    let (status, body) = server
+        .post(
+            "/composites",
+            json!({
+                "name": "Monitor", "alias": "monitor",
+                "params": {
+                    "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true },
+                    "output": { "type": "integer", "required": true },
+                },
+                "state": { "source": { "expr": "target(params.hub).outputs[params.output].source" } },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    let every = |alias: &str, targets: Value| {
+        json!({
+            "name": alias, "alias": alias, "template": template,
+            "forEach": { "targets": targets },
+            "params": { "hub": { "ref": { "scope": "item", "path": [] } }, "output": 1 },
+        })
+    };
+    let (status, body) = server
+        .post(
+            "/composites",
+            every("hubs", json!({ "plugin": "io.covalence.videohub" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let hubs = body["composite"]["id"].as_str().unwrap().to_owned();
+    let follows = |alias: &'static str, conn: String| {
+        let server = &server;
+        async move {
+            let source = server.value(&format!("{alias}.outputs[1].source")).await;
+            assert!(source.is_some());
+            let path = format!("hubs.items[\"{conn}\"].source");
+            server
+                .eventually(WAIT, &path, || async {
+                    (server.value(&path).await == source).then_some(())
+                })
+                .await;
+        }
+    };
+    follows("vh1", vh1.clone()).await;
+    let vh2 = videohub(&server, "vh2").await;
+    follows("vh2", vh2.clone()).await;
+    let listed = server.get("/connections").await;
+    let item = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == format!("{hubs}[\"{vh2}\"]").as_str())
+        .unwrap_or_else(|| panic!("vh2's item isn't listed: {listed}"));
+    assert_eq!(item["item"], json!({ "instance": hubs, "key": vh2 }));
+
+    // Composites don't contain composites.
+    for targets in [
+        json!({ "template": template }),
+        json!({ "plugin": "core.composite" }),
+    ] {
+        let (status, body) = server.post("/composites", every("mons", targets)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["errors"][0]["code"], "unsupported", "{body}");
+        assert_eq!(body["errors"][0]["path"], json!(["forEach", "targets"]));
+    }
+    let (status, body) = server
+        .post("/composites", every("mons", json!("nope")))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["errors"][0]["code"], "unknownConnection", "{body}");
+    server.stop().await;
+}
+
 /// composition spec §6.6: two composites whose actions forward to each
 /// other are stopped by the loop guard, and actions nest at most 16 deep.
 #[tokio::test(flavor = "multi_thread")]

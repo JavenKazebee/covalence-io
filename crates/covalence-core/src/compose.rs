@@ -475,6 +475,36 @@ fn default_key(value: &Json) -> PathSegment {
     }
 }
 
+/// A `forEach` over `targets`, checked on save: connections it names that
+/// don't exist (`unknownConnection`) and expressions that don't compile.
+/// Problems are at `forEach.targets`.
+pub fn targets_problems(
+    targets: &Selector<Targets>,
+    known: &dyn Fn(&crate::state::ConnId) -> bool,
+    evaluator: &dyn Evaluator,
+) -> Vec<Problem> {
+    let at = |rel: Path| -> Vec<PathSegment> {
+        [
+            PathSegment::Key("forEach".into()),
+            PathSegment::Key("targets".into()),
+        ]
+        .into_iter()
+        .chain(rel)
+        .collect()
+    };
+    let mut out = Vec::new();
+    for (rel, issue) in targets.problems(known) {
+        let (crate::select::Issue::Unknown(m) | crate::select::Issue::Bad(m)) = issue;
+        out.push(Problem::new(at(rel), Code::UnknownConnection, m));
+    }
+    for (rel, e) in targets.exprs() {
+        if let Err(e) = evaluator.check(e) {
+            out.push(Problem::new(at(rel), Code::ExprSyntax, e.message));
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Detach (composition §5)
 

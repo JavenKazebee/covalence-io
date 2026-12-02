@@ -7,7 +7,7 @@
 //! | Domain | ID | Forms | Resolves to |
 //! |---|---|---|---|
 //! | [`Controls`] | a control ID | `region`, `near`, `has` | control IDs, by `at`, row-major |
-//! | [`Targets`] | a [`Target`] | `plugin`, `interface` | targets, by connection ID |
+//! | [`Targets`] | a [`Target`] | `plugin`, `template` | targets, by connection ID |
 //! | [`Paths`] | a [`Ref`] | `match` | a match against a path, with captures |
 //!
 //! Controls and targets resolve within a universe the caller gives (a

@@ -131,13 +131,21 @@ impl App {
             let shared = self.core.shared();
             let aliases = self.aliases();
             let scope = Scope::new(&shared.state, &aliases);
-            let found = match compose::expand(for_each, &scope, self.evaluator.as_ref(), &[]) {
+            // Composites don't contain composites (composition spec §6.4).
+            let targets = self.plugin_target_views();
+            let mut found = match compose::expand(
+                for_each,
+                &scope,
+                self.evaluator.as_ref(),
+                &targets,
+            ) {
                 Ok(found) => found,
                 Err(e) => {
                     tracing::warn!(composite = %c.alias, "forEach failed; its items stay as they were: {e}");
                     continue;
                 }
             };
+            follow_targets(for_each, &mut found.reads);
             crate::write(&self.list_reads).insert(c.id.clone(), found.reads.clone());
             if found.items == c.items {
                 continue;
@@ -204,7 +212,9 @@ impl App {
             named: &named,
             ..Scope::new(&shared.state, &aliases)
         };
-        let found = match compose::expand(&list.for_each, &scope, self.evaluator.as_ref(), &[]) {
+        let targets = self.target_views();
+        let found = match compose::expand(&list.for_each, &scope, self.evaluator.as_ref(), &targets)
+        {
             Ok(found) => found,
             Err(e) => {
                 tracing::warn!(list = %list.id, "forEach failed; its items stay as they were: {e}");
@@ -221,6 +231,7 @@ impl App {
             .unwrap_or(0) as usize;
         let mut reads = found.reads;
         reads.insert(offset_at);
+        follow_targets(&list.for_each, &mut reads);
         let offset = offset.min(list.max_offset(found.items.len()));
         Some((
             ListItems {
@@ -350,6 +361,19 @@ pub(crate) enum ScrollError {
     UnknownChild(String),
     #[error("{0}")]
     Internal(String),
+}
+
+/// A list over targets is listed again when connections come and go:
+/// `sys.connections` changes with them (plugin protocol spec §13.9).
+fn follow_targets(for_each: &compose::ForEach, reads: &mut BTreeSet<StatePath>) {
+    if matches!(for_each.from, compose::ItemsFrom::Targets(_)) {
+        reads.insert(StatePath::new(
+            "sys",
+            vec![covalence_protocol::state::PathSegment::Key(
+                "connections".into(),
+            )],
+        ));
+    }
 }
 
 /// Keeps every shown component's lists in step with what they read.

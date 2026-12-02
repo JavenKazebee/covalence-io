@@ -2552,14 +2552,133 @@ async fn a_shown_instance_with_for_each_is_a_page_per_item() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     let (status, body) = edit(&server, id(&pages), |c| {
-        c["forEach"] = json!({ "targets": { "plugin": "io.covalence.videohub" } });
+        c["forEach"] = json!({ "targets": "nope" });
     })
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(
         codes(&body),
-        [(json!(["forEach", "targets"]), "unsupported".into())]
+        [(json!(["forEach", "targets"]), "unknownConnection".into())]
     );
+}
+
+/// composition spec §7.3, §8.2: a shown instance and a child with
+/// `forEach` over targets have an item per connection the selector picks,
+/// keyed by its ID, and one more when a connection is added.
+#[tokio::test(flavor = "multi_thread")]
+async fn component_lists_over_targets_follow_the_connections() {
+    let server = Server::start();
+    let vh1 = videohub(&server, "vh1").await;
+    let hub_key = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Hub key",
+            "controls": [{ "id": "key", "inputs": ["momentary"], "outputs": ["image"] }],
+            "params": { "hub": { "type": "string", "required": true } },
+            "bindings": [{
+                "id": "look", "control": "key",
+                "props": { "label": { "ref": { "scope": "params", "path": ["hub"] } } },
+            }],
+        }),
+    )
+    .await;
+    create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Hubs", "controls": keys(15), "show": {},
+            "children": { "keys": {
+                "template": id(&hub_key),
+                "forEach": { "targets": { "plugin": "io.covalence.videohub" } },
+                "over": { "region": { "x": 0, "y": 0, "w": 5, "h": 1 } },
+                "params": { "hub": { "expr": "item.conn" } },
+            } },
+        }),
+    )
+    .await;
+    let hub_page = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Hub page", "controls": keys(15),
+            "params": { "hub": { "type": "string", "required": true } },
+        }),
+    )
+    .await;
+    create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Hub pages", "template": id(&hub_page), "show": {},
+            "forEach": { "targets": { "plugin": "io.covalence.videohub" } },
+            "params": { "hub": { "expr": "item.conn" } },
+        }),
+    )
+    .await;
+    let listed = |conn: String| {
+        let server = &server;
+        async move {
+            for path in [
+                format!("component.hubs.parts.keys.items[\"{conn}\"].params.hub"),
+                format!("component.hubPages.items[\"{conn}\"].params.hub"),
+            ] {
+                server
+                    .eventually(WAIT, &path, || async {
+                        (server.value(&path).await == Some(json!(conn))).then_some(())
+                    })
+                    .await;
+            }
+        }
+    };
+    listed(vh1.clone()).await;
+    let vh2 = videohub(&server, "vh2").await;
+    listed(vh2).await;
+
+    // Composites are targets too: a page per instance of a template.
+    let (status, body) = server
+        .post(
+            "/composites",
+            json!({
+                "name": "Monitor", "alias": "monitor",
+                "params": { "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true } },
+                "state": { "source": { "expr": "target(params.hub).outputs[1].source" } },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let monitor = body["composite"]["id"].as_str().unwrap().to_owned();
+    let (status, body) = server
+        .post(
+            "/composites",
+            json!({ "name": "Mon A", "alias": "monA", "template": monitor, "params": { "hub": { "conn": vh1 } } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let mon_a = body["composite"]["id"].as_str().unwrap().to_owned();
+    create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Monitor pages", "template": id(&hub_page), "show": {},
+            "forEach": { "targets": { "template": monitor } },
+            "params": { "hub": { "expr": "target(item).alias" } },
+        }),
+    )
+    .await;
+    let path = format!("component.monitorPages.items[\"{mon_a}\"].params.hub");
+    server
+        .eventually(WAIT, &path, || async {
+            (server.value(&path).await == Some(json!("monA"))).then_some(())
+        })
+        .await;
+    let problems = server.get("/components/problems").await;
+    assert_eq!(problems, json!([]), "{problems}");
 }
 
 /// composition spec §6: a composite and its instance come back after a

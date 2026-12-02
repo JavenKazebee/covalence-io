@@ -25,6 +25,7 @@ use crate::compose;
 use crate::dataflow::CellDef;
 use crate::flow::{Code, Problem, Report};
 use crate::param::ParamDef;
+use crate::select::TargetForm;
 use crate::source::{Part, Ref, ScopeName, Source};
 use crate::state::StatePath;
 
@@ -636,11 +637,30 @@ pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
                                 &mut errors,
                             );
                         }
-                        compose::ItemsFrom::Targets(_) => errors.push(Problem::new(
-                            vec![key("forEach"), key("targets")],
-                            Code::Unsupported,
-                            "a composite's forEach takes `items` for now",
-                        )),
+                        compose::ItemsFrom::Targets(targets) => {
+                            errors.extend(compose::targets_problems(
+                                targets,
+                                &|conn| ctx.conns.contains(conn),
+                                ctx.evaluator,
+                            ));
+                            // Its items are made of plugins' connections
+                            // only: composites don't contain composites
+                            // (composition spec §6.4).
+                            let mut here = vec![key("forEach"), key("targets")];
+                            targets.each_form(&mut here, &mut |at, form| {
+                                let composite = match form {
+                                    TargetForm::Template { .. } => true,
+                                    TargetForm::Plugin { plugin } => plugin == PLUGIN,
+                                };
+                                if composite {
+                                    errors.push(Problem::new(
+                                        at.clone(),
+                                        Code::Unsupported,
+                                        "a composite's forEach picks plugins' connections, not composites",
+                                    ));
+                                }
+                            });
+                        }
                     }
                     if let Some(k) = &f.key
                         && let Err(e) = ctx.evaluator.check(k)

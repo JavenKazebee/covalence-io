@@ -756,13 +756,24 @@ impl App {
     /// Tells the runtime the current aliases, after a connection changes.
     pub(crate) fn sync_aliases(&self) {
         let aliases = self.aliases();
-        let mut targets = target_views(&self.conns());
-        targets.extend(self.composite_views());
+        let targets = self.target_views();
         self.surfaces.set_aliases(aliases.clone());
         self.dataflow.set_aliases(aliases.clone());
         self.runtime.set_aliases(aliases);
         self.runtime.set_targets(targets);
         self.publish_conns();
+    }
+
+    /// Every connection as target selectors see it: plugins' and composites'.
+    pub(crate) fn target_views(&self) -> Vec<TargetView> {
+        let mut targets = target_views(&self.conns());
+        targets.extend(self.composite_views());
+        targets
+    }
+
+    /// Plugins' connections only, as target selectors see them.
+    pub(crate) fn plugin_target_views(&self) -> Vec<TargetView> {
+        target_views(&self.conns())
     }
 
     fn conn_by_alias(&self, alias: &str) -> Option<Connection> {

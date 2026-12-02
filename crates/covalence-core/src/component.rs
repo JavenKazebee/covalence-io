@@ -1018,7 +1018,7 @@ fn instance_problems(component: &Component, ctx: &Context<'_>) -> Vec<Problem> {
                 component.for_each.is_some(),
             ));
             if let Some(for_each) = &component.for_each {
-                errors.extend(shown_list_problems(for_each, template, ctx.evaluator));
+                errors.extend(shown_list_problems(for_each, template, ctx));
             }
             errors.extend(choice_problems(
                 template,
@@ -1050,13 +1050,14 @@ fn instance_problems(component: &Component, ctx: &Context<'_>) -> Vec<Problem> {
 }
 
 /// A shown instance with `forEach` (composition spec §4): its list is
-/// `items` of expressions that compile, and its template has no child with
-/// `forEach` of its own.
+/// `items` of expressions that compile or targets that exist, and its
+/// template has no child with `forEach` of its own.
 fn shown_list_problems(
     for_each: &compose::ForEach,
     template: &Component,
-    evaluator: &dyn crate::expr::Evaluator,
+    ctx: &Context<'_>,
 ) -> Vec<Problem> {
+    let evaluator = ctx.evaluator;
     let mut errors = Vec::new();
     match &for_each.from {
         compose::ItemsFrom::Items(items) => {
@@ -1082,10 +1083,10 @@ fn shown_list_problems(
                 },
             );
         }
-        compose::ItemsFrom::Targets(_) => errors.push(Problem::new(
-            vec![key("forEach"), key("targets")],
-            Code::Unsupported,
-            "a shown component's forEach takes `items` for now",
+        compose::ItemsFrom::Targets(targets) => errors.extend(compose::targets_problems(
+            targets,
+            &|conn| ctx.conns.contains(conn),
+            ctx.evaluator,
         )),
     }
     if let Some(k) = &for_each.key
@@ -1119,6 +1120,19 @@ fn children_problems(component: &Component, ctx: &Context<'_>) -> Vec<Problem> {
     let mut errors = Vec::new();
     for (slug, child) in &component.children {
         let at = [key("children"), key(slug)];
+        // The rest of its list is checked with its fit (`list_problems`).
+        if let Some(compose::ForEach {
+            from: compose::ItemsFrom::Targets(targets),
+            ..
+        }) = &child.for_each
+        {
+            for mut p in
+                compose::targets_problems(targets, &|conn| ctx.conns.contains(conn), ctx.evaluator)
+            {
+                p.path = at.iter().cloned().chain(p.path).collect();
+                errors.push(p);
+            }
+        }
         if !crate::flow::is_identifier(slug) {
             errors.push(Problem::new(
                 at.to_vec(),
@@ -1436,12 +1450,6 @@ fn list_problems(
                 errors.push(Problem::new(at.clone(), code, message));
             }
         });
-    } else {
-        errors.push(Problem::new(
-            vec![key("forEach"), key("targets")],
-            Code::Unsupported,
-            "a child's forEach takes `items` for now",
-        ));
     }
     if !child.controls.is_empty() {
         errors.push(Problem::new(
