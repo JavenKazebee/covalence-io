@@ -264,10 +264,24 @@ fn setup<'js>(
     let keys = Function::new(ctx.clone(), move |id: u32| t.borrow_mut().keys(id)).map_err(fail)?;
     // A connection's state root, by ID, read under its alias: `target(t)`
     // (plugin protocol spec §13.9).
+    // `path` is JSON: the segments below the root, for a composite's item,
+    // whose state is under its instance's (composition spec §6.4).
     let t = tracker.clone();
-    let conn = Function::new(ctx.clone(), move |id: String, alias: String| {
-        t.borrow_mut().node(&alias, StatePath::root(id))
-    })
+    let conn = Function::new(
+        ctx.clone(),
+        move |id: String, alias: String, path: String| {
+            let below: Vec<PathSegment> = serde_json::from_str::<Vec<serde_json::Value>>(&path)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|v| match v {
+                    serde_json::Value::String(k) => Some(PathSegment::Key(k)),
+                    serde_json::Value::Number(n) => n.as_i64().map(PathSegment::Index),
+                    _ => None,
+                })
+                .collect();
+            t.borrow_mut().node(&alias, StatePath::new(id, below))
+        },
+    )
     .map_err(fail)?;
 
     let mut roots = serde_json::Map::new();

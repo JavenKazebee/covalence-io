@@ -78,6 +78,14 @@ pub trait EntityKind: Clone + Serialize + DeserializeOwned + Send + Sync + 'stat
     /// Makes the running core match the entity, once it's stored.
     fn apply(&self, app: &App) -> Result<(), SaveError>;
 
+    /// Runs once the app's copy is the entity, after [`apply`](Self::apply):
+    /// what reads every entity of its type as it now is, such as listing
+    /// `forEach` items (composition spec §4).
+    fn stored(app: &App) -> Result<(), SaveError> {
+        let _ = app;
+        Ok(())
+    }
+
     /// Takes the entity out of the running core, once it's deleted from the
     /// store and the app's copy.
     fn unapply(id: &str, app: &App) -> Result<(), SaveError>;
@@ -209,7 +217,7 @@ impl App {
         self.put_entity(K::TYPE, entity.id(), &entity)?;
         entity.apply(self)?;
         write(K::all(self)).insert(entity.id().to_owned(), entity);
-        Ok(())
+        K::stored(self)
     }
 
     /// Deletes an entity, and deletes or clears what refers to it. Returns

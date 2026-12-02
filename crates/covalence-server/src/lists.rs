@@ -86,6 +86,7 @@ impl App {
                 changed.push((next.filled(&components), journal));
             }
         }
+        self.sync_composite_lists(dirty);
         for (c, journal) in changed {
             self.apply_component(&c)?;
             crate::write(&self.components).insert(c.id.clone(), c);
@@ -103,6 +104,90 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// Lists the items of composites with `forEach` again (composition spec
+    /// §6.4): each item is a connection, with its cells, its entry in
+    /// `sys.connections` and its runs of the template's owned flows. An added
+    /// item is journaled `instance.added`, and a removed one
+    /// `instance.removed`, its owned flows' runs cancelled with `removed`.
+    fn sync_composite_lists(&self, dirty: Option<&Dirty>) {
+        let composites = read(&self.composites).clone();
+        let mut changed = false;
+        for c in composites.values().filter(|c| c.is_list() && c.runs()) {
+            let Some(for_each) = &c.for_each else {
+                continue;
+            };
+            let due = match dirty {
+                None => true,
+                Some(d) => read(&self.list_reads).get(&c.id).is_none_or(|reads| {
+                    d.iter()
+                        .any(|p| reads.iter().any(|r| p.is_within(r) || r.is_within(p)))
+                }),
+            };
+            if !due {
+                continue;
+            }
+            let shared = self.core.shared();
+            let aliases = self.aliases();
+            let scope = Scope::new(&shared.state, &aliases);
+            let found = match compose::expand(for_each, &scope, self.evaluator.as_ref(), &[]) {
+                Ok(found) => found,
+                Err(e) => {
+                    tracing::warn!(composite = %c.alias, "forEach failed; its items stay as they were: {e}");
+                    continue;
+                }
+            };
+            crate::write(&self.list_reads).insert(c.id.clone(), found.reads.clone());
+            if found.items == c.items {
+                continue;
+            }
+            let keys = |items: &[compose::Item]| -> BTreeSet<_> {
+                items.iter().map(|i| i.key.clone()).collect()
+            };
+            let (was, is) = (keys(&c.items), keys(&found.items));
+            let cause = self.latest_seq(&found.reads);
+            let chain = |key: &covalence_protocol::state::PathSegment| {
+                vec![compose::Link {
+                    template: c.template.clone().unwrap_or_default(),
+                    instance: c.id.clone(),
+                    key: Some(key.clone()),
+                }]
+            };
+            let mut next = c.clone();
+            next.items = found.items;
+            self.run_composite(&next);
+            crate::write(&self.composites).insert(next.id.clone(), next);
+            changed = true;
+            let records = was
+                .difference(&is)
+                .map(|k| Record::InstanceRemoved(InstanceRecord { instance: chain(k) }))
+                .chain(
+                    is.difference(&was)
+                        .map(|k| Record::InstanceAdded(InstanceRecord { instance: chain(k) })),
+                );
+            for record in records {
+                let instance = match &record {
+                    Record::InstanceAdded(r) | Record::InstanceRemoved(r) => r.instance.clone(),
+                    _ => continue,
+                };
+                let entry = NewEntry::new(Origin::system(), record)
+                    .cause(cause)
+                    .instance(Some(instance));
+                if let Err(e) = shared.journal.append(entry) {
+                    tracing::error!("cannot journal a composite's item: {e}");
+                }
+            }
+        }
+        if changed {
+            self.sync_aliases();
+            let owners: Vec<String> = read(&self.composites)
+                .values()
+                .flat_map(|c| [Some(c.id.clone()), c.template.clone()])
+                .flatten()
+                .collect();
+            self.place_composite_flows(&owners.iter().map(String::as_str).collect());
+        }
     }
 
     /// A list's items and offset now, and what they read. `None` when its

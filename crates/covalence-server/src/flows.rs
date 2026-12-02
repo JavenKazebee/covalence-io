@@ -327,15 +327,18 @@ fn owners(component: &Component, components: &BTreeMap<ComponentId, Component>) 
 /// Who runs a flow composite `c` owns (composition spec §6.2): itself if it
 /// runs by itself, and each instance of it that runs.
 fn composite_owners(c: &Composite, composites: &BTreeMap<String, Composite>) -> Vec<Owner> {
-    let itself = c.runs().then(|| Owner::composite(c));
-    itself
-        .into_iter()
+    // A `forEach` instance runs them as its items (composition spec §6.4).
+    c.connections()
+        .iter()
         .chain(
             composites
                 .values()
-                .filter(|i| i.template.as_deref() == Some(c.id.as_str()) && i.runs())
-                .map(Owner::composite),
+                .filter(|i| i.template.as_deref() == Some(c.id.as_str()))
+                .flat_map(Composite::connections)
+                .collect::<Vec<_>>()
+                .iter(),
         )
+        .map(Owner::composite)
         .collect()
 }
 
@@ -394,9 +397,12 @@ impl EntityKind for Flow {
             .map(|c| (c.id.clone(), manifests[&c.plugin].clone()))
             .collect();
         // A composite's actions, typed like a connection's (composition spec §6.5).
+        // Its items too, each a connection (composition spec §6.4).
+        let items = app.composite_conns().into_values();
         for c in app
             .entities::<covalence_core::composite::Composite>()
-            .values()
+            .into_values()
+            .chain(items)
         {
             out.insert(c.id.clone(), Some(c.manifest()));
         }

@@ -1226,3 +1226,194 @@ async fn a_composite_reemits_events_and_a_template_source_hears_every_instance()
     assert_eq!(source["data"]["conn"], vh.as_str());
     server.stop().await;
 }
+
+/// composition spec §6.4: a "Monitors" composite instance with `forEach`
+/// over a list in `vars`. Each item is a connection at
+/// `mons.items[<key>]`, accepted by `{template}`, with its own state and
+/// actions. Adding an item adds a connection, journaled `instance.added`;
+/// removing one ends it, and its owned flow's active run is cancelled with
+/// `removed`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_composite_with_for_each_is_a_connection_per_item() {
+    let server = Server::start();
+    let vh = videohub(&server, "vh").await;
+    let monitor = json!({
+        "name": "Monitor", "alias": "monitor",
+        "params": {
+            "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true },
+            "output": { "type": "integer", "required": true },
+        },
+        "state": { "source": { "expr": "target(params.hub).outputs[params.output].source" } },
+    });
+    let (status, body) = server.post("/composites", monitor.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    let hold = create(
+        &server,
+        json!({
+            "name": "Hold", "enabled": true, "concurrency": "queue", "owner": template,
+            "triggers": [{ "kind": "action" }],
+            "body": [{ "id": "wait", "kind": "wait", "for": "30s" }],
+        }),
+    )
+    .await;
+    let mut with_actions = monitor.clone();
+    with_actions["actions"] = json!({
+        "hold": { "params": { "type": "object" }, "flow": hold["id"] },
+        "route": {
+            "params": { "type": "object", "properties": { "input": { "type": "integer" } }, "required": ["input"] },
+            "forward": {
+                "target": { "ref": { "scope": "params", "path": ["hub"] } },
+                "constraint": { "plugin": "io.covalence.videohub" },
+                "action": "route",
+                "params": { "output": { "expr": "params.output" }, "input": { "expr": "input.input" } },
+            },
+        },
+    });
+    let (status, body) = server
+        .put(&format!("/composites/{template}"), with_actions)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let set = |list: Value| {
+        json!({
+            "name": format!("Set {}", list.as_array().unwrap().len()), "enabled": true, "concurrency": "ignore",
+            "triggers": [{ "kind": "api" }],
+            "body": [{ "id": "s", "kind": "set", "path": "vars.monitors", "value": format!("({list})") }],
+        })
+    };
+    let two = create(
+        &server,
+        set(json!([{ "name": "A", "output": 1 }, { "name": "B", "output": 2 }])),
+    )
+    .await;
+    let run = start(&server, &two).await;
+    assert_eq!(finished(&server, &run).await["status"], "ok");
+    let (status, body) = server
+        .post(
+            "/composites",
+            json!({
+                "name": "Monitors", "alias": "mons", "template": template,
+                "forEach": { "items": { "ref": { "root": "vars", "path": ["monitors"] } }, "key": "item.name" },
+                "params": { "hub": { "conn": vh }, "output": { "expr": "item.output" } },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let mons = body["composite"]["id"].as_str().unwrap().to_owned();
+    let item = |key: &str| format!("{mons}[\"{key}\"]");
+
+    // Each item has its state under the instance's, and is a connection.
+    let source = server.value("vh.outputs[2].source").await;
+    server
+        .eventually(WAIT, "mons.items.B.source", || async {
+            (server.value("mons.items.B.source").await == source).then_some(())
+        })
+        .await;
+    let listed = server.get("/connections").await;
+    let b = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == item("B").as_str())
+        .unwrap_or_else(|| panic!("item B isn't listed: {listed}"));
+    assert_eq!(b["alias"], "mons.items[\"B\"]");
+    assert_eq!(b["item"], json!({ "instance": mons, "key": "B" }));
+    let out = server
+        .post(
+            "/expressions/evaluate",
+            json!({ "source": format!("[target('{}').source === mons.items.B.source, target('{}').connected]", item("B"), item("B")) }),
+        )
+        .await
+        .1;
+    assert_eq!(out["value"], json!([true, true]), "{out}");
+
+    // An item's action, through a target held in state and constrained to the template.
+    let route = create(
+        &server,
+        json!({
+            "name": "Route A", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
+            "body": [
+                { "id": "pick", "kind": "set", "path": "vars.mon", "value": format!("({{conn: {:?}}})", item("A")) },
+                {
+                    "id": "take", "kind": "action", "target": { "ref": { "root": "vars", "path": ["mon"] } },
+                    "constraint": { "template": template }, "action": "route", "params": { "input": 4 },
+                },
+            ],
+        }),
+    )
+    .await;
+    let run = start(&server, &route).await;
+    assert_eq!(finished(&server, &run).await["status"], "ok");
+    server
+        .eventually(WAIT, "item A's output to follow", || async {
+            (server.value("vh.outputs[1].source").await == Some(json!(4))).then_some(())
+        })
+        .await;
+
+    // Item B's owned flow is running when B leaves the list.
+    let busy = create(
+        &server,
+        json!({
+            "name": "Hold B", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
+            "body": [{ "id": "hold", "kind": "action", "target": { "conn": item("B") }, "action": "hold", "params": {} }],
+        }),
+    )
+    .await;
+    let caller = start(&server, &busy).await;
+    let slot = format!("{}@{}", hold["id"].as_str().unwrap(), item("B"));
+    let runs_of = |all: &Value| -> Vec<Value> {
+        all.as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["flow"] == slot.as_str())
+            .cloned()
+            .collect()
+    };
+    server
+        .eventually(WAIT, "B's hold to start", || async {
+            let all = server.get("/runs").await;
+            (!runs_of(&all).is_empty()).then_some(())
+        })
+        .await;
+    let one = create(&server, set(json!([{ "name": "A", "output": 1 }]))).await;
+    let run = start(&server, &one).await;
+    assert_eq!(finished(&server, &run).await["status"], "ok");
+    let held = server
+        .eventually(WAIT, "B's hold to be cancelled", || async {
+            let all = server.get("/runs").await;
+            runs_of(&all)
+                .into_iter()
+                .find(|r| r["status"] == "cancelled")
+        })
+        .await;
+    assert_eq!(held["error"]["code"], "removed", "{held}");
+    assert_ne!(finished(&server, &caller).await["status"], "ok");
+    let journal = server
+        .get(&format!("/journal?from=1&limit=3000&instance={mons}"))
+        .await;
+    let kinds: Vec<(&str, &Value)> = journal
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"].as_str().unwrap().starts_with("instance."))
+        .map(|e| (e["kind"].as_str().unwrap(), &e["instance"][0]["key"]))
+        .collect();
+    assert!(
+        kinds.contains(&("instance.added", &json!("A"))),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.contains(&("instance.removed", &json!("B"))),
+        "{kinds:?}"
+    );
+    let listed = server.get("/connections").await;
+    assert!(
+        !listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == item("B").as_str()),
+        "B is gone: {listed}"
+    );
+    server.stop().await;
+}

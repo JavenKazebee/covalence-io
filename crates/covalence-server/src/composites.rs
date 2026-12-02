@@ -55,6 +55,10 @@ impl EntityKind for Composite {
     /// Composition spec §6, with an alias no other connection has.
     fn check(&mut self, app: &App, _: &()) -> Report {
         let composites = read(&app.composites).clone();
+        // A `forEach` instance keeps its items until they're listed again.
+        if let Some(old) = composites.get(&self.id) {
+            self.items = old.items.clone();
+        }
         *self = self.filled(&composites);
         let taken: BTreeSet<String> = app
             .conns()
@@ -106,12 +110,25 @@ impl EntityKind for Composite {
         Ok(())
     }
 
+    /// A `forEach` instance lists its items (composition spec §6.4).
+    fn stored(app: &App) -> Result<(), SaveError> {
+        app.sync_lists(None)
+    }
+
     fn unapply(id: &str, app: &App) -> Result<(), SaveError> {
-        app.dataflow
-            .replace(&compose::param_prefix(id, None), Vec::new(), None);
-        app.dataflow
-            .replace(&Composite::cell_prefix(id), Vec::new(), None);
-        app.forget_conn_state(id);
+        // With its items, if it had any.
+        let gone = read(&app.connection_ids_of)
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+        for conn in gone.iter().map(String::as_str).chain([id]) {
+            app.dataflow
+                .replace(&compose::param_prefix(conn, None), Vec::new(), None);
+            app.dataflow
+                .replace(&Composite::cell_prefix(conn), Vec::new(), None);
+            app.forget_conn_state(conn);
+        }
+        crate::write(&app.connection_ids_of).remove(id);
         app.sync_aliases();
         // An instance's runs of its template's flows end with it.
         let owners: BTreeSet<String> = read(&app.composites).keys().cloned().collect();
@@ -141,23 +158,46 @@ impl EntityKind for Composite {
 
 impl App {
     /// Places again the flows the composites in `owners` own (composition spec §6.2).
-    fn place_composite_flows(&self, owners: &BTreeSet<&str>) {
+    pub(crate) fn place_composite_flows(&self, owners: &BTreeSet<&str>) {
         let flows = read(&self.flows).clone();
         let components = read(&self.components).clone();
         let composites = read(&self.composites).clone();
         crate::flows::place_owned(&self.runtime, owners, &flows, &components, &composites);
     }
 
-    /// Makes the running core match one composite: its params' and state's cells.
-    fn run_composite(&self, c: &Composite) {
-        let (params, cells) = c.cells();
-        self.dataflow
-            .replace(&compose::param_prefix(&c.id, None), params, None);
-        self.dataflow
-            .replace(&Composite::cell_prefix(&c.id), cells, None);
-        if !c.runs() {
-            self.forget_conn_state(&c.id);
+    /// Makes the running core match one composite: the params' and state's
+    /// cells of each connection it is, itself or its items, and none for
+    /// the ones it was and isn't (composition spec §6.4).
+    pub(crate) fn run_composite(&self, c: &Composite) {
+        let now = c.connections();
+        let ids: Vec<String> = now.iter().map(|c| c.id.clone()).collect();
+        let before = crate::write(&self.connection_ids_of)
+            .insert(c.id.clone(), ids.clone())
+            .unwrap_or_default();
+        for gone in before.iter().chain([&c.id]).filter(|id| !ids.contains(id)) {
+            self.dataflow
+                .replace(&compose::param_prefix(gone, None), Vec::new(), None);
+            self.dataflow
+                .replace(&Composite::cell_prefix(gone), Vec::new(), None);
+            self.forget_conn_state(gone);
         }
+        for conn in &now {
+            let (params, cells) = conn.cells();
+            self.dataflow
+                .replace(&compose::param_prefix(&conn.id, None), params, None);
+            self.dataflow
+                .replace(&Composite::cell_prefix(&conn.id), cells, None);
+        }
+    }
+
+    /// Every composite connection that runs, items of `forEach` instances
+    /// included, by ID.
+    pub(crate) fn composite_conns(&self) -> BTreeMap<String, Composite> {
+        read(&self.composites)
+            .values()
+            .flat_map(Composite::connections)
+            .map(|c| (c.id.clone(), c))
+            .collect()
     }
 
     /// Carries out one of a composite's actions (composition spec §6.2): a
@@ -165,17 +205,13 @@ impl App {
     /// composite's) and `input` (the action's params) in scope, caused by
     /// the composite's request and made inside its instance.
     pub(crate) async fn invoke_composite(&self, call: CoreCall) -> CoreResult {
-        let c = read(&self.composites)
-            .get(&call.conn)
-            .cloned()
-            .filter(Composite::runs)
-            .ok_or_else(|| {
-                error(
-                    ErrorCode::NotConnected,
-                    "unknownConnection",
-                    format!("no composite {}", call.conn),
-                )
-            })?;
+        let c = self.composite_conns().remove(&call.conn).ok_or_else(|| {
+            error(
+                ErrorCode::NotConnected,
+                "unknownConnection",
+                format!("no composite {}", call.conn),
+            )
+        })?;
         let Some(action) = c.actions.get(&call.action) else {
             return Err(error(
                 ErrorCode::InvalidParams,
@@ -347,9 +383,8 @@ impl App {
 
     /// Composites that run, as target selectors see them.
     pub(crate) fn composite_views(&self) -> Vec<covalence_core::select::TargetView> {
-        read(&self.composites)
-            .values()
-            .filter(|c| c.runs())
+        self.composite_conns()
+            .into_values()
             .map(|c| covalence_core::select::TargetView {
                 conn: c.id.clone(),
                 plugin: composite::PLUGIN.into(),
@@ -360,11 +395,7 @@ impl App {
 
     /// Composites that run, as connections' IDs.
     pub(crate) fn composite_ids(&self) -> BTreeSet<String> {
-        read(&self.composites)
-            .values()
-            .filter(|c| c.runs())
-            .map(|c| c.id.clone())
-            .collect()
+        self.composite_conns().into_keys().collect()
     }
 }
 
@@ -406,12 +437,10 @@ impl App {
     ) {
         use covalence_core::flow::runtime::{Seen, source_matches};
         use covalence_core::journal::{EventRecord, NewEntry, Origin, Record};
-        let composites: Vec<Composite> = read(&self.composites)
-            .values()
-            .filter(|c| {
-                c.runs() && !c.events.is_empty() && event.conn.as_deref() != Some(c.id.as_str())
-            })
-            .cloned()
+        let composites: Vec<Composite> = self
+            .composite_conns()
+            .into_values()
+            .filter(|c| !c.events.is_empty() && event.conn.as_deref() != Some(c.id.as_str()))
             .collect();
         if composites.is_empty() {
             return;

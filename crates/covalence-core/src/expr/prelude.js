@@ -5,7 +5,7 @@
 // Natives:
 //   read(id, key) -> "m" (missing) | "b<id>" (a branch node) | "l<json>" (a leaf)
 //   keys(id)      -> a JSON array of the keys directly below a node
-//   conn(id, alias) -> the node ID of a connection's state root
+//   conn(id, alias, path) -> the node ID of a connection's state, at `path` (JSON) below its root
 (function (g) {
   "use strict";
 
@@ -207,7 +207,12 @@
         info = id === undefined ? undefined : conns[id];
       }
       if (info === undefined) return nowhere;
-      const state = node(conn(id, info.alias));
+      // A composite's item has its state under its instance's (composition spec §6.4).
+      const at = info.at;
+      const state =
+        at === undefined
+          ? node(conn(id, info.alias, "[]"))
+          : node(conn(at.conn, at.alias, JSON.stringify(Array.from(at.path))));
       const meta = {
         alias: () => info.alias,
         name: () => info.name,

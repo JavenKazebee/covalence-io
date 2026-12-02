@@ -163,6 +163,22 @@ async fn connections(State(app): State<Arc<App>>) -> Json<JsonValue> {
             "template": c.template,
         }));
     }
+    // Each item of a `forEach` composite is a connection, read-only (composition spec §6.4).
+    for c in app
+        .composite_conns()
+        .into_values()
+        .filter(|c| c.item.is_some())
+    {
+        let item = c.item.as_ref().expect("filtered on items");
+        out.push(json!({
+            "id": c.id,
+            "alias": c.alias,
+            "name": c.name,
+            "plugin": covalence_core::composite::PLUGIN,
+            "template": c.template,
+            "item": { "instance": item.instance, "key": item.item.key },
+        }));
+    }
     out.push(json!({
         "id": core_conn::CORE,
         "alias": core_conn::CORE,

@@ -71,12 +71,31 @@ impl App {
             values.push((at.key("plugin"), Value::from(c.plugin.as_str())));
         }
         // Composites; their `connected` is a cell (composition spec §6.1).
-        for c in self
-            .entities::<covalence_core::composite::Composite>()
-            .values()
-            .filter(|c| c.runs())
-        {
+        let instances = self.entities::<covalence_core::composite::Composite>();
+        for c in self.composite_conns().values() {
             let at = conn_path(&c.id);
+            // An item's state is under its instance's (composition spec §6.4).
+            if let Some(item) = &c.item {
+                let (conn, path) = c.at();
+                let path: Vec<Value> = path
+                    .into_iter()
+                    .map(|s| match s {
+                        PathSegment::Key(k) => Value::from(k),
+                        PathSegment::Index(i) => Value::from(i),
+                    })
+                    .collect();
+                let alias = instances
+                    .get(&item.instance)
+                    .map_or(conn.clone(), |i| i.alias.clone());
+                values.push((
+                    at.key("at"),
+                    Value::Map(vec![
+                        ("conn".into(), Value::from(conn)),
+                        ("alias".into(), Value::from(alias)),
+                        ("path".into(), Value::Array(path)),
+                    ]),
+                ));
+            }
             values.push((at.key("alias"), Value::from(c.alias.as_str())));
             values.push((at.key("name"), Value::from(c.name.as_str())));
             values.push((

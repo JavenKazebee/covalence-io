@@ -474,8 +474,11 @@ impl EntityKind for Component {
             app.apply_component(&c)?;
             crate::write(&app.components).insert(c.id.clone(), c);
         }
-        // Its lists, and theirs, are listed again (composition spec §8.2).
-        crate::write(&app.components).insert(self.id.clone(), self.clone());
+        Ok(())
+    }
+
+    /// Its lists, and theirs, are listed again (composition spec §8.2).
+    fn stored(app: &App) -> Result<(), SaveError> {
         app.sync_lists(None)
     }
 

@@ -57,6 +57,22 @@ pub struct Composite {
     pub actions: BTreeMap<String, CompositeAction>,
     /// Events it re-emits at its alias (composition spec §6.3).
     pub events: BTreeMap<String, CompositeEvent>,
+    /// An instance's: one composite per item, each a connection (composition spec §6.4).
+    pub for_each: Option<compose::ForEach>,
+    /// A `forEach` instance's items now, as the app last listed them. Not stored.
+    pub items: Vec<compose::Item>,
+    /// One item of a `forEach` instance, as [`Composite::connections`] makes
+    /// it. Not stored.
+    pub item: Option<ItemOf>,
+}
+
+/// What makes a composite one item of a `forEach` instance (composition
+/// spec §6.4): its ID is `<instance>[<key>]`, its alias
+/// `<instance's alias>.items[<key>]`, and its state under the instance's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemOf {
+    pub instance: String,
+    pub item: compose::Item,
 }
 
 /// An event a composite re-emits at its alias, `<alias>:<id>`, from events
@@ -189,6 +205,8 @@ struct Wire {
     actions: BTreeMap<String, CompositeAction>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     events: BTreeMap<String, CompositeEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    for_each: Option<compose::ForEach>,
 }
 
 impl TryFrom<Wire> for Composite {
@@ -209,6 +227,11 @@ impl TryFrom<Wire> for Composite {
                     ));
                 }
             }
+        }
+        if w.for_each.is_some() && !instance {
+            return Err(
+                "only an instance has `forEach`: one composite per item of its template".into(),
+            );
         }
         let mut params = BTreeMap::new();
         let mut param_bindings = BTreeMap::new();
@@ -244,6 +267,9 @@ impl TryFrom<Wire> for Composite {
             connected,
             actions: w.actions,
             events: w.events,
+            for_each: w.for_each,
+            items: Vec::new(),
+            item: None,
         })
     }
 }
@@ -291,6 +317,7 @@ impl From<Composite> for Wire {
             },
             actions: if instance { BTreeMap::new() } else { c.actions },
             events: if instance { BTreeMap::new() } else { c.events },
+            for_each: c.for_each,
         }
     }
 }
@@ -311,8 +338,48 @@ impl Composite {
     }
 
     /// Whether it acts as a connection: enabled, and not an abstract template.
+    /// A `forEach` instance runs as its items.
     pub fn runs(&self) -> bool {
         self.enabled && !self.is_abstract()
+    }
+
+    /// A `forEach` instance, whose items are the connections.
+    pub fn is_list(&self) -> bool {
+        self.for_each.is_some() && self.item.is_none()
+    }
+
+    /// The connections it is: itself, or with `forEach`, one per item now
+    /// (composition spec §6.4). None when it doesn't run.
+    pub fn connections(&self) -> Vec<Composite> {
+        if !self.runs() {
+            return Vec::new();
+        }
+        if !self.is_list() {
+            return vec![self.clone()];
+        }
+        self.items
+            .iter()
+            .map(|item| {
+                let key = compose::key_text(&item.key);
+                Composite {
+                    id: format!("{}[{key}]", self.id),
+                    alias: format!("{}.items[{key}]", self.alias),
+                    for_each: None,
+                    items: Vec::new(),
+                    item: Some(ItemOf {
+                        instance: self.id.clone(),
+                        item: item.clone(),
+                    }),
+                    ..self.clone()
+                }
+            })
+            .collect()
+    }
+
+    /// Where an item's state is, under its instance's: `{conn, path}`.
+    pub fn at(&self) -> (String, Vec<PathSegment>) {
+        let home = self.home();
+        (home.conn, home.path)
     }
 
     /// An instance with its template's body (composition spec §2).
@@ -330,9 +397,14 @@ impl Composite {
         }
     }
 
-    /// Its home, as a connection's state root.
+    /// Its home: its state root, or an item's `<instance>.items[<key>]`.
     pub fn home(&self) -> StatePath {
-        StatePath::root(self.id.clone())
+        match &self.item {
+            None => StatePath::root(self.id.clone()),
+            Some(i) => StatePath::root(i.instance.clone())
+                .key("items")
+                .child(i.item.key.clone()),
+        }
     }
 
     /// The instance its actions and state are made inside: none for a
@@ -342,8 +414,8 @@ impl Composite {
             .iter()
             .map(|t| compose::Link {
                 template: t.clone(),
-                instance: self.id.clone(),
-                key: None,
+                instance: self.item.as_ref().map_or(&self.id, |i| &i.instance).clone(),
+                key: self.item.as_ref().map(|i| i.item.key.clone()),
             })
             .collect()
     }
@@ -373,14 +445,19 @@ impl Composite {
     /// leaves' and `connected` (prefix [`Composite::cell_prefix`]). None
     /// for one that doesn't run.
     pub fn cells(&self) -> (Vec<CellDef>, Vec<CellDef>) {
-        if !self.runs() {
+        if !self.runs() || self.is_list() {
             return (Vec::new(), Vec::new());
         }
+        let values = self
+            .item
+            .as_ref()
+            .map(|i| i.item.values())
+            .unwrap_or_default();
         let params = compose::param_cells(
             &compose::param_prefix(&self.id, None),
             &self.home(),
             &compose::bound(&self.params, &self.param_bindings),
-            &[],
+            &values,
         );
         let prefix = Composite::cell_prefix(&self.id);
         let named = self.named();
@@ -391,10 +468,9 @@ impl Composite {
         let mut cells: Vec<CellDef> = leaves
             .into_iter()
             .map(|(path, source)| {
-                let home = StatePath::new(
-                    self.id.clone(),
-                    path.iter().map(|k| PathSegment::Key(k.clone())).collect(),
-                );
+                let mut home = self.home();
+                home.path
+                    .extend(path.iter().map(|k| PathSegment::Key(k.clone())));
                 CellDef {
                     named: named.clone(),
                     ..CellDef::new(format!("{prefix}{}", path.join(".")), home, source.clone())
@@ -545,7 +621,37 @@ pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
                 format!("{:?} is itself an instance; use its template", t.name),
             )),
             Some(t) => {
-                errors.extend(compose::check_bindings(&t.params, &c.param_bindings, false));
+                errors.extend(compose::check_bindings(
+                    &t.params,
+                    &c.param_bindings,
+                    c.for_each.is_some(),
+                ));
+                if let Some(f) = &c.for_each {
+                    match &f.from {
+                        compose::ItemsFrom::Items(items) => {
+                            syntax(
+                                items,
+                                &mut vec![key("forEach"), key("items")],
+                                ctx,
+                                &mut errors,
+                            );
+                        }
+                        compose::ItemsFrom::Targets(_) => errors.push(Problem::new(
+                            vec![key("forEach"), key("targets")],
+                            Code::Unsupported,
+                            "a composite's forEach takes `items` for now",
+                        )),
+                    }
+                    if let Some(k) = &f.key
+                        && let Err(e) = ctx.evaluator.check(k)
+                    {
+                        errors.push(Problem::new(
+                            vec![key("forEach"), key("key")],
+                            Code::ExprSyntax,
+                            e.message,
+                        ));
+                    }
+                }
                 for (name, s) in &c.param_bindings {
                     syntax(s, &mut vec![key("params"), key(name)], ctx, &mut errors);
                 }

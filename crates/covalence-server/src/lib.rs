@@ -323,6 +323,8 @@ pub struct App {
     /// Composite connections, instances with their templates' bodies
     /// (composition spec §6).
     composites: RwLock<BTreeMap<String, covalence_core::composite::Composite>>,
+    /// The connections each composite last ran as: itself, or its items.
+    connection_ids_of: RwLock<BTreeMap<String, Vec<String>>>,
 }
 
 impl App {
@@ -380,6 +382,8 @@ impl App {
         let mut targets = target_views(&conns);
         for c in composites.values().filter(|c| c.runs()) {
             aliases.insert(c.alias.clone(), c.id.clone());
+        }
+        for c in composites.values().flat_map(|c| c.connections()) {
             targets.push(TargetView {
                 conn: c.id.clone(),
                 plugin: covalence_core::composite::PLUGIN.into(),
@@ -532,6 +536,17 @@ impl App {
                 dataflow,
                 shown_on: Mutex::new(shown_on),
                 list_reads: RwLock::default(),
+                connection_ids_of: RwLock::new(
+                    composites
+                        .values()
+                        .map(|c| {
+                            (
+                                c.id.clone(),
+                                c.connections().into_iter().map(|c| c.id).collect(),
+                            )
+                        })
+                        .collect(),
+                ),
                 composites: RwLock::new(composites),
                 shown_before: Mutex::new(shown_before),
             }
