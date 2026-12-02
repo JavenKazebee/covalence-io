@@ -1349,10 +1349,12 @@ async fn a_plugin_source_matches_every_connection_of_it() {
         TargetView {
             conn: VH.into(),
             plugin: "videohub".into(),
+            template: None,
         },
         TargetView {
             conn: VH2.into(),
             plugin: "atem".into(),
+            template: None,
         },
     ]);
     world.add(flow_with(
@@ -1453,10 +1455,12 @@ async fn a_target_held_in_vars_is_checked_against_its_plugin() {
         TargetView {
             conn: VH.into(),
             plugin: "videohub".into(),
+            template: None,
         },
         TargetView {
             conn: VH2.into(),
             plugin: "atem".into(),
+            template: None,
         },
     ]);
     world

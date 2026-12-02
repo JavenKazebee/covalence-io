@@ -563,12 +563,14 @@ impl Serialize for Target {
 pub enum TargetForm {
     /// Every connection of a plugin, by plugin ID.
     Plugin { plugin: String },
+    /// Every instance of a composite template, by its ID (composition spec §6.5).
+    Template { template: String },
 }
 
 impl Domain for Targets {
     type Id = Target;
     type Form = TargetForm;
-    const FORMS: &'static [&'static str] = &["plugin"];
+    const FORMS: &'static [&'static str] = &["plugin", "template"];
 }
 
 /// A connection as a selector sees it.
@@ -576,6 +578,8 @@ impl Domain for Targets {
 pub struct TargetView {
     pub conn: ConnId,
     pub plugin: String,
+    /// A composite instance's template (composition spec §6.5).
+    pub template: Option<String>,
 }
 
 impl Selector<Targets> {
@@ -593,6 +597,9 @@ impl Selector<Targets> {
             (0..sorted.len())
                 .filter(|&i| match f {
                     TargetForm::Plugin { plugin } => &sorted[i].plugin == plugin,
+                    TargetForm::Template { template } => {
+                        sorted[i].template.as_ref() == Some(template)
+                    }
                 })
                 .collect()
         };

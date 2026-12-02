@@ -698,14 +698,17 @@ mod tests {
             TargetView {
                 conn: "r2".into(),
                 plugin: "rec".into(),
+                template: None,
             },
             TargetView {
                 conn: "x".into(),
                 plugin: "other".into(),
+                template: None,
             },
             TargetView {
                 conn: "r1".into(),
                 plugin: "rec".into(),
+                template: None,
             },
         ];
         let items = expand(&fe, &scope, &js, &views).unwrap();

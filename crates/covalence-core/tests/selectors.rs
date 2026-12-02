@@ -208,14 +208,17 @@ fn conns() -> Vec<TargetView> {
         TargetView {
             conn: "C".into(),
             plugin: "videohub".into(),
+            template: None,
         },
         TargetView {
             conn: "A".into(),
             plugin: "videohub".into(),
+            template: None,
         },
         TargetView {
             conn: "B".into(),
             plugin: "atem".into(),
+            template: None,
         },
     ]
 }

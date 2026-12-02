@@ -1146,3 +1146,83 @@ async fn a_composite_action_runs_a_flow_it_owns() {
     assert!(!runs.as_array().unwrap().is_empty(), "{runs}");
     server.stop().await;
 }
+
+/// composition spec §6.3, §6.5: a composite re-emits the router's
+/// `routeChanged` as its own `changed` when it's its output, with the new
+/// input as payload and `cause` → the router's event, and one trigger on
+/// `{target: {template}}` hears every instance.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_composite_reemits_events_and_a_template_source_hears_every_instance() {
+    let server = Server::start();
+    let vh = videohub(&server, "vh").await;
+    let (status, body) = server
+        .post(
+            "/composites",
+            json!({
+                "name": "Monitor", "alias": "monitor",
+                "params": {
+                    "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true },
+                    "output": { "type": "integer", "required": true },
+                },
+                "events": { "changed": {
+                    "from": { "target": { "expr": "params.hub" } },
+                    "event": "routeChanged",
+                    "filter": "trigger.payload.output == params.output",
+                    "payload": { "expr": "({ input: trigger.payload.input })" },
+                } },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    let mut ids = Vec::new();
+    for (alias, output) in [("monA", 2), ("monB", 3)] {
+        let (status, body) = server
+            .post(
+                "/composites",
+                json!({ "name": alias, "alias": alias, "template": template, "params": { "hub": { "conn": vh }, "output": output } }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        ids.push(body["composite"]["id"].as_str().unwrap().to_owned());
+    }
+    create(
+        &server,
+        json!({
+            "name": "Hear", "enabled": true, "concurrency": "queue",
+            "triggers": [{ "kind": "event", "from": { "target": { "template": template } }, "event": "changed" }],
+            "body": [{ "id": "note", "kind": "set", "path": "vars.heard", "value": "[trigger.source.conn, trigger.payload.input]" }],
+        }),
+    )
+    .await;
+    let go = create(
+        &server,
+        json!({
+            "name": "Route", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
+            "body": [route("r", &vh, 2, 6)],
+        }),
+    )
+    .await;
+    let run = start(&server, &go).await;
+    assert_eq!(finished(&server, &run).await["status"], "ok");
+    server
+        .eventually(WAIT, "monA's changed", || async {
+            (server.value("vars.heard").await == Some(json!([ids[0], 6]))).then_some(())
+        })
+        .await;
+
+    // Only monA's output changed, and its event is caused by the router's.
+    let journal = server.get("/journal?from=1&limit=3000").await;
+    let entries = journal.as_array().unwrap();
+    let changed: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e["kind"] == "event" && e["data"]["event"] == "changed")
+        .collect();
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert_eq!(changed[0]["data"]["conn"], ids[0].as_str());
+    let cause = changed[0]["cause"].as_u64().unwrap();
+    let source = entries.iter().find(|e| e["seq"] == cause).unwrap();
+    assert_eq!(source["data"]["event"], "routeChanged");
+    assert_eq!(source["data"]["conn"], vh.as_str());
+    server.stop().await;
+}

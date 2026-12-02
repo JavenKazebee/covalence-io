@@ -55,6 +55,25 @@ pub struct Composite {
     /// Default: every target param that's bound is connected.
     pub connected: Option<Source<Json>>,
     pub actions: BTreeMap<String, CompositeAction>,
+    /// Events it re-emits at its alias (composition spec §6.3).
+    pub events: BTreeMap<String, CompositeEvent>,
+}
+
+/// An event a composite re-emits at its alias, `<alias>:<id>`, from events
+/// its `from` picks (composition spec §6.3). `params` is in scope in `from`,
+/// and `trigger` too in `filter` and `payload`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompositeEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub from: crate::flow::EventSource,
+    pub event: crate::flow::Names,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// Default: the source event's payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<Source<Json>>,
 }
 
 /// A node of a composite's state: a source, or more nodes by segment.
@@ -168,6 +187,8 @@ struct Wire {
     connected: Option<Json>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     actions: BTreeMap<String, CompositeAction>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    events: BTreeMap<String, CompositeEvent>,
 }
 
 impl TryFrom<Wire> for Composite {
@@ -180,6 +201,7 @@ impl TryFrom<Wire> for Composite {
                 ("state", !w.state.is_empty()),
                 ("connected", w.connected.is_some()),
                 ("actions", !w.actions.is_empty()),
+                ("events", !w.events.is_empty()),
             ] {
                 if has {
                     return Err(format!(
@@ -221,6 +243,7 @@ impl TryFrom<Wire> for Composite {
             state,
             connected,
             actions: w.actions,
+            events: w.events,
         })
     }
 }
@@ -267,6 +290,7 @@ impl From<Composite> for Wire {
                     .map(|s| s.to_json().expect("a source encodes as JSON"))
             },
             actions: if instance { BTreeMap::new() } else { c.actions },
+            events: if instance { BTreeMap::new() } else { c.events },
         }
     }
 }
@@ -299,6 +323,7 @@ impl Composite {
                 state: t.state.clone(),
                 connected: t.connected.clone(),
                 actions: t.actions.clone(),
+                events: t.events.clone(),
                 ..self.clone()
             },
             _ => self.clone(),
@@ -448,7 +473,11 @@ impl Composite {
             "permissions": { "net": [], "serial": false, "udpBroadcast": false, "env": [] },
             "connections": "single",
             "actions": actions,
-            "events": [],
+            "events": self
+                .events
+                .iter()
+                .map(|(id, e)| serde_json::json!({ "id": id, "name": e.name.clone().unwrap_or_else(|| id.clone()) }))
+                .collect::<Vec<_>>(),
             "state": {}
         }))
         .expect("a composite's manifest is a manifest")
@@ -658,6 +687,51 @@ pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
                 Code::Invalid,
                 "an action has one of `forward` or `flow`",
             )),
+        }
+    }
+    for (id, event) in &c.events {
+        let at = vec![key("events"), key(id)];
+        if !crate::flow::is_identifier(id) {
+            errors.push(Problem::new(
+                at.clone(),
+                Code::BadId,
+                format!("event {id:?} isn't a name"),
+            ));
+        }
+        if matches!(event.from, crate::flow::EventSource::Owner { .. }) {
+            errors.push(Problem::new(
+                join(&at, "from"),
+                Code::NotInScope,
+                "a composite has no controls: name the target or path its events come from",
+            ));
+        }
+        if let crate::flow::EventSource::Target { target } = &event.from {
+            let mut own = false;
+            target.each_id(&mut Vec::new(), &mut |_, t| own |= t.conn == c.id);
+            if own {
+                errors.push(Problem::new(
+                    join(&at, "from"),
+                    Code::Invalid,
+                    "a composite can't re-emit its own events",
+                ));
+            }
+        }
+        for (field, e) in [("filter", event.filter.as_deref())] {
+            if let Some(e) = e
+                && let Err(e) = ctx.evaluator.check(e)
+            {
+                errors.push(Problem::new(join(&at, field), Code::ExprSyntax, e.message));
+            }
+        }
+        if let Some(p) = &event.payload {
+            sources(
+                p,
+                &mut join(&at, "payload"),
+                &c.params,
+                true,
+                ctx,
+                &mut errors,
+            );
         }
     }
     if !c.id.is_empty() {

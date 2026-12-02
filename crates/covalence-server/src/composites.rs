@@ -345,6 +345,19 @@ impl App {
         aliases
     }
 
+    /// Composites that run, as target selectors see them.
+    pub(crate) fn composite_views(&self) -> Vec<covalence_core::select::TargetView> {
+        read(&self.composites)
+            .values()
+            .filter(|c| c.runs())
+            .map(|c| covalence_core::select::TargetView {
+                conn: c.id.clone(),
+                plugin: composite::PLUGIN.into(),
+                template: c.template.clone(),
+            })
+            .collect()
+    }
+
     /// Composites that run, as connections' IDs.
     pub(crate) fn composite_ids(&self) -> BTreeSet<String> {
         read(&self.composites)
@@ -352,5 +365,150 @@ impl App {
             .filter(|c| c.runs())
             .map(|c| c.id.clone())
             .collect()
+    }
+}
+
+/// Re-emits composites' events (composition spec §6.3): each event its
+/// `from` picks, of a name it lists and passing its `filter`, is journaled
+/// again at the composite's alias, `<alias>:<id>`, with `cause` → the event
+/// and the composite's instance. A composite never hears its own events.
+pub(crate) fn spawn_events(app: &std::sync::Arc<App>) {
+    let weak = std::sync::Arc::downgrade(app);
+    let mut feed = app.core.shared().journal.subscribe();
+    tokio::spawn(async move {
+        loop {
+            let entry = match feed.recv().await {
+                Ok(entry) => entry,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::warn!(
+                        "composites missed {n} journal entries; their events may be missing"
+                    );
+                    continue;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            };
+            let covalence_core::journal::Record::Event(event) = &entry.record else {
+                continue;
+            };
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            app.reemit(&entry, event);
+        }
+    });
+}
+
+impl App {
+    fn reemit(
+        &self,
+        entry: &covalence_core::journal::Entry,
+        event: &covalence_core::journal::EventRecord,
+    ) {
+        use covalence_core::flow::runtime::{Seen, source_matches};
+        use covalence_core::journal::{EventRecord, NewEntry, Origin, Record};
+        let composites: Vec<Composite> = read(&self.composites)
+            .values()
+            .filter(|c| {
+                c.runs() && !c.events.is_empty() && event.conn.as_deref() != Some(c.id.as_str())
+            })
+            .cloned()
+            .collect();
+        if composites.is_empty() {
+            return;
+        }
+        let aliases = self.aliases();
+        let roots = self.state_roots();
+        let view = event.conn.as_ref().and_then(|conn| {
+            let mut views = crate::target_views(&self.conns());
+            views.extend(self.composite_views());
+            views.into_iter().find(|v| &v.conn == conn)
+        });
+        let path = covalence_core::text_path::format(
+            roots
+                .get(&event.path.conn)
+                .map_or(event.path.conn.as_str(), String::as_str),
+            &event.path.path,
+        );
+        for c in composites {
+            let named = c.named();
+            for (id, e) in &c.events {
+                if !e.event.contains(&event.event) {
+                    continue;
+                }
+                let scope = Scope {
+                    named: &named,
+                    ..Scope::new(&self.core.shared().state, &aliases)
+                };
+                let mut eval = Eval::new(&scope, self.evaluator.as_ref());
+                let seen = Seen {
+                    instance: entry.instance.as_ref(),
+                    owner: None,
+                };
+                let Some((captures, source)) =
+                    source_matches(&e.from, event, &aliases, &mut eval, view.clone(), seen)
+                else {
+                    continue;
+                };
+                let mut trigger: Vec<(Value, Value)> = vec![
+                    ("path".into(), path.as_str().into()),
+                    ("event".into(), event.event.as_str().into()),
+                ];
+                if let Some(p) = &event.payload {
+                    trigger.push(("payload".into(), p.clone()));
+                }
+                if let Some(c) = captures {
+                    trigger.push((
+                        "captures".into(),
+                        Value::Array(c.into_iter().map(Value::from).collect()),
+                    ));
+                }
+                if let Some(t) = source {
+                    trigger.push((
+                        "source".into(),
+                        Value::Map(vec![("conn".into(), t.conn.as_str().into())]),
+                    ));
+                }
+                let trigger = Value::Map(trigger);
+                let scope = Scope {
+                    named: &named,
+                    trigger: Some(&trigger),
+                    ..Scope::new(&self.core.shared().state, &aliases)
+                };
+                if let Some(filter) = &e.filter {
+                    let evaluation =
+                        expr::Evaluator::evaluate(self.evaluator.as_ref(), filter, &scope);
+                    match evaluation.value {
+                        Ok(v) if expr::truthy(v.as_ref()) => {}
+                        Ok(_) => continue,
+                        Err(err) => {
+                            tracing::warn!(composite = %c.alias, event = %id, "an event's filter failed: {err}");
+                            continue;
+                        }
+                    }
+                }
+                let payload = match &e.payload {
+                    None => event.payload.clone(),
+                    Some(source) => match Eval::new(&scope, self.evaluator.as_ref()).nested(source)
+                    {
+                        Ok(v) => v.map(|v| expr::json_to_value(&v)),
+                        Err(err) => {
+                            tracing::warn!(composite = %c.alias, event = %id, "an event's payload failed: {err}");
+                            continue;
+                        }
+                    },
+                };
+                let record = EventRecord {
+                    conn: Some(c.id.clone()),
+                    ..EventRecord::at(c.home(), id.as_str(), payload)
+                };
+                let chain = c.chain();
+                let new = NewEntry::new(Origin::system(), Record::Event(record))
+                    .cause(entry.seq)
+                    .instance((!chain.is_empty()).then_some(chain));
+                if let Err(err) = self.core.shared().journal.append(new) {
+                    tracing::error!(composite = %c.alias, "cannot journal an event: {err}");
+                }
+            }
+        }
     }
 }

@@ -325,7 +325,7 @@ type Sink =
   | { set: Ref }                                          // a writable variable
   | { action: {
       target: Source<Target>;
-      constraint?: TargetConstraint;                       // when the target isn't a literal; {plugin} is checked as it fires
+      constraint?: TargetConstraint;                       // when the target isn't a literal; {plugin} or {template} is checked as it fires
       action: string;
       param: string;                                       // the parameter that receives the value
       params?: { [k: string]: Source<Value> };             // the others

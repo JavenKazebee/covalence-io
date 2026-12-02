@@ -383,6 +383,7 @@ impl App {
             targets.push(TargetView {
                 conn: c.id.clone(),
                 plugin: covalence_core::composite::PLUGIN.into(),
+                template: c.template.clone(),
             });
         }
         // Variables come back before any trigger is armed (dataflow §6):
@@ -542,6 +543,7 @@ impl App {
             }
         }
         conn_state::spawn(&app);
+        composites::spawn_events(&app);
         app.publish_conns();
         lists::spawn(&app);
         variables::spawn_persisting(&app);
@@ -701,10 +703,7 @@ impl App {
     pub(crate) fn sync_aliases(&self) {
         let aliases = self.aliases();
         let mut targets = target_views(&self.conns());
-        targets.extend(self.composite_ids().into_iter().map(|conn| TargetView {
-            conn,
-            plugin: covalence_core::composite::PLUGIN.into(),
-        }));
+        targets.extend(self.composite_views());
         self.surfaces.set_aliases(aliases.clone());
         self.dataflow.set_aliases(aliases.clone());
         self.runtime.set_aliases(aliases);
@@ -1016,6 +1015,7 @@ fn target_views(conns: &BTreeMap<ConnId, Connection>) -> Vec<TargetView> {
         .map(|c| TargetView {
             conn: c.id.clone(),
             plugin: c.plugin.clone(),
+            template: None,
         })
         .collect()
 }

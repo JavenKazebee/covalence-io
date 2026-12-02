@@ -3483,7 +3483,7 @@ impl RunTask {
 /// source))`. `view` is the event's connection, when known.
 /// What a control event is matched with besides itself.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Seen<'a> {
+pub struct Seen<'a> {
     /// The instances the event was made inside (composition spec §5).
     pub instance: Option<&'a InstanceChain>,
     /// The owner of the flow being matched, whose `{component}` source
@@ -3491,7 +3491,7 @@ pub(crate) struct Seen<'a> {
     pub owner: Option<&'a str>,
 }
 
-pub(crate) fn source_matches(
+pub fn source_matches(
     from: &EventSource,
     event: &EventRecord,
     aliases: &BTreeMap<String, ConnId>,
@@ -3543,6 +3543,7 @@ pub(crate) fn source_matches(
             let view = view.unwrap_or_else(|| TargetView {
                 conn: conn.clone(),
                 plugin: String::new(),
+                template: None,
             });
             match target.resolve(&[view], Some(&mut *eval)) {
                 Ok(picked) if !picked.is_empty() => Some((None, Some(Target::conn(conn.clone())))),
