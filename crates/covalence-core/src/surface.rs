@@ -1949,18 +1949,21 @@ impl Task {
             };
             // Addressed at the control (dataflow §3); a surface removed
             // since keeps its ID in place of its slug.
-            let (slug, instance) = {
+            let (slug, instance, item) = {
                 let book = self.inner.book();
                 let slug = book
                     .surfaces
                     .get(&self.surface)
                     .map_or_else(|| self.surface.clone(), |s| s.slug.clone());
                 // Input on an instance's controls, or a child's, is made
-                // inside it (composition spec §7.2).
-                let instance = component
-                    .and_then(|c| book.components.get(c))
-                    .and_then(|c| c.chain_at(&control));
-                (slug, instance)
+                // inside it (composition spec §7.2), and an item's carries
+                // the item (composition spec §8.2).
+                let shown = component.and_then(|c| book.components.get(c));
+                let instance = shown.and_then(|c| c.chain_at(&control));
+                let item = shown.and_then(|c| c.item_at(&control)).map(|i| {
+                    Value::Map(i.values().into_iter().map(|(k, v)| (k.into(), v)).collect())
+                });
+                (slug, instance, item)
             };
             let payload = match (delta, value) {
                 (Some(d), _) => Some(Value::Map(vec![("delta".into(), d.into())])),
@@ -1973,6 +1976,7 @@ impl Task {
                     surface: Some(self.surface.clone()),
                     component: component.map(str::to_owned),
                     control: Some(control.clone()),
+                    item,
                     ..EventRecord::at(
                         StatePath::new(
                             STATE_ROOT,

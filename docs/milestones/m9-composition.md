@@ -1,6 +1,6 @@
 # Milestone 9: Composition
 
-- **Status:** In progress: the template primitive is built for flows, components replace layers and own flows, components are templates shown through instances, which run their template's owned flows, components contain children at any depth, and a param can hold the component a child is made of; children with `forEach` and composites are next
+- **Status:** In progress: the template primitive is built for flows, components replace layers and own flows, components are templates shown through instances, which run their template's owned flows, components contain children at any depth, a param can hold the component a child is made of, and children with `forEach` put a key per item; composites and transforms are next
 
 Users build bigger things out of smaller ones, and reuse them by parameters, never by copying ([composition §11.4](../specs/composition.md#114-composite-connections), [composition §11.1](../specs/composition.md#111-reuse-is-by-parameters-never-by-copying-or-overriding), [composition §11.2](../specs/composition.md#112-one-template-primitive-for-three-kinds)):
 - **One template primitive.** Composite connections, components and flows declare `params`, and instances bind them. Binding, scope, identity, validation and Detach are built once, for all three.
@@ -20,7 +20,7 @@ Users build bigger things out of smaller ones, and reuse them by parameters, nev
 - [x] A "Camera strip" with a `recordKey` component param, a child of a page three times with one bound to a different record key: that strip's record key is the other component, a fix to the strip reaches all three, and a record key whose controls don't fit is refused with `badInstance`.
 - [ ] A "Tally key" component, a child of a page four times with a different camera each, draws each key's tally, and its owned flow selects that key's camera. One event trigger `{component: <Tally key>}` fires for all four. The key editor shows "Tally key, camera = Cam B".
 - [ ] A "Camera strip" component with a "Tally key" child, inside an instance of a shown component template. The tally follows the strip's camera, which follows the page instance's. `why` on its owned flow's action shows the chain: page instance, strip, key. A component that contains itself can't be saved (`recursiveTemplate`).
-- [ ] A child with `forEach` puts a "Tally key" on the next key per camera in a live list, scrolls when there are more cameras than keys, and a press carries `trigger.item`.
+- [x] A child with `forEach` puts a "Tally key" on the next key per camera in a live list, scrolls when there are more cameras than keys, and a press carries `trigger.item`.
 - [ ] A flow template "Recorder watchdog" with a `recorder` param, instanced with `forEach: {targets: {plugin: <recorder sim>}}`, runs once per recorder, including one connected during the test. A `call` to a flow with `inputs` still binds them per run.
 - [ ] A test plugin ships a component and a transform. The component can be placed; the transform runs in the core (it still works with the plugin host stopped) and is named `<plugin id>/<id>`.
 - [ ] A project transform (`project/<slug>`) is defined in the UI and used as a helper.
@@ -68,7 +68,7 @@ Users build bigger things out of smaller ones, and reuse them by parameters, nev
 - [ ] Shown `forEach` instances and `navigate` with `item`.
 - [x] Children: control mapping and fit (`doesNotFit`, `unmappedControl`), owned controls (`duplicateControl`), homes under `parts`, helpers' cells under each instance, owned flows with `{controls}` triggers, `{component}` triggers matching every use, the instance chain on control events, nesting, `recursiveTemplate` and `tooDeep`.
 - [x] Params that hold a component: `{param}` as a child's `template`, and the fit check.
-- [ ] Children with `forEach`: one item per control of `over`, `item` bound into params, `overflow: "scroll"` with its offset, and `item`, `index` and `key` in `trigger`.
+- [x] Children with `forEach`: one item per control of `over`, `item` bound into params, `overflow: "scroll"` with its offset (moved by a `scroll` core action), and `item`, `index` and `key` in `trigger`. Over `items` only; `targets` isn't built.
 
 ### Phase 5: Transforms from plugins and projects (Rust + SDK)
 - [ ] Manifest `transforms` and `components` (plugin protocol §4) in TypeSpec and the SDK; loading transforms into the core's sandbox with type checks; namespacing.

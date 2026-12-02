@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::Value as Json;
 
 use crate::App;
+use crate::lists::ScrollError;
 
 pub(crate) struct AppCore(pub Weak<App>);
 
@@ -35,6 +36,17 @@ struct Inject {
     input: InputKind,
     #[serde(default)]
     value: Option<InputValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scroll {
+    component: String,
+    child: String,
+    #[serde(default)]
+    to: Option<i64>,
+    #[serde(default)]
+    by: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +138,32 @@ impl CoreActions for AppCore {
                             }
                         })?;
                     Ok(None)
+                }
+                "scroll" => {
+                    let p: Scroll = params(json)?;
+                    let offset = app
+                        .scroll(
+                            &p.component,
+                            &p.child,
+                            p.to,
+                            p.by,
+                            call.origin,
+                            Some(call.requested),
+                        )
+                        .map_err(|e| match e {
+                            ScrollError::UnknownComponent(_) => {
+                                error(ErrorCode::InvalidParams, "unknownComponent", e.to_string())
+                            }
+                            ScrollError::UnknownChild(_) => {
+                                error(ErrorCode::InvalidParams, "unknownChild", e.to_string())
+                            }
+                            ScrollError::Internal(_) => {
+                                error(ErrorCode::Internal, "internal", e.to_string())
+                            }
+                        })?;
+                    // Answers once the surfaces have been sent their outputs.
+                    app.surfaces().flush().await;
+                    Ok(Some(Value::Map(vec![("offset".into(), offset.into())])))
                 }
                 "cancelRuns" => {
                     let p: CancelRuns = params(json)?;

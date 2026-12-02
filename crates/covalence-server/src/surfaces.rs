@@ -414,7 +414,11 @@ impl EntityKind for Component {
         }
         let components = read(&app.components).clone();
         // An instance is kept, and checked, with its template's body, and
-        // children as parts (composition spec §2, §8).
+        // children as parts (composition spec §2, §8). Its lists keep the
+        // items they had until they're listed again.
+        if let Some(old) = components.get(&self.id) {
+            self.items = old.items.clone();
+        }
         *self = self.filled(&components);
         let others: BTreeMap<ComponentId, Component> = components
             .values()
@@ -454,7 +458,9 @@ impl EntityKind for Component {
             app.apply_component(&c)?;
             crate::write(&app.components).insert(c.id.clone(), c);
         }
-        Ok(())
+        // Its lists, and theirs, are listed again (composition spec §8.2).
+        crate::write(&app.components).insert(self.id.clone(), self.clone());
+        app.sync_lists(None)
     }
 
     /// A template with instances stays until they're deleted (composition
@@ -520,7 +526,7 @@ impl App {
     /// Makes the running core match one component, an instance with its
     /// template's body: shown or not, its params' cells, its bindings and
     /// their helpers, and its owned flows' homes.
-    fn apply_component(&self, component: &Component) -> Result<(), SaveError> {
+    pub(crate) fn apply_component(&self, component: &Component) -> Result<(), SaveError> {
         let (app, this) = (self, component);
         app.surfaces.set_component(this.clone())?;
         app.dataflow.replace(

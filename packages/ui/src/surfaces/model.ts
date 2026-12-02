@@ -96,8 +96,14 @@ export interface Child {
   template: string | { param: string };
   /** Bound in the container's scope: `{ref: {scope: "params", …}}` reads the container's. */
   params?: Record<string, unknown>;
-  /** Each of its template's controls, to one of the container's. */
-  controls: Record<string, string>;
+  /** Each of its template's controls, to one of the container's; none with `forEach`. */
+  controls?: Record<string, string>;
+  /** One child per item of a live list (composition spec §8.2). */
+  forEach?: { items: unknown; key?: string };
+  /** With `forEach`: the container's controls, one per item, in selector order. */
+  over?: unknown;
+  /** With `forEach`: items beyond `over`'s controls are left off, or scrolled to. */
+  overflow?: "clip" | "scroll";
 }
 
 /**

@@ -285,7 +285,8 @@ fn map_controls(
     map: &BTreeMap<String, String>,
 ) -> crate::select::Selector<crate::select::Controls> {
     use crate::select::Selector;
-    let one = |id: &String| map.get(id).cloned().unwrap_or_else(|| id.clone());
+    // A control the owner doesn't have (an item scrolled off) is none.
+    let one = |id: &String| map.get(id).cloned().unwrap_or_default();
     match controls {
         Selector::One(id) => Selector::One(one(id)),
         Selector::List(ids) => Selector::List(ids.iter().map(one).collect()),
@@ -300,10 +301,16 @@ fn map_controls(
 }
 
 /// The slot an owned flow runs in for one owner: the flow's own ID for the
-/// component that owns it, and `<flow>@<instance>` for an instance of it.
+/// component that owns it, `<flow>@<instance>` for an instance of it, and
+/// `<flow>@<instance>[<key>]` for one item of a `forEach` child.
 pub fn owned_slot(flow: &str, owner: &Owner) -> FlowId {
     match owner.chain.last() {
         None => flow.to_owned(),
+        Some(Link {
+            instance,
+            key: Some(key),
+            ..
+        }) => format!("{flow}@{instance}[{}]", compose::key_text(key)),
         Some(link) => format!("{flow}@{}", link.instance),
     }
 }
@@ -1060,6 +1067,10 @@ impl Inner {
                 if let Some(chain) = instance {
                     let json = serde_json::to_value(chain).unwrap_or_default();
                     payload.push(("instance".into(), json_to_value(&json)));
+                }
+                // `item`, `index` and `key` from a `forEach` child (composition spec §8.2).
+                if let Some(Value::Map(item)) = &event.item {
+                    payload.extend(item.iter().cloned());
                 }
                 for (name, field) in [
                     ("surface", &event.surface),

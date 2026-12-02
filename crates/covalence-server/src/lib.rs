@@ -86,6 +86,7 @@ mod core_actions;
 mod devices;
 mod entity;
 mod flows;
+mod lists;
 mod plugin_surfaces;
 mod surfaces;
 mod ui;
@@ -311,6 +312,9 @@ pub struct App {
     /// The surfaces each component has been shown on, which have its bindings'
     /// surface-scoped helpers (surfaces spec §11.4).
     shown_on: Mutex<BTreeMap<ComponentId, BTreeSet<SurfaceId>>>,
+    /// What each `forEach` child's list read when it was last listed, by
+    /// the list's ID (composition spec §8.2).
+    list_reads: RwLock<BTreeMap<String, BTreeSet<covalence_core::state::StatePath>>>,
 }
 
 impl App {
@@ -478,8 +482,16 @@ impl App {
                 variables: RwLock::new(variables),
                 dataflow,
                 shown_on: Mutex::new(shown_on),
+                list_reads: RwLock::default(),
             }
         });
+        {
+            let _saving = app.saving.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = app.sync_lists(None) {
+                tracing::error!("cannot list children's items: {e}");
+            }
+        }
+        lists::spawn(&app);
         variables::spawn_persisting(&app);
         devices::spawn(&app);
         let registering = app.clone();

@@ -119,7 +119,10 @@ mod tests {
     #[test]
     fn the_manifest_has_every_action_and_all_are_internal() {
         let ids: Vec<&str> = manifest().actions.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, ["navigate", "inject", "cancelRuns", "setEnabled"]);
+        assert_eq!(
+            ids,
+            ["navigate", "inject", "scroll", "cancelRuns", "setEnabled"]
+        );
         assert!(
             manifest()
                 .actions

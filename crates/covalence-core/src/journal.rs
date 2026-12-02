@@ -262,6 +262,10 @@ pub struct EventRecord {
     /// Control input: the control's ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control: Option<String>,
+    /// Control input on a `forEach` child's item: `{item, index, key}`
+    /// (composition spec §8.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<Value>,
 }
 
 impl EventRecord {
@@ -275,6 +279,7 @@ impl EventRecord {
             surface: None,
             component: None,
             control: None,
+            item: None,
         }
     }
 }

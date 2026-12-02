@@ -2169,3 +2169,230 @@ async fn a_param_holds_the_component_a_child_is_made_of() {
         "{found:?}"
     );
 }
+
+/// Sets `vars.cams` through a flow.
+async fn set_cams(server: &Server, cams: &[&str]) {
+    let flow = create(
+        server,
+        "/flows",
+        "flow",
+        json!({
+            "name": format!("Cams {}", cams.len()), "enabled": true, "concurrency": "ignore",
+            "triggers": [{ "kind": "api" }],
+            "body": [{ "id": "s", "kind": "set", "path": "vars.cams", "value": json!(cams).to_string() }],
+        }),
+    )
+    .await;
+    let info = run_flow(server, &flow).await;
+    assert_eq!(info["status"], "ok", "{info}");
+}
+
+/// Presses a key of the deck, and waits for its flow to note the camera.
+async fn press_for(server: &Server, ws: &mut Socket, control: &str, camera: &str, ts: f64) {
+    send(ws, input("fohDeck", control, "down", ts)).await;
+    send(ws, input("fohDeck", control, "up", ts + 0.1)).await;
+    server
+        .eventually(WAIT, &format!("{control} to pick {camera}"), || async {
+            (server.value("vars.selected").await == Some(json!(camera))).then_some(())
+        })
+        .await;
+}
+
+/// composition spec §8.2: a "Tally key" child with `forEach` over a live
+/// list of cameras puts one key per camera on the next control of `over`,
+/// scrolls when there are more cameras than keys, and a press carries the
+/// item in `trigger`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_with_for_each_puts_a_key_per_item() {
+    let server = Server::start();
+    let addr = server.listen().await;
+    let tally = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Tally key",
+            "controls": [{ "id": "key", "inputs": ["momentary"], "outputs": ["image"] }],
+            "params": { "camera": { "type": "string", "required": true } },
+            "bindings": [{
+                "id": "look", "control": "key",
+                "props": { "label": { "ref": { "scope": "params", "path": ["camera"] } } },
+                "helpers": { "latched": { "use": "toggle" } },
+            }],
+        }),
+    )
+    .await;
+    create(
+        &server,
+        "/flows",
+        "flow",
+        json!({
+            "name": "Pick", "enabled": true, "concurrency": "parallel", "owner": id(&tally),
+            "triggers": [{ "kind": "event", "from": { "controls": "key" }, "event": "press" }],
+            "body": [{ "id": "pick", "kind": "set", "path": "vars.selected", "value": "params.camera" }],
+        }),
+    )
+    .await;
+    create(
+        &server,
+        "/flows",
+        "flow",
+        json!({
+            "name": "Note", "enabled": true, "concurrency": "parallel",
+            "triggers": [{ "kind": "event", "from": { "component": id(&tally) }, "event": "press" }],
+            "body": [{ "id": "note", "kind": "set", "path": "vars.seen", "value": "[trigger.item, trigger.index, trigger.key]" }],
+        }),
+    )
+    .await;
+    let page = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Cameras", "controls": keys(15), "show": {},
+            "children": { "cams": {
+                "template": id(&tally),
+                "forEach": { "items": { "ref": { "root": "vars", "path": ["cams"] } } },
+                "over": { "region": { "x": 0, "y": 0, "w": 3, "h": 1 } },
+                "overflow": "scroll",
+                "params": { "camera": { "expr": "item" } },
+            } },
+            "bindings": [{ "id": "back", "control": "k14", "props": { "label": "Back" } }],
+        }),
+    )
+    .await;
+    let deck = create(
+        &server,
+        "/surfaces",
+        "surface",
+        json!({ "name": "FOH deck", "model": "virtual.deck15", "startComponent": id(&page) }),
+    )
+    .await;
+    let mut ws = connect(&addr, id(&deck)).await;
+    send(&mut ws, attach("fohDeck")).await;
+    server
+        .eventually(WAIT, "the deck to attach", || async {
+            (server.value("surface.fohDeck.current.main").await == Some(json!("cameras")))
+                .then_some(())
+        })
+        .await;
+
+    // Two cameras: two keys, each an instance under the child's home.
+    set_cams(&server, &["Cam A", "Cam B"]).await;
+    let item =
+        |cam: &str, rest: &str| format!("component.cameras.parts.cams.items[\"{cam}\"].{rest}");
+    for cam in ["Cam A", "Cam B"] {
+        let path = item(cam, "params.camera");
+        server
+            .eventually(WAIT, &path, || async {
+                (server.value(&path).await == Some(json!(cam))).then_some(())
+            })
+            .await;
+        let latched = item(cam, "controls.key.latched");
+        server
+            .eventually(WAIT, &latched, || server.value(&latched))
+            .await;
+    }
+    press_for(&server, &mut ws, "k1", "Cam B", 1.0).await;
+    server
+        .eventually(WAIT, "the press's item", || async {
+            (server.value("vars.seen").await == Some(json!(["Cam B", 1, "Cam B"]))).then_some(())
+        })
+        .await;
+    let problems = server.get("/components/problems").await;
+    assert_eq!(problems, json!([]), "{problems}");
+
+    // Five cameras on three keys: the list scrolls.
+    set_cams(&server, &["Cam A", "Cam B", "Cam C", "Cam D", "Cam E"]).await;
+    let e = item("Cam E", "params.camera");
+    server.eventually(WAIT, &e, || server.value(&e)).await;
+    press_for(&server, &mut ws, "k2", "Cam C", 2.0).await;
+    let scroll = create(
+        &server,
+        "/flows",
+        "flow",
+        json!({
+            "name": "Scroll", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
+            "body": [{
+                "id": "s", "kind": "action", "target": { "conn": "core" }, "action": "scroll",
+                "params": { "component": id(&page), "child": "cams", "by": 5 },
+            }],
+        }),
+    )
+    .await;
+    let info = run_flow(&server, &scroll).await;
+    assert_eq!(info["status"], "ok", "{info}");
+    assert_eq!(
+        server.value("component.cameras.parts.cams.offset").await,
+        Some(json!(2)),
+        "kept within the items"
+    );
+    press_for(&server, &mut ws, "k2", "Cam E", 3.0).await;
+    press_for(&server, &mut ws, "k0", "Cam C", 4.0).await;
+
+    // Removing cameras ends their instances, journaled with the item.
+    set_cams(&server, &["Cam A", "Cam B"]).await;
+    server
+        .eventually(WAIT, "Cam E to go", || async {
+            server.value(&e).await.is_none().then_some(())
+        })
+        .await;
+    press_for(&server, &mut ws, "k1", "Cam B", 5.0).await;
+    let journal = server
+        .get(&format!(
+            "/journal?from=1&limit=2000&instance={}/cams",
+            id(&page)
+        ))
+        .await;
+    let kinds: Vec<(&str, &Value)> = journal
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"].as_str().unwrap().starts_with("instance."))
+        .map(|e| (e["kind"].as_str().unwrap(), &e["instance"][0]["key"]))
+        .collect();
+    assert_eq!(
+        kinds.iter().filter(|(k, _)| *k == "instance.added").count(),
+        5,
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.contains(&("instance.removed", &json!("Cam E"))),
+        "{kinds:?}"
+    );
+
+    // Saving checks the template, `over` and what it covers.
+    let (status, body) = edit(&server, id(&page), |c| {
+        c["bindings"][0]["control"] = json!("k1");
+    })
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        codes(&body),
+        [(
+            json!(["children", "cams", "over"]),
+            "duplicateControl".into()
+        )]
+    );
+    let (status, body) = edit(&server, id(&page), |c| {
+        c["children"]["cams"]
+            .as_object_mut()
+            .unwrap()
+            .remove("over");
+    })
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        codes(&body),
+        [(json!(["children", "cams", "over"]), "invalid".into())]
+    );
+    let (status, body) = edit(&server, id(&tally), |c| {
+        c["controls"] = json!([
+            { "id": "key", "inputs": ["momentary"], "outputs": ["image"] },
+            { "id": "led", "outputs": ["image"] },
+        ]);
+    })
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(codes(&body), [(json!(["params"]), "badInstance".into())]);
+}

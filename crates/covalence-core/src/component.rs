@@ -18,7 +18,7 @@ use crate::binding::{self, ControlBinding};
 use crate::compose;
 use crate::flow::{Code, Problem, Report};
 use crate::param::ParamDef;
-use crate::select::{Entities, Selector};
+use crate::select::{ControlView, Controls, Entities, Selector};
 use crate::source::Source;
 use crate::state::StatePath;
 use crate::surface::{self, Cascade, ComponentId, ControlSpec, FieldContext, Level, When};
@@ -60,6 +60,13 @@ pub struct Component {
     /// Its children at every depth, as the app keeps them
     /// ([`Component::filled`]). Not stored.
     pub parts: Vec<Part>,
+    /// Its children with `forEach`, at every depth (composition spec
+    /// §8.2). Not stored.
+    pub lists: Vec<List>,
+    /// Each list's items and scroll offset now, by the list's ID, as the
+    /// app last found them. [`Component::filled`] makes a part of each.
+    /// Not stored.
+    pub items: BTreeMap<String, ListItems>,
 }
 
 /// A child (composition spec §8): an instance of a component on some of
@@ -72,8 +79,83 @@ pub struct Child {
     pub template: TemplateRef,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, Source<Json>>,
-    /// Each of its template's controls, to one of its container's.
+    /// Each of its template's controls, to one of its container's. A
+    /// child with `forEach` has none: it takes `over`'s.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub controls: BTreeMap<String, String>,
+    /// One child per item of a live list (composition spec §8.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_each: Option<compose::ForEach>,
+    /// With `forEach`: its container's controls, one per item, in selector order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<Selector<Controls>>,
+    /// With `forEach`: what happens to items beyond `over`'s controls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overflow: Option<Overflow>,
+}
+
+/// Items beyond a `forEach` child's controls: left off, or reached by
+/// scrolling (composition spec §8.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Overflow {
+    #[default]
+    Clip,
+    Scroll,
+}
+
+/// A child with `forEach` on a shown component, at some depth (composition
+/// spec §8.2): what its items are made of, and where they go.
+#[derive(Clone, Debug, PartialEq)]
+pub struct List {
+    /// `<container's ID>/<slug>`: each item is `<this>[<key>]`.
+    pub id: String,
+    /// `<container's home>.parts.<slug>`: items under `items`, and `offset`.
+    pub home: StatePath,
+    /// The instances it's inside, outermost first: each item's chain is
+    /// this and its own link.
+    pub chain: compose::InstanceChain,
+    pub template: ComponentId,
+    pub for_each: compose::ForEach,
+    /// Its container's `<home>.params`, which `forEach` reads as `params`.
+    pub outer: Option<StatePath>,
+    /// The shown component's controls, one per item, in order.
+    pub over: Vec<String>,
+    pub overflow: Overflow,
+}
+
+impl List {
+    /// An item's chain: the list's, then the item.
+    pub fn item_chain(&self, key: &PathSegment) -> compose::InstanceChain {
+        let mut chain = self.chain.clone();
+        chain.push(compose::Link {
+            template: self.template.clone(),
+            instance: self.id.clone(),
+            key: Some(key.clone()),
+        });
+        chain
+    }
+
+    /// Where the scroll offset is kept: `<home>.offset`.
+    pub fn offset_at(&self) -> StatePath {
+        self.home.key("offset")
+    }
+
+    /// The furthest it scrolls with `count` items: none when they all fit,
+    /// or with `overflow: "clip"`.
+    pub fn max_offset(&self, count: usize) -> usize {
+        match self.overflow {
+            Overflow::Clip => 0,
+            Overflow::Scroll => count.saturating_sub(self.over.len()),
+        }
+    }
+}
+
+/// A list's items and scroll offset at some moment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListItems {
+    pub items: Vec<compose::Item>,
+    pub offset: usize,
 }
 
 /// The component a child is an instance of: by ID, or the one a param of
@@ -148,6 +230,11 @@ pub struct Part {
     pub controls: BTreeMap<String, String>,
     /// Its template's bindings, on its template's controls.
     pub bindings: Vec<ControlBinding>,
+    /// The `forEach` item it is, or is inside: `item`, `index` and `key` in
+    /// `trigger` for input on its controls (composition spec §8.2).
+    pub item: Option<compose::Item>,
+    /// `item`, `index` and `key`, while its own params are bound: an item's.
+    pub values: Vec<(String, covalence_protocol::Value)>,
 }
 
 /// A component as it's stored and sent. An instance's `params` are
@@ -217,7 +304,7 @@ impl TryFrom<Wire> for Component {
             bindings: w.bindings,
             children: w.children,
             show: w.show,
-            parts: Vec::new(),
+            ..Component::default()
         })
     }
 }
@@ -345,7 +432,8 @@ impl Component {
             bindings: template.bindings.clone(),
             children: template.children.clone(),
             show: self.show.clone(),
-            parts: Vec::new(),
+            items: self.items.clone(),
+            ..Component::default()
         }
     }
 
@@ -359,6 +447,7 @@ impl Component {
             Some(t) if !t.is_instance() => self.instance_of(t),
             _ => self.clone(),
         };
+        c.lists.clear();
         let chain: compose::InstanceChain = c
             .template
             .iter()
@@ -373,22 +462,36 @@ impl Component {
             .iter()
             .map(|s| (s.id.clone(), s.id.clone()))
             .collect();
-        let mut parts = Vec::new();
+        let mut out = Expanded::default();
         expand(
             &Container {
                 id: &c.id,
                 home: &c.home(),
                 params: c.params_at(),
                 choices: choices(&c.params, &c.param_bindings),
+                views: c.controls.iter().map(ControlView::from).collect(),
                 controls: &controls,
                 chain: &chain,
+                item: None,
             },
             &c.children,
             components,
-            &mut parts,
+            &c.items,
+            &mut out,
         );
-        c.parts = parts;
+        c.parts = out.parts;
+        c.lists = out.lists;
         c
+    }
+
+    /// The `forEach` item input on `control` is made inside, if any: the
+    /// deepest child's there (composition spec §8.2).
+    pub fn item_at(&self, control: &str) -> Option<&compose::Item> {
+        self.parts
+            .iter()
+            .filter(|p| p.controls.values().any(|c| c == control))
+            .max_by_key(|p| p.chain.len())
+            .and_then(|p| p.item.as_ref())
     }
 
     /// The instances input on `control` is made inside (composition spec
@@ -453,7 +556,7 @@ impl Component {
                     &compose::param_prefix(&part.id, None),
                     &part.home,
                     &part.bound,
-                    &[],
+                    &part.values,
                 )
                 .into_iter()
                 .map(|c| crate::dataflow::CellDef {
@@ -504,17 +607,39 @@ struct Container<'a> {
     params: Option<StatePath>,
     /// The components its params of kind `component` hold.
     choices: BTreeMap<String, ComponentId>,
+    /// Its own controls, as a selector sees them: for `over`.
+    views: Vec<ControlView>,
     /// The container's controls, to the shown component's.
     controls: &'a BTreeMap<String, String>,
     chain: &'a compose::InstanceChain,
+    /// The `forEach` item it is, or is inside.
+    item: Option<&'a compose::Item>,
 }
 
-/// Adds `children` of `container`, and theirs, to `out`, depth first.
+#[derive(Default)]
+struct Expanded {
+    parts: Vec<Part>,
+    lists: Vec<List>,
+}
+
+/// The container's controls a `forEach` child's `over` picks, in order.
+/// Expressions aren't resolved: saving refuses them.
+fn over_ids(child: &Child, views: &[ControlView]) -> Vec<String> {
+    child
+        .over
+        .as_ref()
+        .and_then(|o| o.resolve(views, None).ok())
+        .unwrap_or_default()
+}
+
+/// Adds `children` of `container`, and theirs, to `out`, depth first. A
+/// child with `forEach` is a list, with a part per item in `items`.
 fn expand(
     container: &Container<'_>,
     children: &BTreeMap<String, Child>,
     components: &BTreeMap<ComponentId, Component>,
-    out: &mut Vec<Part>,
+    items: &BTreeMap<String, ListItems>,
+    out: &mut Expanded,
 ) {
     if container.chain.len() >= compose::MAX_DEPTH {
         return;
@@ -530,6 +655,12 @@ fn expand(
         };
         let id = format!("{}/{slug}", container.id);
         let home = container.home.key("parts").key(slug);
+        if let Some(for_each) = &child.for_each {
+            expand_list(
+                container, child, for_each, template, id, home, components, items, out,
+            );
+            continue;
+        }
         let mut chain = container.chain.clone();
         chain.push(compose::Link {
             template: template.id.clone(),
@@ -542,7 +673,7 @@ fn expand(
             .filter_map(|(its, to)| Some((its.clone(), container.controls.get(to)?.clone())))
             .collect();
         let params_at = (!template.params.is_empty()).then(|| home.key("params"));
-        out.push(Part {
+        out.parts.push(Part {
             id: id.clone(),
             template: template.id.clone(),
             home: home.clone(),
@@ -552,6 +683,8 @@ fn expand(
             params_at: params_at.clone(),
             controls: controls.clone(),
             bindings: template.bindings.clone(),
+            item: container.item.cloned(),
+            values: Vec::new(),
         });
         expand(
             &Container {
@@ -559,14 +692,100 @@ fn expand(
                 home: &home,
                 params: params_at,
                 choices: choices(&template.params, &child.params),
+                views: template.controls.iter().map(ControlView::from).collect(),
                 controls: &controls,
                 chain: &chain,
+                item: container.item,
             },
             &template.children,
             components,
+            items,
             out,
         );
     }
+}
+
+/// A child with `forEach` (composition spec §8.2): a list, and a part per
+/// item, at `<home>.items[<key>]`. Every item is an instance; those from
+/// the scroll offset on take `over`'s controls in turn, and the rest have
+/// none.
+#[allow(clippy::too_many_arguments)]
+fn expand_list(
+    container: &Container<'_>,
+    child: &Child,
+    for_each: &compose::ForEach,
+    template: &Component,
+    id: String,
+    home: StatePath,
+    components: &BTreeMap<ComponentId, Component>,
+    items: &BTreeMap<String, ListItems>,
+    out: &mut Expanded,
+) {
+    let Some(spec) = template.controls.first() else {
+        return;
+    };
+    let over: Vec<String> = over_ids(child, &container.views)
+        .iter()
+        .filter_map(|c| container.controls.get(c).cloned())
+        .collect();
+    let list = List {
+        id: id.clone(),
+        home: home.clone(),
+        chain: container.chain.clone(),
+        template: template.id.clone(),
+        for_each: for_each.clone(),
+        outer: container.params.clone(),
+        over,
+        overflow: child.overflow.unwrap_or_default(),
+    };
+    let now = items.get(&id).cloned().unwrap_or_default();
+    let offset = now.offset.min(list.max_offset(now.items.len()));
+    for (index, item) in now.items.iter().enumerate() {
+        let item_id = format!("{id}[{}]", compose::key_text(&item.key));
+        let item_home = home.key("items").child(item.key.clone());
+        let mut chain = container.chain.clone();
+        chain.push(compose::Link {
+            template: template.id.clone(),
+            instance: id.clone(),
+            key: Some(item.key.clone()),
+        });
+        let controls: BTreeMap<String, String> = index
+            .checked_sub(offset)
+            .and_then(|at| list.over.get(at))
+            .map(|c| BTreeMap::from([(spec.id.clone(), c.clone())]))
+            .unwrap_or_default();
+        let params_at = (!template.params.is_empty()).then(|| item_home.key("params"));
+        out.parts.push(Part {
+            id: item_id.clone(),
+            template: template.id.clone(),
+            home: item_home.clone(),
+            chain: chain.clone(),
+            bound: compose::bound(&template.params, &child.params),
+            outer: container.params.clone(),
+            params_at: params_at.clone(),
+            controls: controls.clone(),
+            bindings: template.bindings.clone(),
+            item: Some(item.clone()),
+            values: item.values(),
+        });
+        expand(
+            &Container {
+                id: &item_id,
+                home: &item_home,
+                params: params_at,
+                choices: choices(&template.params, &child.params),
+                views: template.controls.iter().map(ControlView::from).collect(),
+                controls: &controls,
+                chain: &chain,
+                item: Some(item),
+            },
+            &template.children,
+            components,
+            items,
+            out,
+        );
+    }
+    out.lists.push(list);
 }
 
 /// What a component is checked against.
@@ -795,16 +1014,35 @@ fn children_problems(component: &Component, ctx: &Context<'_>) -> Vec<Problem> {
         0,
     ));
     // Each control once (composition spec §7.1).
-    let mut covered: BTreeMap<&str, String> = component
+    let mut covered: BTreeMap<String, String> = component
         .bindings
         .iter()
-        .map(|b| (b.control.as_str(), format!("binding {:?}", b.id)))
+        .map(|b| (b.control.clone(), format!("binding {:?}", b.id)))
         .collect();
+    let views: Vec<ControlView> = component.controls.iter().map(ControlView::from).collect();
     for (slug, child) in &component.children {
-        for (its, to) in &child.controls {
-            if let Some(by) = covered.get(to.as_str()) {
+        // A child with forEach owns every control of `over` (composition spec §8.2).
+        let over: Vec<(Vec<PathSegment>, String)> = if child.for_each.is_some() {
+            over_ids(child, &views)
+                .into_iter()
+                .map(|to| (vec![key("children"), key(slug), key("over")], to))
+                .collect()
+        } else {
+            child
+                .controls
+                .iter()
+                .map(|(its, to)| {
+                    (
+                        vec![key("children"), key(slug), key("controls"), key(its)],
+                        to.clone(),
+                    )
+                })
+                .collect()
+        };
+        for (at, to) in over {
+            if let Some(by) = covered.get(&to) {
                 errors.push(Problem::new(
-                    vec![key("children"), key(slug), key("controls"), key(its)],
+                    at,
                     Code::DuplicateControl,
                     format!("{to} is already covered, by {by}"),
                 ));
@@ -895,7 +1133,7 @@ fn fit(
     let mut errors = compose::check_bindings_in(
         &template.params,
         &child.params,
-        false,
+        child.for_each.is_some(),
         Some(&container.params),
     );
     for (name, source) in &child.params {
@@ -907,6 +1145,31 @@ fn fit(
                 errors.push(Problem::new(at.clone(), Code::ExprSyntax, e.message));
             }
         });
+    }
+    if let Some(for_each) = &child.for_each {
+        errors.extend(list_problems(
+            child, for_each, template, container, evaluator,
+        ));
+        errors.extend(choice_problems(
+            template,
+            &child.params,
+            components,
+            evaluator,
+            depth,
+        ));
+        return errors;
+    }
+    for (field, has) in [
+        ("over", child.over.is_some()),
+        ("overflow", child.overflow.is_some()),
+    ] {
+        if has {
+            errors.push(Problem::new(
+                vec![key(field)],
+                Code::Invalid,
+                format!("`{field}` goes with `forEach`"),
+            ));
+        }
     }
     for spec in &template.controls {
         let Some(to) = child.controls.get(&spec.id) else {
@@ -962,6 +1225,136 @@ fn fit(
         evaluator,
         depth,
     ));
+    errors
+}
+
+/// A child with `forEach` (composition spec §8.2): its template has one
+/// control, which every control `over` picks can take, and its list and
+/// key are expressions that compile. Problems are relative to the child.
+fn list_problems(
+    child: &Child,
+    for_each: &compose::ForEach,
+    template: &Component,
+    container: &Component,
+    evaluator: &dyn crate::expr::Evaluator,
+) -> Vec<Problem> {
+    let mut errors = Vec::new();
+    let mut syntax = |at: Vec<PathSegment>, e: &str| {
+        if let Err(e) = evaluator.check(e) {
+            errors.push(Problem::new(at, Code::ExprSyntax, e.message));
+        }
+    };
+    match &for_each.from {
+        compose::ItemsFrom::Items(items) => {
+            items.walk(&mut vec![key("forEach"), key("items")], &mut |at, part| {
+                if let crate::source::Part::Expr(e) = part {
+                    syntax(at.clone(), e);
+                }
+            });
+        }
+        compose::ItemsFrom::Targets(_) => {}
+    }
+    if let Some(k) = &for_each.key {
+        syntax(vec![key("forEach"), key("key")], k);
+    }
+    if let compose::ItemsFrom::Items(items) = &for_each.from {
+        items.walk(&mut vec![key("forEach"), key("items")], &mut |at, part| {
+            if let crate::source::Part::Ref(crate::source::Ref::Scope { scope, path }) = part
+                && let Some((code, message)) =
+                    crate::binding::scope_problem(*scope, path, &container.params)
+            {
+                errors.push(Problem::new(at.clone(), code, message));
+            }
+        });
+    } else {
+        errors.push(Problem::new(
+            vec![key("forEach"), key("targets")],
+            Code::Unsupported,
+            "a child's forEach takes `items` for now",
+        ));
+    }
+    if !child.controls.is_empty() {
+        errors.push(Problem::new(
+            vec![key("controls")],
+            Code::Invalid,
+            "a child with forEach takes the controls `over` picks, not `controls`",
+        ));
+    }
+    let [spec] = template.controls.as_slice() else {
+        errors.push(Problem::new(
+            vec![key("template")],
+            Code::BadInstance,
+            format!(
+                "a child with forEach puts one control on each item, and {:?} has {}",
+                template.name,
+                template.controls.len()
+            ),
+        ));
+        return errors;
+    };
+    let Some(over) = &child.over else {
+        errors.push(Problem::new(
+            vec![key("over")],
+            Code::Invalid,
+            "a child with forEach needs `over`: the controls its items take",
+        ));
+        return errors;
+    };
+    if !over.exprs().is_empty() {
+        errors.push(Problem::new(
+            vec![key("over")],
+            Code::Unsupported,
+            "`over` names its controls: expressions in it aren't resolved",
+        ));
+    }
+    for (path, issue) in over.problems(&|id| container.control(id).is_some()) {
+        let mut at = vec![key("over")];
+        at.extend(path);
+        let (code, message) = match issue {
+            crate::select::Issue::Unknown(m) => (Code::UnknownControl, m),
+            crate::select::Issue::Bad(m) => (Code::Invalid, m),
+        };
+        errors.push(Problem::new(at, code, message));
+    }
+    let views: Vec<ControlView> = container.controls.iter().map(ControlView::from).collect();
+    let picked = over_ids(child, &views);
+    if picked.is_empty() {
+        errors.push(Problem::new(
+            vec![key("over")],
+            Code::Invalid,
+            "`over` picks none of the component's controls",
+        ));
+    }
+    for to in &picked {
+        let Some(theirs) = container.control(to) else {
+            continue;
+        };
+        let missing: Vec<String> = spec
+            .inputs
+            .iter()
+            .filter(|k| !theirs.inputs.contains(k))
+            .map(|k| format!("{k:?}").to_lowercase())
+            .chain(
+                spec.outputs
+                    .iter()
+                    .filter(|k| !theirs.outputs.contains(k))
+                    .map(|k| format!("{k:?}").to_lowercase()),
+            )
+            .collect();
+        if !missing.is_empty() {
+            errors.push(Problem::new(
+                vec![key("over")],
+                Code::DoesNotFit,
+                format!(
+                    "{:?}'s {:?} needs {}, and {to} doesn't give {}",
+                    template.name,
+                    spec.id,
+                    missing.join(", "),
+                    if missing.len() == 1 { "it" } else { "them" }
+                ),
+            ));
+        }
+    }
     errors
 }
 

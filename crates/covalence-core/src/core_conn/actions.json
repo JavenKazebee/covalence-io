@@ -80,6 +80,47 @@
     "effect": "internal"
   },
   {
+    "id": "scroll",
+    "name": "Scroll",
+    "description": "Moves a child with forEach and overflow: scroll through its items: to an offset, or by some from where it is, kept within its items.",
+    "params": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "type": "string",
+          "description": "The shown component, by ID."
+        },
+        "child": {
+          "type": "string",
+          "description": "The child's slugs from the component down, joined by \"/\": \"isos\", or \"camB/isos\"."
+        },
+        "to": {
+          "type": "integer",
+          "description": "The offset to scroll to; default where it is."
+        },
+        "by": {
+          "type": "integer",
+          "description": "How far to scroll from `to`: negative scrolls back."
+        }
+      },
+      "required": [
+        "component",
+        "child"
+      ],
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "offset": {
+          "type": "integer"
+        }
+      }
+    },
+    "durationHint": "instant",
+    "effect": "internal"
+  },
+  {
     "id": "cancelRuns",
     "name": "Cancel runs",
     "description": "Cancels every active and queued run of the flow.",
