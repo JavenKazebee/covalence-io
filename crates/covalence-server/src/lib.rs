@@ -85,6 +85,7 @@ mod batch;
 mod composites;
 mod conn_state;
 mod core_actions;
+mod detach;
 mod devices;
 mod entity;
 mod flows;

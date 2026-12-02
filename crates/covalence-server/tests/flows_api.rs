@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
 mod common;
@@ -1482,5 +1482,119 @@ async fn composite_actions_that_loop_or_nest_too_deep_are_stopped() {
     let info = finished(&server, &run).await;
     assert_eq!(info["status"], "failed", "{info}");
     assert_eq!(info["error"]["code"], "tooDeep", "{info}");
+    server.stop().await;
+}
+
+/// composition spec §5: Detach turns a composite instance and a `forEach`
+/// composite into plain composites with no link back, with copies of the
+/// template's owned flows; their state still follows the router.
+#[tokio::test(flavor = "multi_thread")]
+async fn detach_makes_plain_composites() {
+    let server = Server::start();
+    let vh = videohub(&server, "vh").await;
+    let (status, body) = server
+        .post(
+            "/composites",
+            json!({
+                "name": "Monitor", "alias": "monitor",
+                "params": {
+                    "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true },
+                    "output": { "type": "integer", "required": true },
+                },
+                "state": { "source": { "expr": "target(params.hub).outputs[params.output].source" } },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    create(
+        &server,
+        json!({
+            "name": "Hold", "enabled": true, "concurrency": "queue", "owner": template,
+            "triggers": [{ "kind": "action" }], "body": [{ "id": "wait", "kind": "wait", "for": "1s" }],
+        }),
+    )
+    .await;
+    let (status, body) = server
+        .post(
+            "/composites",
+            json!({ "name": "Mon A", "alias": "monA", "template": template, "params": { "hub": { "conn": vh }, "output": 2 } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let mon = body["composite"]["id"].as_str().unwrap().to_owned();
+    let set = create(
+        &server,
+        json!({
+            "name": "Set", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
+            "body": [{ "id": "s", "kind": "set", "path": "vars.monitors", "value": "([{ name: 'A', output: 1 }, { name: 'B', output: 3 }])" }],
+        }),
+    )
+    .await;
+    let run = start(&server, &set).await;
+    assert_eq!(finished(&server, &run).await["status"], "ok");
+    let (status, body) = server
+        .post(
+            "/composites",
+            json!({
+                "name": "Monitors", "alias": "mons", "template": template,
+                "forEach": { "items": { "ref": { "root": "vars", "path": ["monitors"] } }, "key": "item.name" },
+                "params": { "hub": { "conn": vh }, "output": { "expr": "item.output" } },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let mons = body["composite"]["id"].as_str().unwrap().to_owned();
+    server
+        .eventually(WAIT, "mons.items.B.source", || {
+            server.value("mons.items.B.source")
+        })
+        .await;
+
+    // The instance keeps its ID and alias, with its own state and a copy of the flow.
+    let (status, body) = server
+        .post(&format!("/composites/{mon}/detach"), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let plain = server.get(&format!("/composites/{mon}")).await;
+    assert!(plain.get("template").is_none(), "{plain}");
+    assert_eq!(plain["alias"], "monA");
+    assert_eq!(plain["params"]["output"]["default"], 2);
+    assert_eq!(body["flows"][0]["owner"], mon.as_str());
+    let source = server.value("vh.outputs[2].source").await;
+    server
+        .eventually(WAIT, "monA.source", || async {
+            (server.value("monA.source").await == source).then_some(())
+        })
+        .await;
+
+    // The `forEach` instance becomes a composite per item, and goes.
+    let (status, body) = server
+        .post(&format!("/composites/{mons}/detach"), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let aliases: Vec<&str> = body["composites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["alias"].as_str().unwrap())
+        .collect();
+    assert_eq!(aliases, ["mons_A", "mons_B"]);
+    let source = server.value("vh.outputs[3].source").await;
+    server
+        .eventually(WAIT, "mons_B.source", || async {
+            (server.value("mons_B.source").await == source).then_some(())
+        })
+        .await;
+    let (status, _) = server
+        .call(Method::GET, &format!("/composites/{mons}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        server
+            .delete(&format!("/composites/{template}"))
+            .await
+            .is_success()
+    );
     server.stop().await;
 }

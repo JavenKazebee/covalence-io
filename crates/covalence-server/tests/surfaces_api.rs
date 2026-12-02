@@ -2825,3 +2825,152 @@ async fn a_plugin_ships_a_component_and_a_transform() {
     let problems = server.get("/components/problems").await;
     assert_eq!(problems, json!([]), "{problems}");
 }
+
+/// composition spec §5: Detach turns a component instance, a `forEach`
+/// instance and a child into plain components with no link back, each with
+/// copies of the template's owned flows; the template can then go.
+#[tokio::test(flavor = "multi_thread")]
+async fn detach_makes_plain_components() {
+    let server = Server::start();
+    let template = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Camera page", "controls": keys(15),
+            "params": { "camera": { "type": "string", "required": true } },
+            "bindings": [{ "id": "look", "control": "k0", "props": { "label": { "ref": { "scope": "params", "path": ["camera"] } } } }],
+        }),
+    )
+    .await;
+    create(
+        &server,
+        "/flows",
+        "flow",
+        json!({
+            "name": "Pick", "enabled": true, "concurrency": "parallel", "owner": id(&template),
+            "triggers": [{ "kind": "event", "from": { "controls": "k0" }, "event": "press" }],
+            "body": [{ "id": "pick", "kind": "set", "path": "vars.selected", "value": "params.camera" }],
+        }),
+    )
+    .await;
+    let single = create(
+        &server,
+        "/components",
+        "component",
+        json!({ "name": "Cam A page", "template": id(&template), "params": { "camera": "Cam A" }, "show": {} }),
+    )
+    .await;
+    set_cams(&server, &["Cam B", "Cam C"]).await;
+    let pages = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Cam pages", "template": id(&template), "show": {},
+            "forEach": { "items": { "ref": { "root": "vars", "path": ["cams"] } } },
+            "params": { "camera": { "expr": "item" } },
+        }),
+    )
+    .await;
+    server
+        .eventually(WAIT, "the items", || async {
+            server
+                .value("component.camPages.items[\"Cam C\"].params.camera")
+                .await
+                .or(None)
+        })
+        .await;
+
+    // An instance keeps its ID, takes its template's body, and its binding
+    // becomes its own param's default.
+    let (status, body) = server
+        .post(&format!("/components/{}/detach", id(&single)), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let plain = server.get(&format!("/components/{}", id(&single))).await;
+    assert!(plain.get("template").is_none(), "{plain}");
+    assert_eq!(plain["params"]["camera"]["default"], "Cam A");
+    assert_eq!(plain["bindings"][0]["id"], "look");
+    assert_eq!(body["flows"].as_array().unwrap().len(), 1);
+    assert_eq!(body["flows"][0]["owner"], id(&single));
+
+    // A `forEach` instance becomes one plain component per item, and goes.
+    let (status, body) = server
+        .post(&format!("/components/{}/detach", id(&pages)), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let made = body["components"].as_array().unwrap();
+    let names: Vec<&str> = made.iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Cam pages Cam B", "Cam pages Cam C"]);
+    // `{expr: "item"}`, with the item written in (composition spec §5).
+    let default = made[1]["params"]["camera"]["default"]["expr"]
+        .as_str()
+        .unwrap();
+    assert!(default.contains("(\"Cam C\", 1, \"Cam C\")"), "{default}");
+    assert_eq!(body["flows"].as_array().unwrap().len(), 2);
+    let (status, _) = server
+        .call(Method::GET, &format!("/components/{}", id(&pages)), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Nothing links back, so the template can be deleted; the copies stay.
+    assert!(
+        server
+            .delete(&format!("/components/{}", id(&template)))
+            .await
+            .is_success()
+    );
+    let flows = server.get("/flows").await;
+    assert_eq!(
+        flows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["name"] == "Pick")
+            .count(),
+        3,
+        "{flows}"
+    );
+
+    // A child becomes a child of its own copy of its template.
+    let key = create(
+        &server,
+        "/components",
+        "component",
+        json!({ "name": "Tally key", "controls": [{ "id": "key", "inputs": ["momentary"], "outputs": ["image"] }],
+                "bindings": [{ "id": "look", "control": "key", "props": { "label": "T" } }] }),
+    )
+    .await;
+    let page = create(
+        &server,
+        "/components",
+        "component",
+        json!({ "name": "Strip page", "controls": keys(15), "show": {},
+                "children": { "tally": { "template": id(&key), "controls": { "key": "k3" } } } }),
+    )
+    .await;
+    let (status, body) = server
+        .post(
+            &format!("/components/{}/children/tally/detach", id(&page)),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let copy = body["component"]["id"].as_str().unwrap();
+    assert_ne!(copy, id(&key));
+    let page = server.get(&format!("/components/{}", id(&page))).await;
+    assert_eq!(page["children"]["tally"]["template"], copy);
+    assert_eq!(
+        page["children"]["tally"]["controls"],
+        json!({ "key": "k3" })
+    );
+    assert!(
+        server
+            .delete(&format!("/components/{}", id(&key)))
+            .await
+            .is_success()
+    );
+    let problems = server.get("/components/problems").await;
+    assert_eq!(problems, json!([]), "{problems}");
+}

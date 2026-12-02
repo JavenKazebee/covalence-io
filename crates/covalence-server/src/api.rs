@@ -44,6 +44,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::devices::routes())
         .merge(crate::entity::routes::<covalence_core::variable::Variable>())
         .merge(crate::entity::routes::<covalence_core::composite::Composite>())
+        .merge(crate::detach::routes())
         .merge(crate::entity::routes::<
             covalence_core::project_transform::ProjectTransform,
         >())

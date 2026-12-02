@@ -1,6 +1,6 @@
 # Milestone 9: Composition
 
-- **Status:** In progress: the template primitive is built for flows, components replace layers and own flows, components are templates shown through instances, which run their template's owned flows, components contain children at any depth, a param can hold the component a child is made of, children with `forEach` put a key per item, shown instances with `forEach` a page per item, `target(t)` reads connections named in state, and composites have state, `connected`, `forward` and owned-flow actions, events, `{template}` constraints, `forEach` and the loop guard, and plugins and the project add transforms and plugins components; Detach for components and composites, and the UI, are next
+- **Status:** In progress: the template primitive is built for flows, components replace layers and own flows, components are templates shown through instances, which run their template's owned flows, components contain children at any depth, a param can hold the component a child is made of, children with `forEach` put a key per item, shown instances with `forEach` a page per item, `target(t)` reads connections named in state, and composites have state, `connected`, `forward` and owned-flow actions, events, `{template}` constraints, `forEach` and the loop guard, plugins and the project add transforms and plugins components, and Detach works for every kind; the UI and the acceptance test are next
 
 Users build bigger things out of smaller ones, and reuse them by parameters, never by copying ([composition §11.4](../specs/composition.md#114-composite-connections), [composition §11.1](../specs/composition.md#111-reuse-is-by-parameters-never-by-copying-or-overriding), [composition §11.2](../specs/composition.md#112-one-template-primitive-for-three-kinds)):
 - **One template primitive.** Composite connections, components and flows declare `params`, and instances bind them. Binding, scope, identity, validation and Detach are built once, for all three.
@@ -24,7 +24,7 @@ Users build bigger things out of smaller ones, and reuse them by parameters, nev
 - [ ] A flow template "Recorder watchdog" with a `recorder` param, instanced with `forEach: {targets: {plugin: <recorder sim>}}`, runs once per recorder, including one connected during the test. A `call` to a flow with `inputs` still binds them per run.
 - [x] A test plugin ships a component and a transform. The component can be placed; the transform runs in the core (it still works with the plugin host stopped) and is named `<plugin id>/<id>`.
 - [ ] A project transform (`project/<slug>`) is defined in the UI and used as a helper. Built through the API (`surfaces_api`: project transform); the editor is Phase 6.
-- [ ] "Detach" turns an instance of each kind, and a child, into plain entities with no link back, and a `forEach` instance into one entity per current item.
+- [x] "Detach" turns an instance of each kind, and a child, into plain entities with no link back, and a `forEach` instance into one entity per current item.
 
 ## Phases
 
@@ -54,7 +54,7 @@ Users build bigger things out of smaller ones, and reuse them by parameters, nev
 - [x] `forEach`: per-item instances at `<home>.items[<key>]`, created and ended with the list, `instance.added` and `instance.removed`, cancellation with `removed`, `tooMany`.
 - [x] The `instance` chain on journal entries and `trigger.instance`, `params` on `run.started`, and the `instance`, `key` and `template` filters on `GET /journal` and `GET /runs`. Entries from the API name each link.
 - [x] Params that hold a flow: `{param}` in a `call` step, literal bindings, and the fit checks. Component params come with components (Phase 4).
-- [ ] "Detach", for every kind. Flows have it: `POST /flows/{id}/detach`.
+- [x] "Detach", for every kind: `POST /flows/{id}/detach`, `/components/{id}/detach`, `/components/{id}/children/{slug}/detach` and `/composites/{id}/detach`, each copying the template's owned flows.
 
 ### Phase 3: Template kinds (Rust)
 - [x] `target(t)` in expressions (`.alias`, `.name`, `.plugin`, `.connected`, `.supports(action)` and the connection's state), `kind: "target"` in state schemas, and constraints on sinks' targets ([plugin protocol §13.9](../specs/plugin-protocol.md#139-dynamic-targets-proposed)). Composites read their parts through `target()`. What it reads of each connection is state at `sys.connections.<id>`; a `{template}` constraint comes with composites.
