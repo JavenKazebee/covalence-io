@@ -16,6 +16,8 @@ export const useFlowsStore = defineStore("flows", () => {
   const error = ref<string | null>(null);
   /** A draft for the next new flow to start from, e.g. a key's "When pressed". Taken once. */
   const prefill = shallowRef<FlowDraft | null>(null);
+  /** The template a new instance starts from. Taken once. */
+  const instanceOf = ref<string | null>(null);
 
   async function refresh() {
     try {
@@ -56,5 +58,18 @@ export const useFlowsStore = defineStore("flows", () => {
     return byId.value.get(id)?.name ?? instances.value.find((i) => i.id === id)?.name ?? id;
   }
 
-  return { flows, instances, loaded, error, prefill, refresh, save, remove, get, name };
+  /** Creates the instance when it has no ID, else replaces it. */
+  async function saveInstance(instance: FlowInstance): Promise<{ flow: FlowInstance; warnings: Saved["warnings"] }> {
+    const saved = (instance.id === "" ? await api.createFlow(instance as never) : await api.updateFlow(instance as never)) as unknown as {
+      flow: FlowInstance;
+      warnings: Saved["warnings"];
+    };
+    await refresh();
+    return saved;
+  }
+
+  /** Flows with params: templates an instance can use (composition spec §9). */
+  const templates = computed(() => flows.value.filter((f) => f.params !== undefined && Object.keys(f.params).length > 0 && f.owner === undefined));
+
+  return { flows, instances, templates, loaded, error, prefill, instanceOf, saveInstance, refresh, save, remove, get, name };
 });

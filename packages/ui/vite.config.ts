@@ -16,8 +16,13 @@ const api = [
   "/runs",
   "/expressions",
   "/surfaces",
-  "/layers",
-  "/control-bindings",
+  "/components",
+  "/variables",
+  "/cells",
+  "/devices",
+  "/batch",
+  "/composites",
+  "/transforms",
 ];
 
 export default defineConfig({

@@ -158,3 +158,59 @@ describe("bindings in a component", () => {
     expect(bindingRuntime(runtime, "C")).toEqual([{ binding: "b1", prop: "label", message: "boom" }]);
   });
 });
+
+describe("show presets", () => {
+  it("names a shown component by its preset", async () => {
+    const { showPresetOf, showForPreset } = await import("./model");
+    expect(showPresetOf(undefined)).toBe("none");
+    expect(showPresetOf({})).toBe("page");
+    expect(showPresetOf({ when: { nav: "popover" }, level: "over" })).toBe("popover");
+    expect(showPresetOf({ when: { nav: "mixer" } })).toBe("section");
+    expect(showPresetOf({ when: { always: true }, level: "over", cascade: "through" })).toBe("overlay");
+    expect(showPresetOf({ when: { always: true }, level: "under" })).toBe("always");
+    for (const p of ["page", "shift", "popover", "overlay", "section", "always", "while"] as const) {
+      expect(showPresetOf(showForPreset(p, { rank: 3 }))).toBe(p);
+    }
+    expect(showForPreset("overlay", { rank: 3, on: "s1" })).toEqual({
+      rank: 3,
+      on: "s1",
+      when: { always: true },
+      level: "over",
+      cascade: "through",
+    });
+  });
+});
+
+describe("children", () => {
+  const strip = {
+    controls: [
+      { id: "tally", at: { x: 0, y: 0 } },
+      { id: "rec", at: { x: 0, y: 1 } },
+    ],
+  };
+  const page = {
+    controls: Array.from({ length: 15 }, (_, i) => ({ id: `k${i}`, at: { x: i % 5, y: Math.floor(i / 5) } })),
+  };
+
+  it("places a template at the same offsets as its own controls", async () => {
+    const { placeAt } = await import("./model");
+    expect(placeAt(strip, page, "k1", new Set())).toEqual({ tally: "k1", rec: "k6" });
+    // Off the bottom, the rest go on the next free controls.
+    expect(placeAt(strip, page, "k11", new Set(["k0"]))).toEqual({ tally: "k11", rec: "k1" });
+    expect(placeAt(strip, { controls: [page.controls[0]!] }, "k0", new Set())).toBeNull();
+  });
+
+  it("walks a key's chain of containers", async () => {
+    const { chainAt } = await import("./model");
+    const key = { id: "K", name: "Tally key", slug: "tallyKey", controls: [{ id: "key" }] };
+    const s = { id: "S", name: "Camera strip", slug: "strip", controls: strip.controls, children: { tally: { template: "K", controls: { key: "tally" } } } };
+    const p = { id: "P", name: "Cameras", slug: "cameras", controls: page.controls, children: { camB: { template: "S", controls: { tally: "k1", rec: "k6" } } } };
+    const byId = (id: string) => ({ K: key, S: s, P: p })[id];
+    const chain = chainAt(p, "k1", byId);
+    expect(chain.map((l) => [l.container.name, l.slug, l.template?.name])).toEqual([
+      ["Cameras", "camB", "Camera strip"],
+      ["Camera strip", "tally", "Tally key"],
+    ]);
+    expect(chainAt(p, "k6", byId).length).toBe(1);
+  });
+});

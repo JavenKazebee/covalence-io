@@ -316,6 +316,7 @@ type When =
 | **Section** | `controls: {region}`, `when: {nav: "<section>"}` | A region of the deck with its own current component, as in Bitfocus Buttons |
 | **Always on** | `when: {always: true}`, usually `level: under` | A strip that shows wherever nothing else covers it |
 
+- **The editor's "Shown as"** picks one of these, or "not shown" for a component used only inside others, and names the component by it. `level`, `cascade`, `rank` and the raw `when` are under "Advanced".
 - **Navigation** is an API call (§9) and **(M6)** the `core` action `navigate` ([core actions §3.1](core-actions.md)). Each group keeps a short history for **(Later)** `back`.
 - **(M9) Parameters** (composition §1) are readable as `params` by the component's own bindings, helpers, `show` fields and owned flows. The tree preset doesn't pass them to descendants: a component that needs one declares its own and binds it ([composition §11.1](composition.md#111-reuse-is-by-parameters-never-by-copying-or-overriding)).
 

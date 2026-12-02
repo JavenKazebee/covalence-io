@@ -6,13 +6,16 @@ import { useCatalogStore } from "./stores/catalog";
 import { useFlowsStore } from "./stores/flows";
 import { useLiveStore } from "./stores/live";
 import ActionsView from "./views/ActionsView.vue";
+import CompositesView from "./views/CompositesView.vue";
 import ConnectionsView from "./views/ConnectionsView.vue";
 import FlowsView from "./views/FlowsView.vue";
 import JournalView from "./views/JournalView.vue";
 import StateView from "./views/StateView.vue";
 import SurfacesView from "./views/SurfacesView.vue";
+import TransformsView from "./views/TransformsView.vue";
 import VariablesView from "./views/VariablesView.vue";
 import { useSurfacesStore } from "./stores/surfaces";
+import { useComposeStore } from "./stores/compose";
 import { useLiveClient } from "./live/useLiveState";
 
 const route = useRoute();
@@ -20,21 +23,24 @@ const live = useLiveStore();
 const catalog = useCatalogStore();
 const flows = useFlowsStore();
 const surfaces = useSurfacesStore();
+const compose = useComposeStore();
 
 const titles: Record<Tab, string> = {
   connections: "Connections",
+  composites: "Composites",
   state: "State",
   actions: "Actions",
   surfaces: "Surfaces",
   variables: "Variables",
+  transforms: "Transforms",
   flows: "Flows",
   journal: "Journal",
 };
 
 // The header shows host status from the start, before any screen subscribes.
 useLiveClient();
-// Flow, surface and component names are for the journal too, not just their tabs.
-onMounted(() => void Promise.all([catalog.refresh(), flows.refresh(), surfaces.refresh()]));
+// Flow, surface, component and composite names are for the journal and other tabs too.
+onMounted(() => void Promise.all([catalog.refresh(), flows.refresh(), surfaces.refresh(), compose.refresh()]));
 // Manifests appear once the host has loaded the plugins.
 watch(
   () => live.host?.phase === "ready" && live.host.generation,
@@ -61,6 +67,14 @@ watch(
     <ConnectionsView
       v-if="route.tab === 'connections'"
       :traffic-of="route.conn"
+    />
+    <CompositesView
+      v-else-if="route.tab === 'composites'"
+      :composite="route.composite"
+    />
+    <TransformsView
+      v-else-if="route.tab === 'transforms'"
+      :transform="route.transform"
     />
     <StateView
       v-else-if="route.tab === 'state'"

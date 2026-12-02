@@ -24,13 +24,31 @@ import {
   shiftKey,
   whenExpr,
   bindingRuntime,
+  chainAt,
+  childAt,
+  coveredBy,
+  freshChildSlug,
+  placeAt,
+  showForPreset,
+  showPresetNames,
+  showPresetOf,
+  type Child,
+  type ChainLink,
   type Component,
+  type ShowPreset,
   type Level,
   type Preset,
   type Show,
 } from "../surfaces/model";
 import BindingEditor from "./bindings/BindingEditor.vue";
+import ChildPanel from "./ChildPanel.vue";
+import InstancePanel from "./InstancePanel.vue";
+import OwnedFlows from "./OwnedFlows.vue";
+import ParamDefsEditor from "./ParamDefsEditor.vue";
 import SourceInput from "./SourceInput.vue";
+import { connOf, homeOf, literalBinding, type ForEach, type ParamDef } from "../compose/model";
+import type { ShownProblem } from "../flows/model";
+import { literalText, toExpr } from "../sources/model";
 
 /**
  * A component (composition spec §7): its controls where they are on the
@@ -221,8 +239,11 @@ function pickPreset(next: Preset) {
   patchShow({ when, level });
 }
 
-async function saveSettings() {
-  if (draft.value === null) return;
+const problems = ref<ShownProblem[]>([]);
+
+/** Saves the draft: its name, `show`, params, children and instance fields. */
+async function saveSettings(bindings?: ControlBinding[]): Promise<boolean> {
+  if (draft.value === null) return false;
   saveError.value = null;
   savedNote.value = null;
   try {
@@ -230,15 +251,213 @@ async function saveSettings() {
     const saved = await surfaces.saveComponent({
       ...draft.value,
       name: draft.value.name.trim(),
-      bindings: component.value?.bindings,
+      bindings: bindings ?? component.value?.bindings,
     });
-    draft.value = { ...saved.component };
+    draft.value = { ...(surfaces.component(saved.component.id) ?? saved.component) };
+    problems.value = saved.warnings.map((p) => ({ ...p, warning: true }));
     savedNote.value = saved.warnings.length > 0 ? saved.warnings.map((w) => w.message).join(" ") : "Saved.";
+    return true;
+  } catch (e) {
+    const found = e instanceof ApiError ? e.problems : null;
+    if (found !== null) problems.value = found.errors.map((p) => ({ ...p, warning: false }));
+    saveError.value = found !== null ? found.errors.map((p) => p.message).join(" ") : e instanceof Error ? e.message : String(e);
+    return false;
+  }
+}
+
+// ---- Shown as (surfaces spec §5.3) ----
+
+const showPreset = computed(() => showPresetOf(draft.value?.show));
+const showPresets = Object.keys(showPresetNames) as ShowPreset[];
+function pickShowPreset(p: ShowPreset) {
+  if (draft.value === null) return;
+  const d = { ...draft.value, show: showForPreset(p, draft.value.show, props.control ?? draft.value.controls[0]?.id) };
+  if (d.show === undefined) delete d.show;
+  draft.value = d;
+}
+
+// ---- Template and instance (composition spec §1, §7.3) ----
+
+const isInstance = computed(() => draft.value?.template !== undefined);
+const paramDefs = computed<Record<string, ParamDef>>({
+  get: () => (isInstance.value ? {} : ((draft.value?.params ?? {}) as Record<string, ParamDef>)),
+  set: (defs) => {
+    if (draft.value === null) return;
+    const d: Component = { ...draft.value, params: defs as Record<string, unknown> };
+    if (Object.keys(defs).length === 0) delete d.params;
+    draft.value = d;
+  },
+});
+const templates = computed(() =>
+  surfaces.components
+    .filter((c) => c.id !== props.id && c.template === undefined && c.params !== undefined && Object.keys(c.params).length > 0)
+    .map((c) => ({ id: c.id, name: c.name, params: c.params as Record<string, ParamDef> })),
+);
+const instanceTemplate = computed({
+  get: () => draft.value?.template ?? "",
+  set: (t: string) => patch({ template: t }),
+});
+const instanceParams = computed({
+  get: () => (draft.value?.params ?? {}) as Record<string, Source>,
+  set: (p: Record<string, Source>) => patch({ params: p }),
+});
+const instanceEach = computed({
+  get: () => draft.value?.forEach as ForEach | undefined,
+  set: (f: ForEach | undefined) => {
+    if (draft.value === null) return;
+    const d = { ...draft.value, forEach: f as Component["forEach"] };
+    if (f === undefined) delete d.forEach;
+    draft.value = d;
+  },
+});
+
+/** Makes a component of a template into one with a template, or back. */
+async function makeInstance() {
+  if (draft.value === null) return;
+  const name = prompt("The new instance's name")?.trim();
+  if (!name) return;
+  try {
+    const saved = await surfaces.saveComponent({
+      id: "",
+      name,
+      slug: "",
+      controls: [],
+      template: draft.value.id,
+      show: draft.value.show ?? {},
+    });
+    navigate({ tab: "surfaces", component: saved.component.id });
   } catch (e) {
     const found = e instanceof ApiError ? e.problems : null;
     saveError.value = found !== null ? found.errors.map((p) => p.message).join(" ") : e instanceof Error ? e.message : String(e);
   }
 }
+
+async function detachInstance() {
+  const d = draft.value;
+  if (d === null) return;
+  const each = d.forEach !== undefined ? " Each item becomes a component of its own, and they won't follow the list any more." : "";
+  if (!confirm(`Detach "${d.name}"? It gets a copy of its template's controls, bindings and children and won't follow the template.${each}`)) return;
+  try {
+    const out = await api.detachComponent(d.id);
+    await Promise.all([surfaces.refresh(), flows.refresh()]);
+    const first = out.components[0];
+    if (first !== undefined && first.id !== d.id) navigate({ tab: "surfaces", component: first.id });
+    else draft.value = component.value === undefined ? null : { ...component.value };
+  } catch (e) {
+    saveError.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+// ---- Children (composition spec §8) ----
+
+const covered = computed(() => coveredBy(draft.value ?? { children: {} }));
+const selectedChild = computed(() =>
+  props.control === undefined || draft.value === null ? null : childAt(draft.value, props.control),
+);
+const childModel = computed<Child | null>({
+  get: () => (selectedChild.value === null ? null : selectedChild.value.child),
+  set: (c) => {
+    const slug = selectedChild.value?.slug;
+    if (draft.value === null || slug === undefined || c === null) return;
+    patch({ children: { ...(draft.value.children ?? {}), [slug]: c } });
+  },
+});
+/** Components that can be placed here: ones not shown, which aren't this one. */
+const palette = computed(() => surfaces.components.filter((c) => c.id !== props.id && c.show === undefined && c.controls.length > 0));
+const placeId = ref("");
+const placeError = ref<string | null>(null);
+
+async function place() {
+  const d = draft.value;
+  const t = surfaces.component(placeId.value);
+  if (d === null || t === undefined || props.control === undefined) return;
+  const taken = new Set([...covered.value.keys(), ...bindings.value.map((b) => b.control)]);
+  taken.delete(props.control);
+  const controls = placeAt(t, d, props.control, taken);
+  if (controls === null) {
+    placeError.value = `${t.name} needs ${t.controls.length} free controls here.`;
+    return;
+  }
+  placeError.value = null;
+  const slug = freshChildSlug(d, t.slug);
+  patch({ children: { ...(d.children ?? {}), [slug]: { template: t.id, controls } } });
+  // A binding on a control it takes would be a second thing on it.
+  const kept = bindings.value.filter((b) => !Object.values(controls).includes(b.control));
+  await saveSettings(kept);
+}
+
+async function removeChild(slug: string) {
+  const d = draft.value;
+  if (d === null || !confirm(`Remove the child "${slug}"?`)) return;
+  const children = { ...(d.children ?? {}) };
+  delete children[slug];
+  patch({ children });
+  await saveSettings();
+}
+
+async function detachChild(slug: string) {
+  if (!confirm(`Detach the child "${slug}"? It gets a copy of its component that nothing else uses, and later fixes to the original won't reach it.`)) return;
+  try {
+    const out = await api.detachChild(props.id, slug);
+    await Promise.all([surfaces.refresh(), flows.refresh()]);
+    draft.value = component.value === undefined ? null : { ...component.value };
+    savedNote.value = `"${slug}" is now made of ${out.component.name}.`;
+  } catch (e) {
+    saveError.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+/** "Save as component" (composition spec §7.1): the key's binding becomes a one-control component, and a child takes its place. */
+async function saveAsComponent() {
+  const control = props.control;
+  const binding = control === undefined ? undefined : byControl.value.get(control);
+  const spec = draft.value?.controls.find((c) => c.id === control);
+  if (control === undefined || binding === undefined || spec === undefined || draft.value === null) return;
+  const name = prompt("The new component's name")?.trim();
+  if (!name) return;
+  try {
+    const made = await surfaces.saveComponent({
+      id: "",
+      name,
+      slug: "",
+      controls: [{ id: "key", inputs: spec.inputs, outputs: spec.outputs }],
+      bindings: [{ ...binding, control: "key" }],
+    });
+    const t = made.component;
+    const slug = freshChildSlug(draft.value, t.slug);
+    patch({ children: { ...(draft.value.children ?? {}), [slug]: { template: t.id, controls: { key: control } } } });
+    if (await saveSettings(bindings.value.filter((b) => b.control !== control))) savedNote.value = `${control} is now a "${name}" child.`;
+  } catch (e) {
+    const found = e instanceof ApiError ? e.problems : null;
+    saveError.value = found !== null ? found.errors.map((p) => p.message).join(" ") : e instanceof Error ? e.message : String(e);
+  }
+}
+
+// ---- The key's chain of containers (composition spec §7.1) ----
+
+const chain = computed<ChainLink[]>(() =>
+  props.control === undefined || draft.value === null ? [] : chainAt(draft.value, props.control, surfaces.component),
+);
+function bindingText(source: unknown): string {
+  const conn = connOf(source as Source);
+  if (conn !== undefined) return catalog.alias(conn);
+  const v = literalBinding(source as Source);
+  if (v !== undefined) return literalText(v);
+  // A `{scope}` ref (dataflow §8) reads as `params.camera`, which `toExpr` doesn't know.
+  const ref = (source as { ref?: { scope?: string; path?: unknown[] } }).ref;
+  if (ref?.scope !== undefined) return [ref.scope, ...(ref.path ?? [])].join(".");
+  return toExpr(source as Source, aliases.value) ?? "from state";
+}
+/** "Tally key, camera = Cam B, in Camera strip, in Cameras": deepest first. */
+const chainText = computed(() => {
+  if (chain.value.length === 0 || draft.value === null) return null;
+  const links = [...chain.value].reverse().map((l) => {
+    const name = l.template?.name ?? (typeof l.child.template === "string" ? l.child.template : `what ${l.child.template.param} holds`);
+    const params = Object.entries(l.child.params ?? {}).map(([k, v]) => `${k} = ${bindingText(v)}`);
+    return [name, ...params].join(", ");
+  });
+  return [...links, draft.value.name].join(", in ");
+});
 
 async function remove() {
   const p = component.value;
@@ -320,6 +539,11 @@ async function remove() {
               class="key-id"
             >{{ cell.control.id }}</span>
             <span
+              v-if="covered.has(cell.control.id)"
+              class="child-tag"
+              :title="`Child ${covered.get(cell.control.id)}`"
+            >{{ covered.get(cell.control.id) }}</span>
+            <span
               v-if="triggered.has(cell.control.id)"
               class="mark"
               title="A flow triggers on this key"
@@ -340,16 +564,90 @@ async function remove() {
             {{ control }} has no image output here, so its look can't be bound. It can have helpers, and
             flows can trigger on it.
           </p>
-          <BindingEditor
-            v-if="control !== undefined && controls.includes(control)"
-            :key="`${component.id}/${control}`"
-            :component="component"
-            :control="control"
-            :stored="byControl.get(control)"
-            :runtime="runtimeFor"
-            :image="hasImage(control)"
-            @saved="load"
+          <p
+            v-if="chainText !== null"
+            class="chain"
+            data-testid="chain"
+          >
+            {{ chainText }}
+          </p>
+          <ChildPanel
+            v-if="control !== undefined && childModel !== null && selectedChild !== null"
+            :key="`${component.id}/${selectedChild.slug}`"
+            v-model="childModel"
+            :container="draft"
+            :slug="selectedChild.slug"
+            :problems="problems"
+            :readonly="isInstance"
+            @save="saveSettings()"
+            @remove="removeChild(selectedChild.slug)"
+            @detach="detachChild(selectedChild.slug)"
           />
+          <template v-else-if="control !== undefined && controls.includes(control)">
+            <p
+              v-if="isInstance"
+              class="muted"
+            >
+              Its bindings are its template's. Open the template to change them.
+            </p>
+            <BindingEditor
+              v-else
+              :key="`${component.id}/${control}`"
+              :component="component"
+              :control="control"
+              :stored="byControl.get(control)"
+              :runtime="runtimeFor"
+              :image="hasImage(control)"
+              @saved="load"
+            />
+            <div
+              v-if="!isInstance"
+              class="place"
+            >
+              <h4>Or put a component here</h4>
+              <div class="row">
+                <select
+                  v-model="placeId"
+                  aria-label="Component to place"
+                >
+                  <option
+                    value=""
+                    disabled
+                  >
+                    {{ palette.length === 0 ? "No components to place yet" : "Pick a component" }}
+                  </option>
+                  <option
+                    v-for="c in palette"
+                    :key="c.id"
+                    :value="c.id"
+                  >
+                    {{ c.name }} ({{ c.controls.length }} {{ c.controls.length === 1 ? "control" : "controls" }})
+                  </option>
+                </select>
+                <button
+                  type="button"
+                  class="secondary"
+                  :disabled="placeId === ''"
+                  @click="place"
+                >
+                  Place on {{ control }}
+                </button>
+                <button
+                  v-if="byControl.has(control)"
+                  type="button"
+                  class="secondary"
+                  title="Turn this key's binding into a component of its own, with a child here in its place"
+                  @click="saveAsComponent"
+                >
+                  Save as component…
+                </button>
+              </div>
+              <small
+                v-if="placeError"
+                class="error"
+              >{{ placeError }}</small>
+            </div>
+          </template>
           <p
             v-else
             class="muted"
@@ -363,7 +661,7 @@ async function remove() {
     <form
       class="panel"
       novalidate
-      @submit.prevent="saveSettings"
+      @submit.prevent="saveSettings()"
     >
       <h3>Settings</h3>
       <div class="row">
@@ -383,23 +681,23 @@ async function remove() {
       </div>
       <div class="row">
         <div class="field">
-          <label for="component-when">Active</label>
+          <label for="component-shown">Shown as</label>
           <select
-            id="component-when"
-            :value="preset"
-            @change="pickPreset(($event.target as HTMLSelectElement).value as Preset)"
+            id="component-shown"
+            :value="showPreset"
+            @change="pickShowPreset(($event.target as HTMLSelectElement).value as ShowPreset)"
           >
             <option
-              v-for="p in presets"
+              v-for="p in showPresets"
               :key="p"
               :value="p"
             >
-              {{ presetNames[p] }}
+              {{ showPresetNames[p] }}
             </option>
           </select>
         </div>
         <div
-          v-if="preset === 'nav'"
+          v-if="showPreset === 'section'"
           class="field"
         >
           <label for="component-group">Group</label>
@@ -408,10 +706,10 @@ async function remove() {
             v-model.lazy="group"
             autocomplete="off"
           >
-          <small class="hint">Active while it's the group's current page. Pages are in <code>main</code>.</small>
+          <small class="hint">A region of the deck with its own current component.</small>
         </div>
         <div
-          v-else-if="preset === 'shift'"
+          v-else-if="showPreset === 'shift'"
           class="field"
         >
           <label for="component-shift">Held key</label>
@@ -422,78 +720,113 @@ async function remove() {
           >
           <small class="hint">A key on the surface. For a latching shift, use a condition on a toggle helper.</small>
         </div>
-        <div
-          v-else-if="preset === 'popover'"
-          class="field"
-        >
-          <small class="hint">Opened by navigating the <code>popover</code> group to it, closed by navigating it to
-            nothing.</small>
-        </div>
-        <div class="field">
-          <label for="component-level">Level</label>
-          <select
-            id="component-level"
-            v-model="level"
-          >
-            <option
-              v-for="l in levels"
-              :key="l"
-              :value="l"
-            >
-              {{ l }}
-            </option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="component-cascade">Covers</label>
-          <select
-            id="component-cascade"
-            v-model="cascade"
-          >
-            <option value="replace">
-              its keys entirely
-            </option>
-            <option value="through">
-              only what it binds
-            </option>
-          </select>
-          <small class="hint">{{
-            cascade === "through"
-              ? "Keys keep the look of what's below except what this binds, and pass presses down unless a key takes them."
-              : "Keys show only what this binds, and their presses are its own."
-          }}</small>
-        </div>
-        <div class="field">
-          <label for="component-rank">Rank</label>
-          <input
-            v-if="rank !== null"
-            id="component-rank"
-            type="number"
-            min="0"
-            max="99"
-            :value="rank"
-            @change="rank = Number(($event.target as HTMLInputElement).value) || 0"
-          >
-          <small
-            v-else
-            class="hint"
-          >Follows state</small>
-          <small class="hint">Within its level: higher wins, then whichever became active last.</small>
-        </div>
+        <small
+          v-else-if="showPreset === 'popover'"
+          class="hint"
+        >Opened by navigating the <code>popover</code> group to it, closed by navigating it to nothing.</small>
+        <small
+          v-else-if="showPreset === 'overlay'"
+          class="hint"
+        >Over everything, changing only what it binds: a lock, rehearsal grey.</small>
+        <small
+          v-else-if="showPreset === 'none'"
+          class="hint"
+        >Placed inside other components as a child.</small>
       </div>
       <SourceInput
-        v-if="preset === 'while'"
+        v-if="showPreset === 'while'"
         v-model="condition"
         label="Condition"
         expect="boolean"
         top
       />
-      <p
-        v-if="compiled !== null && preset !== 'while'"
-        class="muted"
+      <details
+        v-if="showPreset !== 'none'"
+        class="advanced"
       >
-        Active when <code>{{ compiled }}</code>
-      </p>
+        <summary>Advanced</summary>
+        <div class="row">
+          <div class="field">
+            <label for="component-when">Active</label>
+            <select
+              id="component-when"
+              :value="preset"
+              @change="pickPreset(($event.target as HTMLSelectElement).value as Preset)"
+            >
+              <option
+                v-for="p in presets"
+                :key="p"
+                :value="p"
+              >
+                {{ presetNames[p] }}
+              </option>
+            </select>
+          </div>
+          <div
+            v-if="preset === 'nav'"
+            class="field"
+          >
+            <label for="component-group-adv">Group</label>
+            <input
+              id="component-group-adv"
+              v-model.lazy="group"
+              autocomplete="off"
+            >
+          </div>
+          <div class="field">
+            <label for="component-level">Level</label>
+            <select
+              id="component-level"
+              v-model="level"
+            >
+              <option
+                v-for="l in levels"
+                :key="l"
+                :value="l"
+              >
+                {{ l }}
+              </option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="component-cascade">Covers</label>
+            <select
+              id="component-cascade"
+              v-model="cascade"
+            >
+              <option value="replace">
+                its keys entirely
+              </option>
+              <option value="through">
+                only what it binds
+              </option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="component-rank">Rank</label>
+            <input
+              v-if="rank !== null"
+              id="component-rank"
+              type="number"
+              min="0"
+              max="99"
+              :value="rank"
+              @change="rank = Number(($event.target as HTMLInputElement).value) || 0"
+            >
+            <small
+              v-else
+              class="hint"
+            >Follows state</small>
+            <small class="hint">Within its level: higher wins, then whichever became active last.</small>
+          </div>
+        </div>
+        <p
+          v-if="compiled !== null"
+          class="muted"
+        >
+          Active when <code>{{ compiled }}</code>
+        </p>
+      </details>
       <div class="row">
         <button type="submit">
           Save
@@ -517,6 +850,74 @@ async function remove() {
         >{{ savedNote }}</span>
       </div>
     </form>
+
+    <section
+      v-if="isInstance"
+      class="panel"
+    >
+      <h3>Instance</h3>
+      <InstancePanel
+        v-model:template="instanceTemplate"
+        v-model:params="instanceParams"
+        v-model:each="instanceEach"
+        kind="component"
+        :templates="templates"
+        :home="homeOf('component', component)"
+        :problems="problems"
+        :saved="true"
+        :for-each="draft.show !== undefined"
+        :self-id="component.id"
+        @detach="detachInstance"
+      />
+      <button
+        type="button"
+        @click="saveSettings()"
+      >
+        Save
+      </button>
+    </section>
+    <section
+      v-else
+      class="panel"
+    >
+      <h3>Params</h3>
+      <ParamDefsEditor
+        v-model="paramDefs"
+        kind="component"
+        :problems="problems"
+        :self-id="component.id"
+      />
+      <div class="row">
+        <button
+          type="button"
+          @click="saveSettings()"
+        >
+          Save
+        </button>
+        <button
+          v-if="Object.keys(paramDefs).length > 0"
+          type="button"
+          class="secondary"
+          title="A shown component that uses this one with its own params"
+          @click="makeInstance"
+        >
+          New shown instance…
+        </button>
+      </div>
+    </section>
+
+    <section
+      v-if="!isInstance"
+      class="panel"
+    >
+      <h3>Owned flows</h3>
+      <OwnedFlows
+        :owner="component.id"
+        :owner-name="component.name"
+        kind="component"
+        :first-control="control ?? component.controls[0]?.id"
+      />
+    </section>
   </template>
 </template>
 
@@ -596,6 +997,34 @@ async function remove() {
   height: 7px;
   border-radius: 50%;
   background: #6b9cf0;
+}
+
+.child-tag {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #2b4a7a;
+  color: #dbe6ff;
+  font-size: 0.65em;
+  max-width: 90%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chain {
+  margin-top: 0;
+  font-weight: 600;
+}
+
+.place {
+  margin-top: 1rem;
+}
+
+.advanced summary {
+  cursor: pointer;
+  margin: 0.5rem 0;
 }
 
 .candidates {

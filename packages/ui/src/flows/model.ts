@@ -52,6 +52,8 @@ export type Trigger =
   | { kind: "api" }
   /** A `call` step in another flow can start it (flow spec §8.3). */
   | { kind: "call" }
+  /** A composite's action runs it; only a flow a composite owns has one (composition spec §6.2). */
+  | { kind: "action" }
   | { kind: "event"; from: EventSource; event: string | string[]; filter?: Expr }
   /** `when` is an expression's text, or any source; with `match`, it's optional. */
   | { kind: "state"; when?: Expr | Source; match?: string; edge: Edge };
@@ -737,6 +739,8 @@ export function describeTrigger(
       return "API / Run button";
     case "call":
       return "Called by another flow";
+    case "action":
+      return "Its composite's action";
     case "event":
       return `${describeSource(trigger.from, alias, componentName)} ${eventNames(trigger.event).join(" or ")}${trigger.filter ? " (filtered)" : ""}`;
     case "state": {

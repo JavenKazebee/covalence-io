@@ -141,15 +141,40 @@ pub struct Trace {
 /// Runs a reducer case through one implementation: the trace after `init`
 /// and after each step.
 fn trace(run: &dyn Run, d: &Definition, case: &Case) -> Result<Vec<Trace>, String> {
+    let mut out = Vec::new();
+    trace_into(run, d, case, &mut out)?;
+    Ok(out)
+}
+
+/// A definition's trace over `case`'s steps, as far as it gets: the
+/// transform editor's test bench (dataflow spec §4.4). The error, if any,
+/// is the step's after the last trace, or `init`'s when there's none.
+pub fn trace_definition(d: &Definition, case: &Case) -> (Vec<Trace>, Option<String>) {
+    let sandbox = Sandbox::new();
+    let mut out = Vec::new();
+    let run = ByDefinition {
+        sandbox: &sandbox,
+        definition: d,
+    };
+    let error = trace_into(&run, d, case, &mut out).err();
+    (out, error)
+}
+
+fn trace_into(
+    run: &dyn Run,
+    d: &Definition,
+    case: &Case,
+    out: &mut Vec<Trace>,
+) -> Result<(), String> {
     let mut options = case.options.clone();
     let mut now = 0u64;
     let (mut state, mut value) = run.init(&d.with_defaults(&options), now)?;
-    let mut out = vec![Trace {
+    out.push(Trace {
         state: state.clone(),
         value: value.clone(),
         events: Vec::new(),
         wake_at: None,
-    }];
+    });
     let mut input: Option<Json> = None;
     let mut previous: Option<Json> = None;
     let mut followed: Option<Json> = None;
@@ -214,7 +239,7 @@ fn trace(run: &dyn Run, d: &Definition, case: &Case) -> Result<Vec<Trace>, Strin
         }
         out.push(t);
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Numbers compared by value: `2` and `2.0` are the same in JavaScript.

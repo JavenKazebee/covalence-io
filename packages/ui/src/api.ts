@@ -5,6 +5,9 @@ import type { AnyFlow, Evaluated, FireResult, Flow, Problem, RunInfo, Saved } fr
 import type { HostStatus, JournalEntry } from "./live/protocol";
 import type { Component, ComponentProblem, ControlDef, SavedComponent, SavedSurface, Surface } from "./surfaces/model";
 import type { CellProblem, SavedVariable, Variable } from "./variables/model";
+import type { Composite, SavedComposite } from "./composites/model";
+import type { BenchResult, BenchStep, ProjectTransform } from "./transforms/model";
+import type { Json } from "./sources/model";
 
 /** A JSON Schema, as plugin manifests write them. Only what the forms read is typed. */
 export interface JsonSchema {
@@ -77,6 +80,10 @@ export interface Connection {
   builtIn?: boolean;
   /** Its plugin opens its own sockets, so its traffic can't be inspected. */
   directNetwork?: boolean;
+  /** A composite instance's template (composition spec §6). */
+  template?: string;
+  /** One item of a `forEach` composite (composition spec §6.4). */
+  item?: { instance: string; key: unknown };
 }
 
 export interface NewConnection {
@@ -250,6 +257,32 @@ export const api = {
   deleteVariable: (id: string) => call<null>("DELETE", `/variables/${encodeURIComponent(id)}`),
   /** Each failing cell's problem: variables' and helpers' (dataflow §5). */
   cellProblems: () => call<CellProblem[]>("GET", "/cells/problems"),
+  /** Detach (composition spec §5): each answers what the instance became. */
+  detachFlow: (id: string) => call<{ flows: Flow[] }>("POST", `/flows/${encodeURIComponent(id)}/detach`),
+  detachComponent: (id: string) =>
+    call<{ components: Component[]; flows: Flow[] }>("POST", `/components/${encodeURIComponent(id)}/detach`),
+  detachChild: (id: string, slug: string) =>
+    call<{ component: Component; flows: Flow[] }>(
+      "POST",
+      `/components/${encodeURIComponent(id)}/children/${encodeURIComponent(slug)}/detach`,
+    ),
+  detachComposite: (id: string) =>
+    call<{ composites: Composite[]; flows: Flow[] }>("POST", `/composites/${encodeURIComponent(id)}/detach`),
+  composites: () => call<Composite[]>("GET", "/composites"),
+  saveComposite: (c: Composite) =>
+    c.id === ""
+      ? call<SavedComposite>("POST", "/composites", c)
+      : call<SavedComposite>("PUT", `/composites/${encodeURIComponent(c.id)}`, c),
+  deleteComposite: (id: string) => call<null>("DELETE", `/composites/${encodeURIComponent(id)}`),
+  transforms: () => call<ProjectTransform[]>("GET", "/transforms"),
+  saveTransform: (t: ProjectTransform) =>
+    t.id === ""
+      ? call<{ transform: ProjectTransform; warnings: Problem[] }>("POST", "/transforms", t)
+      : call<{ transform: ProjectTransform; warnings: Problem[] }>("PUT", `/transforms/${encodeURIComponent(t.id)}`, t),
+  deleteTransform: (id: string) => call<null>("DELETE", `/transforms/${encodeURIComponent(id)}`),
+  /** Runs a definition that isn't saved over steps (dataflow spec §4.4). */
+  testTransform: (source: string, options: Record<string, Json>, steps: BenchStep[]) =>
+    call<BenchResult>("POST", "/transforms/test", { source, options, steps }),
   previewBinding: (binding: ControlBinding, size?: number) =>
     call<Preview>("POST", "/components/preview", size === undefined ? { binding } : { binding, size }),
 };

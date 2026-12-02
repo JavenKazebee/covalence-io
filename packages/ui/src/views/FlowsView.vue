@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { api } from "../api";
 import FlowEditor from "../components/FlowEditor.vue";
+import FlowInstanceEditor from "../components/FlowInstanceEditor.vue";
 import { describeTrigger, formatDuration, runTone, type Flow } from "../flows/model";
 import { flowStatuses } from "../flows/status";
 import { useLiveState } from "../live/useLiveState";
@@ -10,7 +11,11 @@ import { useCatalogStore } from "../stores/catalog";
 import { useFlowsStore } from "../stores/flows";
 import { useSurfacesStore } from "../stores/surfaces";
 
-defineProps<{ flow?: string }>();
+const props = defineProps<{ flow?: string }>();
+/** Whether the open flow is an instance of a template, which has its own editor. */
+const instanceOpen = computed(
+  () => props.flow === "new-instance" || flows.instances.some((i) => i.id === props.flow),
+);
 
 const catalog = useCatalogStore();
 const flows = useFlowsStore();
@@ -56,8 +61,12 @@ function time(ms: number | undefined): string {
 </script>
 
 <template>
+  <FlowInstanceEditor
+    v-if="flow !== undefined && instanceOpen"
+    :id="flow"
+  />
   <FlowEditor
-    v-if="flow !== undefined"
+    v-else-if="flow !== undefined"
     :id="flow"
     :status="statuses.get(flows.get(flow)?.slug ?? '')"
   />
@@ -184,7 +193,7 @@ function time(ms: number | undefined): string {
     <template v-if="flows.instances.length > 0">
       <h3>Instances</h3>
       <p class="muted">
-        Each runs its template's steps with its own params. Edit them through the API for now.
+        Each runs its template's steps with its own params.
       </p>
       <table data-testid="instances">
         <thead>
@@ -200,7 +209,9 @@ function time(ms: number | undefined): string {
             :key="i.id"
             :data-flow="i.slug"
           >
-            <td>{{ i.name }}</td>
+            <td>
+              <a :href="hrefOf({ tab: 'flows', flow: i.id })">{{ i.name }}</a>
+            </td>
             <td>
               <a :href="hrefOf({ tab: 'flows', flow: i.template })">{{ flows.name(i.template) }}</a>
             </td>

@@ -119,7 +119,7 @@ export function withTemplateBodies(components: Component[]): Component[] {
     const template = c.template === undefined ? undefined : byId.get(c.template);
     return template === undefined
       ? { ...c, controls: c.controls ?? [] }
-      : { ...c, controls: template.controls, bindings: template.bindings };
+      : { ...c, controls: template.controls, bindings: template.bindings, children: template.children };
   });
 }
 
@@ -129,6 +129,7 @@ export function asStored(c: Component): Component {
   const instance: Partial<Component> = { ...c };
   delete instance.controls;
   delete instance.bindings;
+  delete instance.children;
   return instance as Component;
 }
 
@@ -450,4 +451,157 @@ const eventInput: Record<ControlEvent, InputKind> = {
 export function eventsFor(control: ControlSpec | undefined): ControlEvent[] {
   const inputs = new Set(control?.inputs ?? []);
   return controlEvents.filter((e) => inputs.has(eventInput[e]));
+}
+
+// ---- Shown components by preset (surfaces spec §5.3) ----
+
+/** What a component is, by its `show`: the editor names it by this. */
+export type ShowPreset = "none" | "page" | "shift" | "popover" | "overlay" | "section" | "always" | "while";
+
+export const showPresetNames: Record<ShowPreset, string> = {
+  none: "Not shown: used inside others",
+  page: "Page",
+  shift: "Shift layer (while a key is held)",
+  popover: "Popover",
+  overlay: "Overlay (changes what's under it)",
+  section: "Section (a group of its own)",
+  always: "Always on",
+  while: "While a condition holds",
+};
+
+export function showPresetOf(show: Show | undefined): ShowPreset {
+  if (show === undefined) return "none";
+  const w = show.when;
+  if (w === undefined || "nav" in w) {
+    const nav = w === undefined ? MAIN_GROUP : w.nav;
+    return nav === MAIN_GROUP ? "page" : nav === "popover" ? "popover" : "section";
+  }
+  if ("always" in w) return show.level === "over" && show.cascade === "through" ? "overlay" : "always";
+  return shiftKey(w) !== undefined ? "shift" : "while";
+}
+
+/**
+ * `show` for a preset, keeping `on` and `rank` from what it was. A section
+ * keeps its group, and a shift its key.
+ */
+export function showForPreset(preset: ShowPreset, current: Show | undefined, key = "k0"): Show | undefined {
+  if (preset === "none") return undefined;
+  const keep: Show = {};
+  if (current?.on !== undefined) keep.on = current.on;
+  if (current?.rank !== undefined) keep.rank = current.rank;
+  const w = current?.when;
+  switch (preset) {
+    case "page":
+      return keep;
+    case "popover":
+      return { ...keep, when: { nav: "popover" }, level: "over" };
+    case "section": {
+      const group = w !== undefined && "nav" in w && w.nav !== MAIN_GROUP && w.nav !== "popover" ? w.nav : "section";
+      return { ...keep, when: { nav: group } };
+    }
+    case "shift":
+      return { ...keep, when: presetWhen("shift", shiftKey(w) ?? key), level: "over" };
+    case "overlay":
+      return { ...keep, when: { always: true }, level: "over", cascade: "through" };
+    case "always":
+      return { ...keep, when: { always: true }, level: "under" };
+    case "while":
+      return { ...keep, when: presetWhen("while"), ...(current?.level === undefined ? {} : { level: current.level }) };
+  }
+}
+
+// ---- Children (composition spec §8) ----
+
+/** The child that covers a control of a component, and which of its template's controls that is. */
+export function childAt(c: Pick<Component, "children">, control: string): { slug: string; child: Child; its: string | null } | null {
+  for (const [slug, child] of Object.entries(c.children ?? {})) {
+    for (const [its, mine] of Object.entries(child.controls ?? {})) if (mine === control) return { slug, child, its };
+    const over = child.over;
+    const ids = typeof over === "string" ? [over] : Array.isArray(over) ? (over as string[]) : [];
+    if (ids.includes(control)) return { slug, child, its: null };
+  }
+  return null;
+}
+
+/** Each control a child covers, to its slug. */
+export function coveredBy(c: Pick<Component, "children">): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [slug, child] of Object.entries(c.children ?? {})) {
+    for (const mine of Object.values(child.controls ?? {})) out.set(mine, slug);
+    const over = child.over;
+    const ids = typeof over === "string" ? [over] : Array.isArray(over) ? (over as string[]) : [];
+    for (const id of ids) out.set(id, slug);
+  }
+  return out;
+}
+
+/**
+ * Where a template's controls go when it's placed with its first control on
+ * `at`: each at the same offset from there as in the template, or else the
+ * next free control. Null when there aren't enough free controls.
+ */
+export function placeAt(
+  template: Pick<Component, "controls">,
+  container: Pick<Component, "controls">,
+  at: string,
+  taken: ReadonlySet<string>,
+): Record<string, string> | null {
+  const free = container.controls.filter((k) => !taken.has(k.id) || k.id === at);
+  const anchor = container.controls.find((k) => k.id === at);
+  const first = template.controls[0];
+  if (anchor === undefined || first === undefined) return null;
+  const out: Record<string, string> = {};
+  const used = new Set<string>();
+  for (const c of template.controls) {
+    let target: string | undefined;
+    if (c.at !== undefined && first.at !== undefined && anchor.at !== undefined) {
+      const x = anchor.at.x + c.at.x - first.at.x;
+      const y = anchor.at.y + c.at.y - first.at.y;
+      target = free.find((k) => k.at?.x === x && k.at?.y === y && !used.has(k.id))?.id;
+    } else if (c === first) target = at;
+    target ??= free.find((k) => !used.has(k.id) && (c !== first || k.id === at))?.id;
+    if (target === undefined) return null;
+    out[c.id] = target;
+    used.add(target);
+  }
+  return out;
+}
+
+/** A child slug the container doesn't have yet, from a template's slug. */
+export function freshChildSlug(c: Pick<Component, "children">, base: string): string {
+  const stem = /^[a-z][A-Za-z0-9_]*$/.test(base) ? base : "child";
+  const taken = new Set(Object.keys(c.children ?? {}));
+  if (!taken.has(stem)) return stem;
+  for (let n = 2; ; n++) if (!taken.has(`${stem}${n}`)) return `${stem}${n}`;
+}
+
+/** One link of a key's chain of containers: the child there, in its container. */
+export interface ChainLink {
+  container: Component;
+  slug: string;
+  child: Child;
+  /** The component it's made of; undefined when a param holds it or it isn't known. */
+  template: Component | undefined;
+}
+
+/**
+ * The children a control is inside, outermost first (composition spec
+ * §7.1): the child of `c` that covers it, then the child of that child's
+ * template that covers the control it was mapped to, and so on.
+ */
+export function chainAt(c: Component, control: string, byId: (id: string) => Component | undefined): ChainLink[] {
+  const out: ChainLink[] = [];
+  let container: Component | undefined = c;
+  let here: string | null = control;
+  const seen = new Set<string>();
+  while (container !== undefined && here !== null && !seen.has(container.id)) {
+    seen.add(container.id);
+    const found = childAt(container, here);
+    if (found === null) break;
+    const template = typeof found.child.template === "string" ? byId(found.child.template) : undefined;
+    out.push({ container, slug: found.slug, child: found.child, template });
+    container = template;
+    here = found.its ?? template?.controls[0]?.id ?? null;
+  }
+  return out;
 }

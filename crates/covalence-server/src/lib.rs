@@ -47,6 +47,11 @@
 //! | `POST /components/preview`          | `{binding, size?}` → `{look, props, image}`, the key as it would be drawn |
 //! | `GET, POST /variables`              | Variables (dataflow spec §6)                      |
 //! | `GET, PUT, DELETE /variables/{id}`  | One variable. Deleting a computed one removes its value |
+//! | `GET, POST /composites`             | Composite connections (composition spec §6)        |
+//! | `GET, PUT, DELETE /composites/{id}` | One composite                                     |
+//! | `GET, POST /transforms`             | The project's transforms (dataflow spec §4.4)      |
+//! | `GET, PUT, DELETE /transforms/{id}` | One transform. One that's used can't be deleted   |
+//! | `POST /transforms/test`             | `{source, options?, steps}` → `{definition, trace, error?}`: a definition over steps, unsaved |
 //!
 //! Any other path is the built web UI, when there is one (see `ui`).
 

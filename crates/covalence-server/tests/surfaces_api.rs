@@ -2769,6 +2769,63 @@ const CYCLE: &str = r#"export default defineTransform({
   },
 });"#;
 
+/// dataflow spec §4.4: the transform editor's test bench runs a definition
+/// that isn't saved over a sequence of steps, and says where one fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_transform_test_bench_traces_steps() {
+    let server = Server::start();
+    let (status, body) = server
+        .post(
+            "/transforms/test",
+            json!({
+                "source": CYCLE,
+                "options": { "size": 2 },
+                "steps": [{ "event": "press" }, { "event": "press" }, {}],
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["definition"]["id"], "cycle", "{body}");
+    assert_eq!(body["definition"]["events"], json!({ "wrapped": {} }));
+    let values: Vec<&Value> = body["trace"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| &t["value"])
+        .collect();
+    assert_eq!(
+        values,
+        [&json!(0), &json!(1), &json!(0), &json!(0)],
+        "{body}"
+    );
+    assert_eq!(body["trace"][2]["events"], json!([{ "name": "wrapped" }]));
+    assert!(body.get("error").is_none(), "{body}");
+
+    // A step that throws stops the trace there.
+    let throws = CYCLE.replace(
+        "if (event === undefined) return undefined;",
+        "if (state === 1) throw new Error(\"boom\");",
+    );
+    let (_, body) = server
+        .post(
+            "/transforms/test",
+            json!({ "source": throws, "steps": [{ "event": "press" }, { "event": "press" }] }),
+        )
+        .await;
+    assert_eq!(body["trace"].as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(body["error"]["at"], 1, "{body}");
+
+    // One that doesn't load says so.
+    let (_, body) = server
+        .post(
+            "/transforms/test",
+            json!({ "source": "export default 3 +" }),
+        )
+        .await;
+    assert_eq!(body["error"]["at"], "source", "{body}");
+    assert_eq!(body["definition"], Value::Null);
+}
+
 /// dataflow spec §4.4: a project transform, `project/<slug>`, used as a
 /// key's helper. It runs in the core's sandbox, comes back after a
 /// restart before the page that uses it, and stays while it's used.

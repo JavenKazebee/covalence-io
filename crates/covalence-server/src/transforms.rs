@@ -1,18 +1,117 @@
 //! Project transforms over HTTP (dataflow spec §4.4): `/transforms` has
 //! every entity type's five routes, and each one is a definition the core
-//! runs as `project/<slug>`.
+//! runs as `project/<slug>`. `POST /transforms/test` runs a definition that
+//! isn't saved over a sequence of steps, for the editor's test bench.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
+use axum::routing::post;
+use axum::{Json, Router};
 use covalence_core::flow::{self, Report};
 use covalence_core::project_transform::{self, ProjectTransform};
-use covalence_core::transform::definition;
-use serde_json::Value as JsonValue;
+use covalence_core::transform::conformance::{self, Case, Step, Trace};
+use covalence_core::transform::definition::{self, Definition};
+use serde::Deserialize;
+use serde_json::{Map, Value as JsonValue, json};
 
-use crate::entity::EntityKind;
+use crate::entity::{self, EntityKind};
 use crate::{App, SaveError, read};
+
+pub(crate) fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/transforms/test", post(test))
+        .merge(entity::routes::<ProjectTransform>())
+}
+
+/// `POST /transforms/test`'s body: a module, its options, and the steps to
+/// feed it, each `{event?, input?, follow?, options?, now?}` as in the
+/// conformance suites.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TestRequest {
+    source: String,
+    #[serde(default)]
+    options: Map<String, JsonValue>,
+    #[serde(default)]
+    steps: Vec<Step>,
+}
+
+/// Runs a definition over the steps it's given, as the core would step a
+/// cell (dataflow spec §4.4): `{definition, trace, error?}`. `trace[0]` is
+/// after `init`, then one per step; an error says where it stopped:
+/// `"source"`, `"init"` or the step's index.
+async fn test(Json(req): Json<TestRequest>) -> Json<JsonValue> {
+    // Definitions run under the sandbox's time limit, off the async workers.
+    let answer = tokio::task::spawn_blocking(move || run_test(req))
+        .await
+        .unwrap_or_else(|e| json!({ "definition": null, "trace": [], "error": { "at": "source", "message": e.to_string() } }));
+    Json(answer)
+}
+
+fn run_test(req: TestRequest) -> JsonValue {
+    let d = match definition::load_checked(&req.source) {
+        Ok(d) => d,
+        Err(e) => {
+            return json!({ "definition": null, "trace": [], "error": { "at": "source", "message": e.message } });
+        }
+    };
+    let case = Case {
+        name: "bench".into(),
+        options: req.options,
+        steps: req.steps,
+        expect: None,
+    };
+    let (trace, error) = conformance::trace_definition(&d, &case);
+    let mut out = json!({
+        "definition": described(&d),
+        "trace": trace.iter().map(trace_json).collect::<Vec<_>>(),
+    });
+    if let Some(message) = error {
+        let at = match trace.len() {
+            0 => json!("init"),
+            n => json!(n - 1),
+        };
+        out["error"] = json!({ "at": at, "message": message });
+    }
+    out
+}
+
+fn described(d: &Definition) -> JsonValue {
+    json!({
+        "id": d.id,
+        "version": d.version,
+        "kind": d.kind,
+        "options": d.options,
+        "steps": d.steps,
+        "result": d.result,
+        "events": d.events,
+    })
+}
+
+fn trace_json(t: &Trace) -> JsonValue {
+    let mut out = Map::new();
+    if let Some(s) = &t.state {
+        out.insert("state".into(), s.clone());
+    }
+    if let Some(v) = &t.value {
+        out.insert("value".into(), v.clone());
+    }
+    let events: Vec<JsonValue> = t
+        .events
+        .iter()
+        .map(|(name, payload)| match payload {
+            Some(p) => json!({ "name": name, "payload": p }),
+            None => json!({ "name": name }),
+        })
+        .collect();
+    out.insert("events".into(), JsonValue::Array(events));
+    if let Some(w) = t.wake_at {
+        out.insert("wakeAt".into(), json!(w));
+    }
+    JsonValue::Object(out)
+}
 
 impl EntityKind for ProjectTransform {
     const TYPE: &'static str = project_transform::ENTITY;

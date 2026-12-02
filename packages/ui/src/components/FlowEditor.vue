@@ -30,6 +30,10 @@ import EventSourceInput from "./EventSourceInput.vue";
 import ExprInput from "./ExprInput.vue";
 import SourceInput from "./SourceInput.vue";
 import FlowIoEditor from "./FlowIoEditor.vue";
+import ParamDefsEditor from "./ParamDefsEditor.vue";
+import { entityHref } from "../compose/links";
+import { usesOf } from "../compose/model";
+import { useComposeStore } from "../stores/compose";
 import FlowRuns from "./FlowRuns.vue";
 import StepList from "./StepList.vue";
 
@@ -43,6 +47,7 @@ const props = defineProps<{ id: string; status: FlowStatus | undefined }>();
 const catalog = useCatalogStore();
 const flows = useFlowsStore();
 const surfaces = useSurfacesStore();
+const compose = useComposeStore();
 
 const schemaOf = paramsSchemaFrom(
   (connId) => {
@@ -161,6 +166,27 @@ function setStateMode(t: StateTrigger, pattern: boolean) {
 
 function setWhenMode(t: StateTrigger, structured: boolean) {
   t.when = structured ? newSource("compare") : "";
+}
+
+// ---- Params and owner (composition spec §1, §2) ----
+
+/** What owns it, and where that's edited. */
+const owner = computed(() => {
+  const id = draft.value?.owner;
+  if (id === undefined) return null;
+  const component = surfaces.component(id);
+  if (component !== undefined) return { name: component.name, href: entityHref("component", id) };
+  return { name: compose.compositeName(id), href: entityHref("composite", id) };
+});
+const uses = computed(() =>
+  draft.value === null || draft.value.id === ""
+    ? []
+    : usesOf(draft.value.id, { flows: [...flows.flows, ...flows.instances], components: surfaces.components, composites: compose.composites }),
+);
+function newInstance() {
+  if (draft.value === null) return;
+  flows.instanceOf = draft.value.id;
+  navigate({ tab: "flows", flow: "new-instance" });
 }
 
 // ---- Saving ----
@@ -304,6 +330,9 @@ async function remove() {
           </template>
           <template v-else-if="trigger.kind === 'call'">
             <span><strong>Call</strong> <span class="muted">· a <code>call</code> step in another flow</span></span>
+          </template>
+          <template v-else-if="trigger.kind === 'action'">
+            <span><strong>Action</strong> <span class="muted">· one of its composite's actions runs it</span></span>
           </template>
           <template v-else-if="trigger.kind === 'state'">
             <strong>State</strong>
@@ -522,6 +551,54 @@ async function remove() {
       >
         Add condition
       </button>
+    </section>
+
+    <section
+      v-if="owner !== null"
+      class="panel"
+      data-testid="owner"
+    >
+      <h3>Owned</h3>
+      <p class="muted">
+        Owned by <a :href="owner.href">{{ owner.name }}</a>: it runs once per instance of it, reading that instance's
+        <code>params</code>, and is deleted with it.
+      </p>
+    </section>
+    <section
+      v-else
+      class="panel"
+    >
+      <h3>Params</h3>
+      <ParamDefsEditor
+        v-model="draft.params"
+        kind="flow"
+        :problems="problems"
+        :self-id="draft.id"
+      />
+      <template v-if="Object.keys(draft.params).length > 0 && draft.id !== ''">
+        <h4>Where it's used</h4>
+        <ul v-if="uses.length > 0">
+          <li
+            v-for="(u, i) in uses"
+            :key="i"
+          >
+            <a :href="entityHref(u.kind, u.id)">{{ u.text }}</a>
+          </li>
+        </ul>
+        <p
+          v-else
+          class="muted"
+        >
+          No instances yet.
+        </p>
+        <button
+          type="button"
+          class="secondary"
+          @click="newInstance"
+        >
+          New instance
+        </button>
+      </template>
     </section>
 
     <section class="panel">

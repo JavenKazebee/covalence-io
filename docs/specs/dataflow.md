@@ -236,6 +236,7 @@ export default defineTransform({
 - **Native implementations are allowed** for speed, if a conformance suite runs the definition and the native code over the same inputs and requires equal states, values and events. The definition is the specification.
 - **Names.** Built-ins are bare (`toggle`). **(M9)** A plugin's are `<plugin id>/<id>` (`io.covalence.streamdeck/ringLevel`), and a project's are `project/<slug>`. A breaking change is a new `version`, and a saved `use` may name one (`toggle@1`).
 - **(M9) Plugins' and the project's** definitions are checked as they load: the module describes itself, `result`, each option and each event is a schema, and it's a reducer. A stateless one isn't supported yet. They have no native implementation, so the core steps them in the sandbox. A project's is the `transform` entity, `{id, name, slug, source}`, at `/transforms`: saving one that doesn't load is `invalid` at `source`, and one that's used can't be deleted (`409`). The project's and plugins' definitions load at startup before anything that names them; a cell whose definition isn't loaded keeps its value.
+- **The test bench.** `POST /transforms/test` runs a definition that isn't saved, `{source, options?, steps}`, each step `{event?, input?, follow?, now?}` as in the conformance suites, and answers `{definition, trace, error?}`: what the module says about itself, the state, value, events and `wakeAt` after `init` and after each step, and where it stopped, `"source"`, `"init"` or a step's index. The transform editor runs it as the module, options or steps change ([§10.5](#105-the-test-bench-runs-in-the-core)).
 
 ---
 
@@ -405,3 +406,8 @@ Why dataflow has these primitives, and what was rejected. Keep these notes when 
 - **Decided:** every transform has a definition (§4.4): a pure JavaScript module (`defineTransform`) with options, result type and events, and `compute` or `init` and `step`, run in the core's QuickJS under the bindings' limits, with time passed in and no host API. The built-ins are written this way first, so the definition is the specification; a native implementation is allowed when the conformance suite shows the same states, values and events. Plugins ship transforms in their manifest and projects define their own (M9). They run in the core, so timing, replay and `why` are unaffected.
 - **Why:** keeping helpers out of plugins protected timing, replay and `why`, but meant every new curve or accumulator needed a core release. Running plugin-shipped definitions in the core's sandbox keeps those guarantees.
 - **Rejected:** plugin-defined helpers in the plugin host; every input would cross IPC, and timing would depend on the host (plugin protocol §13.6).
+
+### 10.5 The test bench runs in the core
+- **Decided:** the transform editor's test bench sends the module and its steps to the server, which steps it in the core's sandbox the way a cell is stepped, through the conformance suites' runner.
+- **Why:** the definition is the specification (§10.4), and only the core's QuickJS, with its limits, says what it does. A bench that ran it elsewhere could pass a module the core then fails.
+- **Rejected:** running it in the browser's JavaScript: no time or memory limits, and differences in number formatting and errors from QuickJS.
