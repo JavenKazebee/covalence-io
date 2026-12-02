@@ -92,7 +92,8 @@ export interface Component {
 
 /** A component inside another, on some of its controls (composition spec §8). */
 export interface Child {
-  template: string;
+  /** A component's ID, or the container's param of kind `component` that holds it (composition spec §1.2). */
+  template: string | { param: string };
   /** Bound in the container's scope: `{ref: {scope: "params", …}}` reads the container's. */
   params?: Record<string, unknown>;
   /** Each of its template's controls, to one of the container's. */

@@ -1993,3 +1993,179 @@ async fn children_nest_and_pass_their_params_down() {
     let problems = server.get("/components/problems").await;
     assert_eq!(problems, json!([]), "{problems}");
 }
+
+/// composition spec §1.2: a "Camera strip" whose record key is a param of
+/// kind `component`. Three strips on a page, one with a different record
+/// key: each strip is made of the component its param holds, a fix to the
+/// strip reaches all three, and what's chosen is checked where it's used.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_param_holds_the_component_a_child_is_made_of() {
+    let server = Server::start();
+    let key = json!([{ "id": "key", "inputs": ["momentary"], "outputs": ["image"] }]);
+    let record_key = |name: &str, helper: &str| {
+        json!({
+            "name": name, "controls": key,
+            "params": { "camera": { "type": "string", "required": true } },
+            "bindings": [{
+                "id": "look", "control": "key",
+                "props": { "label": { "ref": { "scope": "params", "path": ["camera"] } } },
+                "helpers": { helper: { "use": "toggle" } },
+            }],
+        })
+    };
+    let plain = create(
+        &server,
+        "/components",
+        "component",
+        record_key("Record key", "rec"),
+    )
+    .await;
+    let special = create(
+        &server,
+        "/components",
+        "component",
+        record_key("Special record key", "special"),
+    )
+    .await;
+    let strip = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Camera strip",
+            "controls": [
+                { "id": "tally", "inputs": ["momentary"], "outputs": ["image"] },
+                { "id": "rec", "inputs": ["momentary"], "outputs": ["image"] },
+            ],
+            "params": {
+                "camera": { "type": "string", "required": true },
+                "recordKey": { "kind": "component", "default": id(&plain) },
+            },
+            "children": { "rec": {
+                "template": { "param": "recordKey" },
+                "params": { "camera": { "ref": { "scope": "params", "path": ["camera"] } } },
+                "controls": { "key": "rec" },
+            } },
+            "bindings": [{ "id": "tally", "control": "tally", "props": { "label": "T" } }],
+        }),
+    )
+    .await;
+    assert_eq!(
+        strip["children"]["rec"]["template"],
+        json!({ "param": "recordKey" })
+    );
+    let child = |camera: &str, tally: &str, rec: &str| json!({ "template": id(&strip), "params": { "camera": camera }, "controls": { "tally": tally, "rec": rec } });
+    let mut cam_c = child("Cam C", "k2", "k7");
+    cam_c["params"]["recordKey"] = json!(id(&special));
+    let page = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Cameras", "controls": keys(15), "show": {},
+            "children": { "camA": child("Cam A", "k0", "k5"), "camB": child("Cam B", "k1", "k6"), "camC": cam_c },
+        }),
+    )
+    .await;
+
+    // Cam C's record key is the special one; the others' are the default.
+    let rec = |cam: &str, helper: &str| {
+        format!("component.cameras.parts.{cam}.parts.rec.controls.key.{helper}")
+    };
+    for (cam, helper) in [("camA", "rec"), ("camB", "rec"), ("camC", "special")] {
+        let path = rec(cam, helper);
+        server.eventually(WAIT, &path, || server.value(&path)).await;
+    }
+    assert_eq!(server.value(&rec("camC", "rec")).await, None);
+    assert_eq!(
+        server
+            .value("component.cameras.parts.camC.parts.rec.params.camera")
+            .await,
+        Some(json!("Cam C"))
+    );
+    let problems = server.get("/components/problems").await;
+    assert_eq!(problems, json!([]), "{problems}");
+
+    // A fix to the strip reaches all three.
+    let (status, body) = edit(&server, id(&strip), |c| {
+        c["bindings"][0]["helpers"] = json!({ "armed": { "use": "toggle" } });
+    })
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for cam in ["camA", "camB", "camC"] {
+        let armed = format!("component.cameras.parts.{cam}.controls.tally.armed");
+        server
+            .eventually(WAIT, &armed, || server.value(&armed))
+            .await;
+    }
+
+    // A record key whose controls don't fit is refused, and the binding is an ID.
+    let dial = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Dial", "controls": [{ "id": "key", "inputs": ["relative"] }],
+            "params": { "camera": { "type": "string" } },
+        }),
+    )
+    .await;
+    let (status, body) = edit(&server, id(&page), |c| {
+        c["children"]["camB"]["params"]["recordKey"] = json!(id(&dial));
+    })
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        codes(&body),
+        [(
+            json!(["children", "camB", "params", "recordKey"]),
+            "badInstance".into()
+        )]
+    );
+    assert!(
+        body.to_string()
+            .contains("\\\"Dial\\\" doesn't fit child \\\"rec\\\""),
+        "{body}"
+    );
+    let (status, body) = edit(&server, id(&page), |c| {
+        c["children"]["camB"]["params"]["recordKey"] =
+            json!({ "ref": { "root": "vars", "path": ["key"] } });
+    })
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        codes(&body),
+        [(
+            json!(["children", "camB", "params", "recordKey"]),
+            "templateNotLiteral".into()
+        )]
+    );
+
+    // A change to the chosen component that no longer fits names its use,
+    // and a chosen component stays.
+    let (status, body) = edit(&server, id(&special), |c| {
+        c["controls"][0]["inputs"] = json!(["relative"]);
+    })
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(codes(&body), [(json!(["params"]), "badInstance".into())]);
+    assert!(body.to_string().contains("camC, in Cameras"), "{body}");
+    assert_eq!(
+        server
+            .delete(&format!("/components/{}", id(&special)))
+            .await,
+        StatusCode::CONFLICT
+    );
+
+    // A strip can't hold itself through its param.
+    let (status, body) = edit(&server, id(&strip), |c| {
+        c["params"]["recordKey"]["default"] = json!(id(&strip));
+    })
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let found = codes(&body);
+    assert!(
+        found.contains(&(json!(["children"]), "recursiveTemplate".into())),
+        "{found:?}"
+    );
+}

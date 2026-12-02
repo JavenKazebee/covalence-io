@@ -1,6 +1,6 @@
 # Milestone 9: Composition
 
-- **Status:** In progress: the template primitive is built for flows, components replace layers and own flows, components are templates shown through instances, which run their template's owned flows, and components contain children at any depth; component params, children with `forEach` and composites are next
+- **Status:** In progress: the template primitive is built for flows, components replace layers and own flows, components are templates shown through instances, which run their template's owned flows, components contain children at any depth, and a param can hold the component a child is made of; children with `forEach` and composites are next
 
 Users build bigger things out of smaller ones, and reuse them by parameters, never by copying ([composition §11.4](../specs/composition.md#114-composite-connections), [composition §11.1](../specs/composition.md#111-reuse-is-by-parameters-never-by-copying-or-overriding), [composition §11.2](../specs/composition.md#112-one-template-primitive-for-three-kinds)):
 - **One template primitive.** Composite connections, components and flows declare `params`, and instances bind them. Binding, scope, identity, validation and Detach are built once, for all three.
@@ -17,7 +17,7 @@ Users build bigger things out of smaller ones, and reuse them by parameters, nev
 - [ ] A composite template "Camera" with three instances, one per camera. Editing the template changes all three, and a change that breaks an instance's params is refused, naming it.
 - [ ] One "Cameras" composite instance with `forEach` over a list in `vars`. Each item is a target at `cams.items[<key>]`, accepted by `{template: <Camera>}`. Adding an item to the list adds a camera, journaled `instance.added`; removing one ends it, and its owned flow's active run is cancelled with `removed`.
 - [x] A shown component template "Camera control" with a `camera` param, instanced per camera. One flow owned by the template handles a key on every instance with that instance's `params.camera`. A free-standing flow on the same key gets `trigger.instance` and `trigger.component` but no `params`.
-- [ ] A "Camera strip" with a `recordKey` component param, a child of a page three times with one bound to a different record key: that strip's record key is the other component, a fix to the strip reaches all three, and a record key whose controls don't fit is refused with `badInstance`.
+- [x] A "Camera strip" with a `recordKey` component param, a child of a page three times with one bound to a different record key: that strip's record key is the other component, a fix to the strip reaches all three, and a record key whose controls don't fit is refused with `badInstance`.
 - [ ] A "Tally key" component, a child of a page four times with a different camera each, draws each key's tally, and its owned flow selects that key's camera. One event trigger `{component: <Tally key>}` fires for all four. The key editor shows "Tally key, camera = Cam B".
 - [ ] A "Camera strip" component with a "Tally key" child, inside an instance of a shown component template. The tally follows the strip's camera, which follows the page instance's. `why` on its owned flow's action shows the chain: page instance, strip, key. A component that contains itself can't be saved (`recursiveTemplate`).
 - [ ] A child with `forEach` puts a "Tally key" on the next key per camera in a live list, scrolls when there are more cameras than keys, and a press carries `trigger.item`.
@@ -67,7 +67,7 @@ Users build bigger things out of smaller ones, and reuse them by parameters, nev
 - [x] Component templates and shown instances: a component with `params` is shown by itself with their defaults, or through instances, which are stored as their identity, `template`, `params` and `show`. Each one's params are cells at `component.<slug>.params`, read as `params` by its bindings, helpers, gestures and `show`; `badInstance`, `unboundParam` for a shown abstract template, and `409` on deleting a template with instances.
 - [ ] Shown `forEach` instances and `navigate` with `item`.
 - [x] Children: control mapping and fit (`doesNotFit`, `unmappedControl`), owned controls (`duplicateControl`), homes under `parts`, helpers' cells under each instance, owned flows with `{controls}` triggers, `{component}` triggers matching every use, the instance chain on control events, nesting, `recursiveTemplate` and `tooDeep`.
-- [ ] Params that hold a component: `{param}` as a child's `template`, and the fit check.
+- [x] Params that hold a component: `{param}` as a child's `template`, and the fit check.
 - [ ] Children with `forEach`: one item per control of `over`, `item` bound into params, `overflow: "scroll"` with its offset, and `item`, `index` and `key` in `trigger`.
 
 ### Phase 5: Transforms from plugins and projects (Rust + SDK)

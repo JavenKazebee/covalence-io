@@ -458,7 +458,7 @@ impl EntityKind for Component {
     }
 
     /// A template with instances stays until they're deleted (composition
-    /// spec §5).
+    /// spec §5), and so does a component a param holds (composition spec §1.2).
     fn deletable(app: &App, id: &str) -> Result<(), String> {
         let components = read(&app.components);
         let instances: Vec<String> = components
@@ -469,12 +469,13 @@ impl EntityKind for Component {
                 component::containers_of(id, &components)
                     .map(|(c, slug, _)| format!("{slug:?} in {:?}", c.name)),
             )
+            .chain(component::chosen_in(id, &components))
             .collect();
         if instances.is_empty() {
             Ok(())
         } else {
             Err(format!(
-                "it's the template of {}; delete {} first",
+                "it's used by {}; change or delete {} first",
                 instances.join(", "),
                 if instances.len() == 1 { "it" } else { "them" }
             ))

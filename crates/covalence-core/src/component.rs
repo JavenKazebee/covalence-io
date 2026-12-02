@@ -67,12 +67,62 @@ pub struct Component {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Child {
-    /// The component it's an instance of.
-    pub template: ComponentId,
+    /// The component it's an instance of, or the param of its container
+    /// that holds it (composition spec §1.2).
+    pub template: TemplateRef,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, Source<Json>>,
     /// Each of its template's controls, to one of its container's.
     pub controls: BTreeMap<String, String>,
+}
+
+/// The component a child is an instance of: by ID, or the one a param of
+/// kind `component` holds (composition spec §1.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum TemplateRef {
+    Id(ComponentId),
+    Param { param: String },
+}
+
+impl TemplateRef {
+    /// The component it names: its ID, or the one `choices` give its param.
+    pub fn resolve<'a>(&'a self, choices: &'a BTreeMap<String, ComponentId>) -> Option<&'a str> {
+        match self {
+            TemplateRef::Id(id) => Some(id),
+            TemplateRef::Param { param } => choices.get(param).map(String::as_str),
+        }
+    }
+
+    pub fn param(&self) -> Option<&str> {
+        match self {
+            TemplateRef::Id(_) => None,
+            TemplateRef::Param { param } => Some(param),
+        }
+    }
+}
+
+impl From<&str> for TemplateRef {
+    fn from(id: &str) -> Self {
+        TemplateRef::Id(id.to_owned())
+    }
+}
+
+/// The component each param of kind `component` holds, as `bindings` and
+/// the params' defaults give it (composition spec §1.2). A binding that
+/// isn't a literal ID chooses nothing; saving refuses it.
+pub fn choices(
+    defs: &BTreeMap<String, ParamDef>,
+    bindings: &BTreeMap<String, Source<Json>>,
+) -> BTreeMap<String, ComponentId> {
+    defs.iter()
+        .filter(|(_, def)| compose::ParamKind::of(def) == compose::ParamKind::Component)
+        .filter_map(|(name, def)| {
+            let source = bindings.get(name).or(def.default.as_ref())?;
+            let id = source.literal()?.as_str()?;
+            Some((name.clone(), id.to_owned()))
+        })
+        .collect()
 }
 
 /// A child at some depth, as it runs on its shown component (composition
@@ -329,6 +379,7 @@ impl Component {
                 id: &c.id,
                 home: &c.home(),
                 params: c.params_at(),
+                choices: choices(&c.params, &c.param_bindings),
                 controls: &controls,
                 chain: &chain,
             },
@@ -451,6 +502,8 @@ struct Container<'a> {
     id: &'a str,
     home: &'a StatePath,
     params: Option<StatePath>,
+    /// The components its params of kind `component` hold.
+    choices: BTreeMap<String, ComponentId>,
     /// The container's controls, to the shown component's.
     controls: &'a BTreeMap<String, String>,
     chain: &'a compose::InstanceChain,
@@ -467,7 +520,12 @@ fn expand(
         return;
     }
     for (slug, child) in children {
-        let Some(template) = components.get(&child.template).filter(|t| !t.is_instance()) else {
+        let Some(template) = child
+            .template
+            .resolve(&container.choices)
+            .and_then(|t| components.get(t))
+            .filter(|t| !t.is_instance())
+        else {
             continue;
         };
         let id = format!("{}/{slug}", container.id);
@@ -500,6 +558,7 @@ fn expand(
                 id: &id,
                 home: &home,
                 params: params_at,
+                choices: choices(&template.params, &child.params),
                 controls: &controls,
                 chain: &chain,
             },
@@ -633,6 +692,13 @@ fn instance_problems(component: &Component, ctx: &Context<'_>) -> Vec<Problem> {
                 &component.param_bindings,
                 false,
             ));
+            errors.extend(choice_problems(
+                template,
+                &component.param_bindings,
+                ctx.components,
+                ctx.evaluator,
+                0,
+            ));
             for (name, source) in &component.param_bindings {
                 let mut here = vec![key("params"), key(name)];
                 source.walk(&mut here, &mut |at, part| {
@@ -671,8 +737,28 @@ fn children_problems(component: &Component, ctx: &Context<'_>) -> Vec<Problem> {
                 format!("child {slug:?} isn't a name"),
             ));
         }
-        let id = child.template.as_str();
         let here = [key("children"), key(slug), key("template")];
+        let id = match &child.template {
+            TemplateRef::Id(id) => id.as_str(),
+            TemplateRef::Param { param } => {
+                // What the param holds is checked where it's bound, and its
+                // default below (composition spec §1.2).
+                match component.params.get(param) {
+                    Some(def) if compose::ParamKind::of(def) == compose::ParamKind::Component => {}
+                    Some(_) => errors.push(Problem::new(
+                        here.to_vec(),
+                        Code::Invalid,
+                        format!("param {param:?} doesn't hold a component: declare it with `kind: \"component\"`"),
+                    )),
+                    None => errors.push(Problem::new(
+                        here.to_vec(),
+                        Code::UnknownParam,
+                        format!("the component has no param {param:?}"),
+                    )),
+                }
+                continue;
+            }
+        };
         match ctx.components.get(id) {
             _ if id == component.id => errors.push(Problem::new(
                 here.to_vec(),
@@ -694,12 +780,20 @@ fn children_problems(component: &Component, ctx: &Context<'_>) -> Vec<Problem> {
                 ),
             )),
             Some(t) => errors.extend(
-                child_problems(child, t, component, ctx.evaluator)
+                child_problems(child, t, component, ctx.evaluator, ctx.components)
                     .into_iter()
                     .map(|p| prefixed(p, &at)),
             ),
         }
     }
+    // The components its params hold by default fit where they're used.
+    errors.extend(choice_problems(
+        component,
+        &BTreeMap::new(),
+        ctx.components,
+        ctx.evaluator,
+        0,
+    ));
     // Each control once (composition spec §7.1).
     let mut covered: BTreeMap<&str, String> = component
         .bindings
@@ -720,14 +814,33 @@ fn children_problems(component: &Component, ctx: &Context<'_>) -> Vec<Problem> {
         }
     }
     if !component.id.is_empty() && !component.children.is_empty() {
-        let edges = |id: &str| -> Vec<String> {
-            let c = if id == component.id {
+        // Through params too: a child's template's default, and what a
+        // child binds its template's params of kind `component` to
+        // (composition spec §1.2).
+        let get = |id: &str| {
+            if id == component.id {
                 Some(component)
             } else {
                 ctx.components.get(id)
+            }
+        };
+        let edges = |id: &str| -> Vec<String> {
+            let Some(c) = get(id) else {
+                return Vec::new();
             };
-            c.map(|c| c.children.values().map(|ch| ch.template.clone()).collect())
-                .unwrap_or_default()
+            let defaults = choices(&c.params, &BTreeMap::new());
+            c.children
+                .values()
+                .flat_map(|ch| {
+                    let t = ch.template.resolve(&defaults).map(str::to_owned);
+                    let bound: Vec<String> = t
+                        .as_deref()
+                        .and_then(get)
+                        .map(|t| choices(&t.params, &ch.params).into_values().collect())
+                        .unwrap_or_default();
+                    t.into_iter().chain(bound)
+                })
+                .collect()
         };
         if let Err((code, trail)) = compose::check_nesting(&component.id, &edges) {
             let names: Vec<String> = trail
@@ -765,6 +878,19 @@ pub fn child_problems(
     template: &Component,
     container: &Component,
     evaluator: &dyn crate::expr::Evaluator,
+    components: &BTreeMap<ComponentId, Component>,
+) -> Vec<Problem> {
+    fit(child, template, container, evaluator, components, 0)
+}
+
+/// [`child_problems`], `depth` levels down from where the check started.
+fn fit(
+    child: &Child,
+    template: &Component,
+    container: &Component,
+    evaluator: &dyn crate::expr::Evaluator,
+    components: &BTreeMap<ComponentId, Component>,
+    depth: usize,
 ) -> Vec<Problem> {
     let mut errors = compose::check_bindings_in(
         &template.params,
@@ -829,7 +955,124 @@ pub fn child_problems(
             ));
         }
     }
+    errors.extend(choice_problems(
+        template,
+        &child.params,
+        components,
+        evaluator,
+        depth,
+    ));
     errors
+}
+
+/// Whether the components `template`'s params hold, as `bindings` and
+/// its defaults choose them, fit the children that use them (composition
+/// spec §1.2): each is a component that isn't an instance, and fits each
+/// child whose `template` is its param, at every depth. Problems are at
+/// `params.<name>`, with `badInstance` for one that doesn't fit.
+fn choice_problems(
+    template: &Component,
+    bindings: &BTreeMap<String, Source<Json>>,
+    components: &BTreeMap<ComponentId, Component>,
+    evaluator: &dyn crate::expr::Evaluator,
+    depth: usize,
+) -> Vec<Problem> {
+    let mut out = Vec::new();
+    if depth >= compose::MAX_DEPTH {
+        return out;
+    }
+    for (param, id) in choices(&template.params, bindings) {
+        let at = vec![key("params"), key(&param)];
+        if id == template.id {
+            // `recursiveTemplate`, from the nesting check.
+            continue;
+        }
+        let chosen = match components.get(&id) {
+            None => {
+                out.push(Problem::new(
+                    at,
+                    Code::UnknownTemplate,
+                    format!("no component {id:?}"),
+                ));
+                continue;
+            }
+            Some(c) if c.is_instance() => {
+                out.push(Problem::new(
+                    at,
+                    Code::TemplateIsInstance,
+                    format!(
+                        "{:?} is itself an instance; use its template, {:?}",
+                        c.name,
+                        c.template.as_deref().unwrap_or_default()
+                    ),
+                ));
+                continue;
+            }
+            Some(c) => c,
+        };
+        for (slug, child) in &template.children {
+            if child.template.param() != Some(param.as_str()) {
+                continue;
+            }
+            for p in fit(child, chosen, template, evaluator, components, depth + 1) {
+                out.push(Problem::new(
+                    at.clone(),
+                    Code::BadInstance,
+                    format!(
+                        "{:?} doesn't fit child {slug:?}: {}",
+                        chosen.name, p.message
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Where `id` is the component a param holds (composition spec §1.2): a
+/// template's default, an instance's binding or a child's, each named.
+pub fn chosen_in(id: &str, components: &BTreeMap<ComponentId, Component>) -> Vec<String> {
+    let holds = |defs: &BTreeMap<String, ParamDef>, name: &str, source: &Source<Json>| {
+        defs.get(name)
+            .is_some_and(|d| compose::ParamKind::of(d) == compose::ParamKind::Component)
+            && source.literal().and_then(Json::as_str) == Some(id)
+    };
+    let defs_of = |t: &str| components.get(t).map(|t| &t.params);
+    let mut out = Vec::new();
+    for c in components.values() {
+        if let Some(t) = &c.template {
+            for (name, source) in &c.param_bindings {
+                if defs_of(t).is_some_and(|d| holds(d, name, source)) {
+                    out.push(format!("{name:?} of {:?}", c.name));
+                }
+            }
+            continue;
+        }
+        for (name, def) in &c.params {
+            if def
+                .default
+                .as_ref()
+                .is_some_and(|s| holds(&c.params, name, s))
+            {
+                out.push(format!("the default of {name:?} in {:?}", c.name));
+            }
+        }
+        for (slug, child) in &c.children {
+            let Some(defs) = child
+                .template
+                .resolve(&choices(&c.params, &c.param_bindings))
+                .and_then(defs_of)
+            else {
+                continue;
+            };
+            for (name, source) in &child.params {
+                if holds(defs, name, source) {
+                    out.push(format!("{name:?} of {slug:?} in {:?}", c.name));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Every component with a child of `template`, by name, with the child's
@@ -844,7 +1087,7 @@ pub fn containers_of<'a>(
         .flat_map(move |c| {
             c.children
                 .iter()
-                .filter(move |(_, ch)| ch.template == template)
+                .filter(move |(_, ch)| matches!(&ch.template, TemplateRef::Id(t) if t == template))
                 .map(move |(slug, ch)| (c, slug.as_str(), ch))
         })
 }
@@ -863,13 +1106,34 @@ fn template_problems(component: &Component, ctx: &Context<'_>) -> Vec<Problem> {
                 format!("param {name:?} isn't a name"),
             ));
         }
-        if compose::ParamKind::of(def) != compose::ParamKind::Value {
-            errors.push(Problem::new(
-                at.clone(),
-                Code::Unsupported,
-                "a component's params hold values for now; ones that hold a component aren't built yet",
-            ));
-            continue;
+        match compose::ParamKind::of(def) {
+            compose::ParamKind::Value => {}
+            compose::ParamKind::Component => {
+                // Which component it holds by default is checked with the
+                // children that use it (composition spec §1.2).
+                if def
+                    .default
+                    .as_ref()
+                    .is_some_and(|d| !matches!(d.literal(), Some(Json::String(_))))
+                {
+                    let mut path = at.clone();
+                    path.push(key("default"));
+                    errors.push(Problem::new(
+                        path,
+                        Code::TemplateNotLiteral,
+                        format!("{name:?} holds a component: its default is the component's ID, which doesn't follow state"),
+                    ));
+                }
+                continue;
+            }
+            compose::ParamKind::Flow => {
+                errors.push(Problem::new(
+                    at.clone(),
+                    Code::Unsupported,
+                    "a component's params hold a value or a component; nothing in a component names a flow",
+                ));
+                continue;
+            }
         }
         if let Some(value) = def.default.as_ref().and_then(Source::literal) {
             for m in crate::schema::check(&def.schema(), value) {
@@ -898,19 +1162,72 @@ fn template_problems(component: &Component, ctx: &Context<'_>) -> Vec<Problem> {
             .filter(|c| c.template.as_deref() == Some(component.id.as_str()));
         let mut broken = compose::broken_instances(
             &component.params,
-            instances.map(|c| (c.name.as_str(), &c.param_bindings, false)),
+            instances
+                .clone()
+                .map(|c| (c.name.as_str(), &c.param_bindings, false)),
         );
+        for c in instances {
+            let why: Vec<String> = choice_problems(
+                component,
+                &c.param_bindings,
+                ctx.components,
+                ctx.evaluator,
+                0,
+            )
+            .into_iter()
+            .map(|p| p.message)
+            .collect();
+            if !why.is_empty() {
+                broken.push((c.name.clone(), why));
+            }
+        }
         // Children are instances too, and must still fit (composition spec §8).
         for (container, slug, child) in containers_of(&component.id, ctx.components) {
             if container.id == component.id {
                 continue;
             }
-            let why: Vec<String> = child_problems(child, component, container, ctx.evaluator)
-                .into_iter()
-                .map(|p| p.message)
-                .collect();
+            let why: Vec<String> =
+                child_problems(child, component, container, ctx.evaluator, ctx.components)
+                    .into_iter()
+                    .map(|p| p.message)
+                    .collect();
             if !why.is_empty() {
                 broken.push((format!("{slug}, in {}", container.name), why));
+            }
+        }
+        // Where a param holds it, it must still fit (composition spec §1.2).
+        let mut all = ctx.components.clone();
+        all.insert(component.id.clone(), component.clone());
+        let none = BTreeMap::new();
+        for t in all.values().filter(|t| {
+            !t.is_instance()
+                && t.id != component.id
+                && t.children.values().any(|c| c.template.param().is_some())
+        }) {
+            let uses = std::iter::once((format!("the default in {}", t.name), &none))
+                .chain(
+                    all.values()
+                        .filter(|i| i.template.as_deref() == Some(t.id.as_str()))
+                        .map(|i| (i.name.clone(), &i.param_bindings)),
+                )
+                .chain(
+                    containers_of(&t.id, &all)
+                        .map(|(c, slug, ch)| (format!("{slug}, in {}", c.name), &ch.params)),
+                );
+            for (name, bindings) in uses {
+                if !choices(&t.params, bindings)
+                    .values()
+                    .any(|id| id == &component.id)
+                {
+                    continue;
+                }
+                let why: Vec<String> = choice_problems(t, bindings, &all, ctx.evaluator, 0)
+                    .into_iter()
+                    .map(|p| p.message)
+                    .collect();
+                if !why.is_empty() {
+                    broken.push((name, why));
+                }
             }
         }
         if !broken.is_empty() {
@@ -1103,5 +1420,86 @@ mod tests {
             codes(&check(&plain)),
             [(json!(["show", "rank", "ref"]), "notInScope".into())]
         );
+    }
+
+    #[test]
+    fn a_child_made_of_a_param_is_checked_against_what_the_param_holds() {
+        let evaluator = QuickJs::default();
+        let dial = component(json!({
+            "id": "D", "name": "Dial", "slug": "dial",
+            "controls": [{ "id": "key", "inputs": ["relative"] }],
+        }));
+        let components = BTreeMap::from([("D".to_owned(), dial)]);
+        let strip = |params: serde_json::Value, template: serde_json::Value| {
+            component(json!({
+                "id": "S", "name": "Strip", "slug": "strip",
+                "controls": [{ "id": "rec", "inputs": ["momentary"] }],
+                "params": params,
+                "children": { "rec": { "template": template, "controls": { "key": "rec" } } },
+            }))
+        };
+        let check = |c: &Component| {
+            codes(&validate(
+                c,
+                &Context {
+                    taken_slugs: &BTreeSet::new(),
+                    surfaces: &BTreeSet::new(),
+                    conns: &BTreeSet::new(),
+                    evaluator: &evaluator,
+                    others: &BTreeMap::new(),
+                    components: &components,
+                },
+            ))
+        };
+        let held = json!({ "param": "recordKey" });
+        assert_eq!(
+            check(&strip(json!({}), held.clone())),
+            [(
+                json!(["children", "rec", "template"]),
+                "unknownParam".into()
+            )]
+        );
+        assert_eq!(
+            check(&strip(
+                json!({ "recordKey": { "type": "string" } }),
+                held.clone()
+            )),
+            [(json!(["children", "rec", "template"]), "invalid".into())]
+        );
+        // Its default must fit, and be an ID.
+        assert_eq!(
+            check(&strip(
+                json!({ "recordKey": { "kind": "component", "default": "D" } }),
+                held.clone()
+            )),
+            [(json!(["params", "recordKey"]), "badInstance".into())]
+        );
+        assert_eq!(
+            check(&strip(
+                json!({ "recordKey": { "kind": "component", "default": "X" } }),
+                held.clone()
+            )),
+            [(json!(["params", "recordKey"]), "unknownTemplate".into())]
+        );
+        assert_eq!(
+            check(&strip(
+                json!({ "recordKey": { "kind": "component", "default": { "expr": "'D'" } } }),
+                held.clone()
+            )),
+            [(
+                json!(["params", "recordKey", "default"]),
+                "templateNotLiteral".into()
+            )]
+        );
+        // With no default, it's checked where it's bound.
+        assert!(
+            check(&strip(
+                json!({ "recordKey": { "kind": "component", "required": true } }),
+                held.clone()
+            ))
+            .is_empty()
+        );
+        let flow = strip(json!({ "then": { "kind": "flow" } }), json!("D"));
+        assert!(check(&flow).contains(&(json!(["params", "then"]), "unsupported".into())));
     }
 }

@@ -15,7 +15,7 @@ Users build bigger things out of smaller ones, and reuse them by giving them par
 
 **Instances take parameters, not overrides.** An instance can't change, add to or remove anything inside its template. Where copies may differ, the template says so with a param, which can hold a whole component or flow (§1.2). If one copy has to differ anywhere else, "Detach" turns it into a plain entity with no link back. That keeps "what does this do?" answerable from one place.
 
-**Markers.** Everything here is **(M9)** ([M9](../milestones/m9-composition.md)) unless marked **(Later)**. Built so far, for flows (§9): params as cells and in scope (§1), flow params (§1.2), `forEach` (§4), the instance chain, its filters, validation and Detach (§5), and batches. Owned flows (§2) are built for plain components, which have one instance, themselves, and no params. Components replace the `layer` and `control_binding` entities that M5 and M8 built (§7.4): the `component` entity, its embedded bindings and `show` are built. Components are templates too: a component with `params` (values only, §1.2 waits for children), shown by itself with its defaults or through shown instances, its params as cells at `<home>.params` and in scope in its bindings, helpers and `show`, with `badInstance` and the `409` on delete (§5), and a template's owned flows run per shown instance, whose control input is made inside it. Children (§8) are built, nested to any depth: control mapping and fit, homes under `parts`, params and helpers' cells per child, owned flows per child, the instance chain on control events, `recursiveTemplate` and `tooDeep`. Not yet: shown instances with `forEach`, params that hold a component (§1.2), children with `forEach` (§8.2), Detach for components, composites (§6), and owned flow instances. The UI edits a component's `show` and bindings, saving a binding by putting its component back.
+**Markers.** Everything here is **(M9)** ([M9](../milestones/m9-composition.md)) unless marked **(Later)**. Built so far, for flows (§9): params as cells and in scope (§1), flow params (§1.2), `forEach` (§4), the instance chain, its filters, validation and Detach (§5), and batches. Owned flows (§2) are built for plain components, which have one instance, themselves, and no params. Components replace the `layer` and `control_binding` entities that M5 and M8 built (§7.4): the `component` entity, its embedded bindings and `show` are built. Components are templates too: a component with `params`, shown by itself with its defaults or through shown instances, its params as cells at `<home>.params` and in scope in its bindings, helpers and `show`, with `badInstance` and the `409` on delete (§5), and a template's owned flows run per shown instance, whose control input is made inside it. Children (§8) are built, nested to any depth: control mapping and fit, homes under `parts`, params and helpers' cells per child, owned flows per child, the instance chain on control events, `recursiveTemplate` and `tooDeep`, and children made of the component a param holds (§1.2). Not yet: shown instances with `forEach`, children with `forEach` (§8.2), Detach for components, composites (§6), and owned flow instances. The UI edits a component's `show` and bindings, saving a binding by putting its component back.
 
 ---
 
@@ -87,6 +87,8 @@ Cam C's strip binds `recordKey` to another component. It keeps every later fix t
   - a flow: it has a `call` trigger, and the `call` step's inputs fit its `inputs`, as for any call (flows §8.3)
 - **The instance chain names the template that was chosen** (§5), so `why` shows "Special record key, in Camera strip, camera = Cam C".
 - **`recursiveTemplate` and `tooDeep` follow the bindings,** so a component can't reach itself through a param either.
+- **A component's params hold a value or a component.** Nothing in a component names a flow, so `kind: "flow"` on one is `unsupported`.
+- **Where it's checked:** a template's default with the template, an instance's or a child's binding with whatever binds it, and every use again when the template or the chosen component is saved: a change that breaks one is `badInstance` at `params`, naming it. A component a param holds can't be deleted (`409`, naming where it's chosen), as a template with instances can't.
 
 ---
 
@@ -572,7 +574,7 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *A second template for the copy that differs:* two templates to keep in step by hand, which is the drift §11.1 exists to stop.
 
 ### 11.6 Deleting a template
-- **Decided:** a template with instances can't be deleted; the answer names them (§5).
+- **Decided:** a template with instances can't be deleted; the answer names them (§5). Nor can a component a param holds, as a default or a binding (§1.2): the children made of it would have no body either.
 - **Why:** an instance without its template has no body, so it would stop doing anything, and the show would find out when a camera stopped working.
 - **Rejected:**
   - *Deleting the instances with it,* as a layer takes its bindings: one delete would take out every camera.
