@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { isAbstract, keyText, liveItems, paramKindOf, usesOf, withParamKind } from "./model";
+import type { Manifest } from "../api";
+import {
+  choicesPathOf,
+  isAbstract,
+  keyText,
+  likedSchema,
+  likeOf,
+  liveItems,
+  offersChoices,
+  paramKindOf,
+  usesOf,
+  withLike,
+  withParamKind,
+} from "./model";
 
 describe("params", () => {
   it("reads and changes a param's kind", () => {
@@ -16,6 +29,42 @@ describe("params", () => {
     expect(isAbstract({ a: { required: true } })).toBe(true);
     expect(isAbstract({ a: { required: true, default: 1 } })).toBe(false);
     expect(isAbstract(undefined)).toBe(false);
+  });
+});
+
+describe("a param like an action's param", () => {
+  const manifest = {
+    actions: [
+      {
+        id: "route",
+        name: "Set route",
+        params: {
+          type: "object",
+          properties: {
+            output: { type: "integer", minimum: 0, title: "Output", "x-choices": { from: "outputs" } },
+            input: { type: "integer", minimum: 0, title: "Input", "x-choices": { from: "inputs" } },
+          },
+        },
+      },
+    ],
+  } as unknown as Manifest;
+  const like = { conn: "c1", action: "route", param: "input" };
+
+  it("copies the action param's schema and choices", () => {
+    const def = withLike({ required: true, default: 3 }, like, likedSchema(like, manifest));
+    expect(def).toEqual({ required: true, type: "integer", minimum: 0, "x-choices": { from: "inputs" }, "x-like": like });
+    expect(paramKindOf(def)).toBe("like");
+    expect(likeOf(def)).toEqual(like);
+    expect(offersChoices(def)).toBe(true);
+    expect(choicesPathOf(def, (c) => (c === "c1" ? "vhub" : c))).toBe("vhub.inputs");
+  });
+
+  it("starts empty, and offers no choices until it names a connection", () => {
+    const def = withParamKind({ type: "string", required: true }, "like");
+    expect(paramKindOf(def)).toBe("like");
+    expect(likeOf(def)).toEqual({ conn: "", action: "", param: "" });
+    expect(offersChoices(def)).toBe(false);
+    expect(offersChoices({ type: "integer" })).toBe(false);
   });
 });
 

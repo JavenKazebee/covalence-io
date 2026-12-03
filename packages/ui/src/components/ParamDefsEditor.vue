@@ -2,11 +2,15 @@
 import { computed } from "vue";
 import {
   constraintOf,
+  likedSchema,
+  likeOf,
+  offersChoices,
   literalBinding,
   paramKindNames,
   paramKindOf,
   paramKindsFor,
   withConstraint,
+  withLike,
   withParamKind,
   type Constraint,
   type ParamDef,
@@ -19,12 +23,14 @@ import { useCatalogStore } from "../stores/catalog";
 import { useComposeStore } from "../stores/compose";
 import { useFlowsStore } from "../stores/flows";
 import { useSurfacesStore } from "../stores/surfaces";
+import ParamChoice from "./ParamChoice.vue";
 
 /**
  * A template's params (composition spec §1): each a name, what it holds, a
  * default and whether an instance has to bind it. A connection param can
  * be constrained to a plugin or a composite template (composition spec
- * §6.5); a component's can hold a component, a flow's a flow (§1.2).
+ * §6.5); a component's can hold a component, a flow's a flow (§1.2). One
+ * like an action's param copies that param's schema and choices (§1).
  */
 const props = defineProps<{ kind: TemplateKind; problems: ShownProblem[]; selfId?: string }>();
 const params = defineModel<Record<string, ParamDef>>({ required: true });
@@ -86,6 +92,31 @@ function setRequired(name: string, on: boolean) {
   else delete def.required;
   put(name, def);
 }
+
+// ---- Like an action's param ----
+
+const connections = computed(() => catalog.connections.filter((c) => !c.builtIn));
+/** `<action>/<param>` for every param of every action of a connection's plugin. */
+function actionParams(connId: string): { key: string; name: string }[] {
+  const conn = catalog.connections.find((c) => c.id === connId);
+  const manifest = conn === undefined ? null : catalog.manifest(conn.plugin);
+  return (manifest?.actions ?? []).flatMap((a) =>
+    Object.entries(a.params.properties ?? {}).map(([param, schema]) => ({
+      key: `${a.id}/${param}`,
+      name: `${a.name}: ${schema.title ?? param}`,
+    })),
+  );
+}
+function setLike(name: string, connId: string, key: string) {
+  const [action, param] = key === "" ? ["", ""] : [key.slice(0, key.indexOf("/")), key.slice(key.indexOf("/") + 1)];
+  const conn = catalog.connections.find((c) => c.id === connId);
+  const like = { conn: connId, action, param };
+  put(name, withLike(params.value[name]!, like, conn === undefined ? undefined : likedSchema(like, catalog.manifest(conn.plugin))));
+}
+const likeKey = (def: ParamDef) => {
+  const l = likeOf(def);
+  return l === null || l.action === "" ? "" : `${l.action}/${l.param}`;
+};
 
 const at = (name: string) => problemsAt(props.problems, ["params", name]);
 </script>
@@ -157,6 +188,64 @@ const at = (name: string) => problemsAt(props.problems, ["params", name]);
             </option>
           </optgroup>
         </select>
+        <template v-else-if="paramKindOf(params[name]!) === 'like'">
+          <select
+            :value="likeOf(params[name]!)?.conn ?? ''"
+            :aria-label="`Param ${name} connection`"
+            @change="setLike(name, ($event.target as HTMLSelectElement).value, '')"
+          >
+            <option
+              value=""
+              disabled
+            >
+              Pick a connection
+            </option>
+            <option
+              v-for="c in connections"
+              :key="c.id"
+              :value="c.id"
+            >
+              {{ c.alias }}
+            </option>
+          </select>
+          <select
+            :value="likeKey(params[name]!)"
+            :aria-label="`Param ${name} like`"
+            :disabled="(likeOf(params[name]!)?.conn ?? '') === ''"
+            @change="setLike(name, likeOf(params[name]!)!.conn, ($event.target as HTMLSelectElement).value)"
+          >
+            <option
+              value=""
+              disabled
+            >
+              Pick an action's param
+            </option>
+            <option
+              v-for="p in actionParams(likeOf(params[name]!)?.conn ?? '')"
+              :key="p.key"
+              :value="p.key"
+            >
+              {{ p.name }}
+            </option>
+          </select>
+          <ParamChoice
+            v-if="offersChoices(params[name]!) && defaultIsLiteral(params[name]!)"
+            :model-value="literalBinding(params[name]!.default as Source | undefined)"
+            :def="params[name]!"
+            :label="`Param ${name} default`"
+            empty="No default"
+            @update:model-value="setDefault(name, $event)"
+          />
+          <input
+            v-else-if="likeKey(params[name]!) !== '' && defaultIsLiteral(params[name]!)"
+            :value="defaultText(params[name]!)"
+            :aria-label="`Param ${name} default`"
+            class="mono"
+            placeholder="No default"
+            spellcheck="false"
+            @change="setDefault(name, parseLiteral(($event.target as HTMLInputElement).value))"
+          >
+        </template>
         <select
           v-else-if="paramKindOf(params[name]!) === 'component'"
           :value="literalBinding(params[name]!.default as Source | undefined) ?? ''"

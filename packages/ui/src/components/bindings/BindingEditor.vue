@@ -15,12 +15,12 @@ import {
   type RuntimeProblem,
 } from "../../bindings/model";
 import { usePreviews } from "../../bindings/usePreviews";
-import { firesOn, newFlowDraft, pressTrigger, type ShownProblem } from "../../flows/model";
-import { navigate } from "../../nav";
-import { useFlowsStore } from "../../stores/flows";
+import type { ParamDef } from "../../compose/model";
+import type { ShownProblem } from "../../flows/model";
 import { useSurfacesStore } from "../../stores/surfaces";
 import type { Component } from "../../surfaces/model";
 import HelpersEditor from "./HelpersEditor.vue";
+import PressAction from "./PressAction.vue";
 import PropEditor from "./PropEditor.vue";
 
 /**
@@ -36,9 +36,8 @@ const props = defineProps<{
   /** Whether the control shows an image, so its look can be bound. */
   image?: boolean;
 }>();
-const emit = defineEmits<{ saved: [] }>();
+const emit = defineEmits<{ saved: []; addParam: [name: string, def: ParamDef] }>();
 
-const flows = useFlowsStore();
 const surfaces = useSurfacesStore();
 const invalid = provideInvalid();
 
@@ -140,30 +139,12 @@ function revert() {
 
 // ---- When pressed ----
 
-/** The flow that runs when this key is pressed, if there is one. */
-const pressFlow = computed(() => flows.flows.find((f) => f.triggers.some((t) => firesOn(t, props.component.id, props.control, "press"))));
-
-/** A flow on a key in a `through` component needs its presses: it claims them first. */
-async function whenPressedAndClaim() {
+/** A key in a `through` component needs its presses for a flow: it claims them once one is saved. */
+async function pressSaved() {
   if (through.value && draft.value.input === undefined) {
     claimIfThrough();
     await save();
   }
-  whenPressed();
-}
-
-function whenPressed() {
-  if (pressFlow.value !== undefined) {
-    navigate({ tab: "flows", flow: pressFlow.value.id });
-    return;
-  }
-  // A Button-view flow: this key's press, then steps in order.
-  const flow = newFlowDraft();
-  const label = preview.value?.look.label.trim();
-  flow.name = `${props.component.name} ${props.control}${label ? ` (${label})` : ""}`;
-  flow.triggers = [pressTrigger(props.component.id, props.control)];
-  flows.prefill = flow;
-  navigate({ tab: "flows", flow: "new" });
 }
 </script>
 
@@ -191,16 +172,16 @@ function whenPressed() {
           {{ preview?.look.stale ? "Dimmed: it reads stale state. " : "" }}The preview is live: it's drawn by the core
           from current state, exactly as a surface would show it.
         </p>
-        <button
-          type="button"
-          class="secondary"
-          data-testid="when-pressed"
-          @click="whenPressedAndClaim"
-        >
-          {{ pressFlow ? `When pressed: ${pressFlow.name}` : "When pressed…" }}
-        </button>
       </div>
     </div>
+
+    <PressAction
+      :component="component"
+      :control="control"
+      :label="preview?.look.label"
+      @saved="pressSaved"
+      @add-param="(name, def) => emit('addParam', name, def)"
+    />
 
     <PropEditor
       v-for="prop in image === false ? [] : allProps"

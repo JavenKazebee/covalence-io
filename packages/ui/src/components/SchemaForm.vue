@@ -25,7 +25,10 @@ const props = defineProps<{
   /** For expression fields: the steps finished before this one, and all of them. */
   known?: ReadonlySet<string> | null;
   all?: ReadonlySet<string>;
+  /** Params a field can follow, as `params.<name>`; with it, a field can also make a new param like itself. */
+  paramNames?: string[];
 }>();
+const emit = defineEmits<{ newParam: [key: string] }>();
 const values = defineModel<Record<string, string | boolean>>({ required: true });
 /** Fields that follow state, by key; absent when the form doesn't offer them. */
 const sources = defineModel<Record<string, Source> | undefined>("sources", { default: undefined });
@@ -40,6 +43,24 @@ const isExpr = (field: Field) => sources.value !== undefined && field.key in sou
 
 /** The forms a field that follows state is offered: anything but a plain value, which the input is. */
 const stateForms = ["expr", "ref", "format", "template", "rules", "map", "compare", "all", "any", "not"] as const;
+
+// ---- From a param (composition spec §1) ----
+
+const NEW = "\u0000new";
+/** The param a field follows, when its source is exactly `params.<name>`. */
+function paramOf(field: Field): string {
+  const source = sources.value?.[field.key];
+  const expr = typeof source === "object" && source !== null && "expr" in source ? source.expr : undefined;
+  const m = typeof expr === "string" ? /^params\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(expr) : null;
+  return m !== null && props.paramNames?.includes(m[1]!) ? m[1]! : "";
+}
+function pickParam(field: Field, choice: string) {
+  const map = sources.value;
+  if (map === undefined) return;
+  if (choice === NEW) emit("newParam", field.key);
+  else if (choice === "") delete map[field.key];
+  else map[field.key] = { expr: `params.${choice}` };
+}
 
 /** Switches a field between its input and an expression, carrying the value across. */
 function toggle(field: Field) {
@@ -70,6 +91,27 @@ function toggle(field: Field) {
           title="Required"
         >*</span>
       </label>
+      <select
+        v-if="sources !== undefined && paramNames !== undefined"
+        class="from-param"
+        :value="paramOf(field)"
+        :aria-label="`${field.label} from a param`"
+        @change="pickParam(field, ($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = paramOf(field)"
+      >
+        <option value="">
+          {{ isExpr(field) && paramOf(field) === "" ? "From state" : "Fixed" }}
+        </option>
+        <option
+          v-for="p in paramNames"
+          :key="p"
+          :value="p"
+        >
+          From param {{ p }}
+        </option>
+        <option :value="NEW">
+          New param like this…
+        </option>
+      </select>
       <button
         v-if="sources !== undefined"
         type="button"
@@ -83,8 +125,12 @@ function toggle(field: Field) {
         ƒx
       </button>
     </div>
+    <small
+      v-if="paramOf(field) !== ''"
+      class="hint"
+    >Each copy's own <code>params.{{ paramOf(field) }}</code>.</small>
     <SourceInput
-      v-if="isExpr(field)"
+      v-else-if="isExpr(field)"
       v-model="sources![field.key]!"
       :label="field.label"
       :forms="stateForms"
@@ -149,6 +195,11 @@ function toggle(field: Field) {
 </template>
 
 <style scoped>
+.from-param {
+  margin-left: auto;
+  font-size: 0.85em;
+}
+
 .label-row {
   display: flex;
   align-items: center;

@@ -84,6 +84,29 @@ async function controlsFrom(from: string): Promise<ControlDef[]> {
   return deckControls(models[id] ?? virtualDeck);
 }
 
+// ---- Keys and other parts: components used only inside others (composition spec §7) ----
+
+const parts = computed(() => surfaces.components.filter((c) => c.show === undefined && c.template === undefined));
+const keyName = ref("");
+const keyError = ref<string | null>(null);
+
+/** A one-key component: a momentary key with an image, to bind and place on pages. */
+async function createKey() {
+  keyError.value = null;
+  try {
+    const saved = await surfaces.saveComponent({
+      id: "",
+      name: keyName.value.trim(),
+      slug: "",
+      controls: [{ id: "key", inputs: ["momentary"], outputs: ["image"] }],
+    });
+    keyName.value = "";
+    navigate({ tab: "surfaces", component: saved.component.id, control: "key" });
+  } catch (e) {
+    keyError.value = message(e);
+  }
+}
+
 async function createPage() {
   pageError.value = null;
   try {
@@ -279,6 +302,65 @@ async function createPage() {
           class="error"
           role="alert"
         >{{ pageError }}</span>
+      </form>
+    </section>
+
+    <section class="panel">
+      <h2>Keys and parts</h2>
+      <p class="muted">
+        Made once and placed on pages, where each copy can have its own params: a key per input, a strip per camera.
+      </p>
+      <table
+        v-if="parts.length > 0"
+        class="parts"
+      >
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Controls</th>
+            <th>Params</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="c in parts"
+            :key="c.id"
+            :data-component="c.slug"
+          >
+            <td>
+              <a :href="hrefOf({ tab: 'surfaces', component: c.id })">{{ c.name }}</a>
+            </td>
+            <td class="muted">
+              {{ c.controls.length }}
+            </td>
+            <td class="muted">
+              {{ Object.keys(c.params ?? {}).join(", ") || "None" }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <form
+        class="row create"
+        @submit.prevent="createKey"
+      >
+        <input
+          v-model="keyName"
+          placeholder="Router input"
+          aria-label="New key name"
+          autocomplete="off"
+          required
+        >
+        <button
+          type="submit"
+          :disabled="keyName.trim() === ''"
+        >
+          New key
+        </button>
+        <span
+          v-if="keyError"
+          class="error"
+          role="alert"
+        >{{ keyError }}</span>
       </form>
     </section>
   </template>

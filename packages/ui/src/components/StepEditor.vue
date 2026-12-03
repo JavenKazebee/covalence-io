@@ -38,9 +38,13 @@ const props = defineProps<{
   problems: ShownProblem[];
   localErrors: Map<number, Record<string, string>>;
   ctx: StepContext;
+  /** The only step, edited on its own (a key's "When pressed"): no number, kind, moving or removing. */
+  solo?: boolean;
+  /** The owner's params, which an action's params can follow; absent where there are none to offer. */
+  paramNames?: string[];
 }>();
 const step = defineModel<StepDraft>({ required: true });
-const emit = defineEmits<{ move: [by: -1 | 1]; remove: []; reshape: [path: PathSegment[]] }>();
+const emit = defineEmits<{ move: [by: -1 | 1]; remove: []; reshape: [path: PathSegment[]]; newParam: [key: string] }>();
 
 const catalog = useCatalogStore();
 const surfaces = useSurfacesStore();
@@ -286,7 +290,10 @@ function toggleElse() {
     :class="{ disabled: !step.enabled, current, block: step.kind === 'branch' }"
     :data-step="step.id"
   >
-    <div class="row step-head">
+    <div
+      v-if="!solo"
+      class="row step-head"
+    >
       <span class="step-no">{{ index + 1 }}</span>
       <span class="badge muted">{{ kindLabel[step.kind] }}</span>
       <input
@@ -539,6 +546,8 @@ function toggleElse() {
         :id-prefix="`${prefix}-param`"
         :known="known"
         :all="ctx.all"
+        :param-names="paramNames"
+        @new-param="emit('newParam', $event)"
       />
       <p
         v-else-if="step.conn !== '' && manifest === null"

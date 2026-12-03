@@ -379,6 +379,54 @@ export function controlsNamed(trigger: Trigger, component: string): string[] {
   return idsOf(trigger.from.controls) ?? [];
 }
 
+/** The controls of `component` that a flow's event triggers name: by `{component}`, or `{controls}` in a flow it owns. */
+export function controlsTriggered(flow: Pick<Flow, "owner" | "triggers">, component: string): string[] {
+  return flow.triggers.flatMap((t) => {
+    if (t.kind === "event" && flow.owner === component && "controls" in t.from && !("component" in t.from) && !("surface" in t.from)) {
+      return idsOf(t.from.controls) ?? [];
+    }
+    return controlsNamed(t, component);
+  });
+}
+
+/** Whether a press of this control starts the flow: a trigger on the component, or on the control in a flow it owns. */
+export function pressedBy(flow: Pick<Flow, "owner" | "triggers">, component: string, control: string): boolean {
+  return flow.triggers.some((t) => {
+    if (t.kind !== "event") return false;
+    if (flow.owner === component && "controls" in t.from && !("component" in t.from) && !("surface" in t.from)) {
+      const names = eventNames(t.event);
+      return (names.includes("press") || names.includes("*")) && (idsOf(t.from.controls) ?? []).includes(control);
+    }
+    return firesOn(t, component, control, "press");
+  });
+}
+
+/**
+ * Whether the key editor can edit the flow in place (composition spec §7.2):
+ * a press of this one control, no conditions, and one action step.
+ */
+export function isPressAction(flow: Flow, component: string, control: string): boolean {
+  return (
+    flow.triggers.length === 1 &&
+    pressedBy(flow, component, control) &&
+    (flow.conditions ?? []).length === 0 &&
+    Object.keys(flow.params ?? {}).length === 0 &&
+    Object.keys(flow.inputs ?? {}).length === 0 &&
+    flow.body.length === 1 &&
+    flow.body[0]!.kind === "action"
+  );
+}
+
+/** A new flow the component owns, started by a press of the control (composition spec §2). */
+export function newPressDraft(component: string, name: string, control: string): FlowDraft {
+  const draft = newFlowDraft();
+  draft.owner = component;
+  draft.name = name;
+  draft.triggers = [{ kind: "event", from: { controls: control }, event: "press" }];
+  draft.body = [newStepDraft("action", "press")];
+  return draft;
+}
+
 /** A trigger on a press of a component's control. */
 export const pressTrigger = (component: string, control: string): Trigger => ({
   kind: "event",

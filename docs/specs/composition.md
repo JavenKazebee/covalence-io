@@ -45,6 +45,7 @@ interface InstanceFields {            // on a connection, a component, a child (
   - a composite instance: `enabled`
 - **An entity is a template or an instance, never both.** A template can't derive from another template (`templateIsInstance`). It can contain instances (§3).
 - **A template is usable itself where its kind can be** (a component with `show` is shown, a composite connects, a flow runs), with its params' defaults. One with a `required` param and no default is **abstract**: it can only be used through instances, and using it directly is `unboundParam`.
+- **A param can be like an action's param.** Its def copies that param's schema (`type`, range, `enum`, `x-choices`) and says where it came from in `x-like: {conn, action, param}`, so it's checked as the action checks it, and offered as the action's form offers it: Videohub's `route` input as a list of the router's inputs by name, not a number. The core checks the copied schema and ignores `x-like`; it's the editor's, to show the choices. One kind covers every plugin's lists ([§11.15](#1115-a-param-can-be-like-an-actions-param)).
 - **Params are sources** ([dataflow §1](dataflow.md)), evaluated reactively in the placer's scope, so an instance can follow state: `camera: {ref: {root: "vars", path: ["selectedCam"]}}`. A param's value is state at `<home>.params.<name>`, where `<home>` is the instance's home (§1.1).
 - **Edits that span a template and its instances are saved together** as one batch, and cells keep their values through an edit when they still fit ([state spec §7.6](state-and-event-log.md#76-editing-a-running-show)).
 - **Editing a template changes every instance at once.** A change an instance can no longer satisfy (a new required param, a type an existing binding doesn't match, a control that no longer fits) is refused with `badInstance`, listing the instances.
@@ -356,11 +357,12 @@ interface ControlSpec {               // was a layer's LayerControl and a compon
 - **Each control is covered once:** by one binding, or by one child (`duplicateControl`). A control with neither is blank and ignores input.
 - **Bindings are embedded** in their component, each with its own `id` and `control` (bindings §1), so a helper's cell keeps its identity when the binding moves to another control (dataflow §5.4). A binding's properties must be outputs its control declares (`noOutput`).
 - **Helpers are cells under the component's home:** `<home>.controls.<control>.<name>`, so each instance has its own. With `scope: "surface"` they're at the surface instead (surfaces §4.3).
-- **The key editor shows the chain** for a key inside a child: "Tally key, camera = Cam B, in Camera strip, in Cameras". That answers "what does this key do?" from one place. "Save as component" turns a key's binding into a new one-control component and puts a child in its place.
+- **The key editor shows the chain** for a key inside a child: "Tally key, camera = Cam B, in Camera strip, in Cameras". That answers "what does this key do?" from one place. "New key" makes a one-control component (`key`: momentary, with an image) to bind and place on pages, and "Save as component" turns a key's binding on a page into one and puts a child in its place ([§11.14](#1114-a-key-is-made-directly-and-what-it-does-when-pressed-is-edited-on-it)).
 
 ### 7.2 Owned flows and events
 - **Owned flows run per instance,** children included (§2). Their event triggers name the component's own controls: `from: {controls: "key"}`.
 - **An event on a control carries `component`,** the shown component that controlled it when the input arrived (surfaces §5.2), and `instance`, the chain down to the child whose control it is (§5). An event trigger `{component, controls?}` matches input on that component's controls wherever it's shown or used, so one trigger on "Tally key" covers every tally key on every page.
+- **The key editor edits what a key does when pressed,** beside its look. It's a flow the component owns, made with a `press` trigger on the control and one `action` step, so every copy of the component runs it with its own `params`. Each of the action's params is fixed or follows a param of the component, and "New param like this" adds a param like that action param (§1) for the copies to set. A press flow with more than one trigger, a condition or more than one step is edited in the flow editor, and the key links to it ([§11.14](#1114-a-key-is-made-directly-and-what-it-does-when-pressed-is-edited-on-it)).
 - **An instance can't add bindings** to controls its template leaves blank. A component shown over it does that (surfaces §5).
 
 ### 7.3 Showing a component
@@ -652,3 +654,19 @@ Why composition works this way, and what was rejected. Keep these notes when the
 - **Rejected:**
   - *An editor per kind:* three ways to do the same thing, which would drift apart.
   - *Params as free source fields only:* a connection or a component chosen from a list is what's meant nearly every time, and an ID typed into a value field is easy to get wrong.
+
+### 11.14 A key is made directly, and what it does when pressed is edited on it
+- **Decided:** "New key" makes a one-control component, and the key editor edits a press as one action, saved as a flow the component owns (§7.1, §7.2). The flow editor still edits it, and anything more than one action.
+- **Why:** a router key took a page made first, a binding to throw away, "Save as component", a param declared by hand, then a trip to the flow editor to write `params.input` into an action. Each step was a feature built for something else. An owned flow, not a free-standing one, is what a key that's placed many times needs: each copy runs it with its own params (§2).
+- **Rejected:**
+  - *A press action as a binding property that isn't a flow:* bindings keep state in step and never run steps (bindings spec), and a press that's a flow has runs, `why` and a journal like any other.
+  - *Plugins shipping ready-made keys for each device:* every plugin would carry UI content for its actions, and a key that differs a little from the shipped one would be a copy. One editor works for every plugin's actions.
+  - *A free-standing flow on `{component, controls}`, as the key editor made before:* it fires for every copy but can't read their params (§2).
+
+### 11.15 A param can be like an action's param
+- **Decided:** one param kind copies an action param's schema and records it in `x-like` (§1). Picking from a connection's live list comes from the copied `x-choices`.
+- **Why:** a param that holds a router input as a bare number shows `0` for "Camera 1", and counts outputs from 0. The plugin already says what the action's param is, so the param can say the same.
+- **Rejected:**
+  - *A param kind per kind of thing (an input, an output, a clip, a preset):* the list would grow with every plugin, and each would repeat what the action's schema already says.
+  - *`x-like` as a live reference the core resolves:* a param would change type when a plugin updates, and a project would fail to load without the plugin. A copy keeps the project checkable on its own; `x-like` says where to look again.
+  - *Plugins declaring what state each action sets, for keys that light when it's done:* it fits only actions that leave state behind, like a route, and not a cut or a recalled preset. A key's look compares state with its params, as any binding does.

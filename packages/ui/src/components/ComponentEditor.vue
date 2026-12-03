@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vu
 import { api, ApiError } from "../api";
 import type { ControlBinding, RuntimeProblem } from "../bindings/model";
 import { usePreviews } from "../bindings/usePreviews";
-import { controlsNamed } from "../flows/model";
+import { controlsTriggered } from "../flows/model";
 import { useLiveState } from "../live/useLiveState";
 import { hrefOf, navigate } from "../nav";
 import { useCatalogStore } from "../stores/catalog";
@@ -107,9 +107,7 @@ const failing = (control: string) => {
 /** Controls a flow's event trigger names on this component, for the grid's corner mark. */
 const triggered = computed(() => {
   const out = new Set<string>();
-  for (const f of flows.flows) {
-    for (const t of f.triggers) for (const c of controlsNamed(t, props.id)) out.add(c);
-  }
+  for (const f of flows.flows) for (const c of controlsTriggered(f, props.id)) out.add(c);
   return out;
 });
 
@@ -279,6 +277,21 @@ function pickShowPreset(p: ShowPreset) {
 // ---- Template and instance (composition spec §1, §7.3) ----
 
 const isInstance = computed(() => draft.value?.template !== undefined);
+/** A param a key's "When pressed" made, like an action's param: saved with the component straight away. */
+async function addParam(name: string, def: ParamDef) {
+  const before = paramDefs.value;
+  paramDefs.value = { ...before, [name]: def };
+  let ok = await saveSettings();
+  // Copies already placed don't bind it yet, so a required one is refused (composition spec §1): add it optional.
+  if (!ok && def.required === true) {
+    const optional = { ...def };
+    delete optional.required;
+    paramDefs.value = { ...before, [name]: optional };
+    ok = await saveSettings();
+  }
+  if (ok) savedNote.value = `Added the param ${name}. Each copy of ${draft.value?.name ?? "it"} sets its own.`;
+}
+
 const paramDefs = computed<Record<string, ParamDef>>({
   get: () => (isInstance.value ? {} : ((draft.value?.params ?? {}) as Record<string, ParamDef>)),
   set: (defs) => {
@@ -599,6 +612,7 @@ async function remove() {
               :runtime="runtimeFor"
               :image="hasImage(control)"
               @saved="load"
+              @add-param="addParam"
             />
             <div
               v-if="!isInstance"
@@ -673,9 +687,19 @@ async function remove() {
             autocomplete="off"
             @input="patch({ name: ($event.target as HTMLInputElement).value })"
           >
-          <small class="hint">
+          <small
+            v-if="draft.show !== undefined"
+            class="hint"
+          >
             {{ component.controls.length }} {{ component.controls.length === 1 ? "control" : "controls" }}, copied from a
             surface when it was made. A surface shows it if it has each of them.
+          </small>
+          <small
+            v-else
+            class="hint"
+          >
+            {{ component.controls.length }} {{ component.controls.length === 1 ? "control" : "controls" }}. Placed on a
+            page, each takes one of the page's keys.
           </small>
         </div>
       </div>

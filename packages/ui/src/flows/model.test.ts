@@ -16,6 +16,10 @@ import {
   describeTrigger,
   firesOn,
   pressTrigger,
+  controlsTriggered,
+  isPressAction,
+  newPressDraft,
+  pressedBy,
 } from "./model";
 import { flowStatuses } from "./status";
 
@@ -112,6 +116,34 @@ describe("flow model", () => {
     const result = fromDraft(draft, schemaOf);
     expect(result.ok && result.flow.triggers[0]).toEqual({ kind: "event", from: { target: VH[0] }, event: "routeChanged" });
     expect(result.ok && "conditions" in result.flow).toBe(false);
+  });
+
+  it("finds a key's press flow, owned or not", () => {
+    const key = "01JKEY0000000000000000000A";
+    const owned: Flow = {
+      id: "f1",
+      name: "Router input pressed",
+      slug: "",
+      enabled: true,
+      owner: key,
+      triggers: [{ kind: "event", from: { controls: "key" }, event: "press" }],
+      concurrency: "ignore",
+      body: [{ id: "press", kind: "action", target: { conn: VH[0]! }, action: "route", params: { input: { expr: "params.input" } } }],
+    };
+    expect(pressedBy(owned, key, "key")).toBe(true);
+    expect(pressedBy(owned, "other", "key")).toBe(false);
+    expect(controlsTriggered(owned, key)).toEqual(["key"]);
+    expect(isPressAction(owned, key, "key")).toBe(true);
+    expect(isPressAction({ ...owned, conditions: ["vars.armed"] }, key, "key")).toBe(false);
+    expect(isPressAction({ ...owned, body: [...owned.body, owned.body[0]!] }, key, "key")).toBe(false);
+    const free: Flow = { ...owned, owner: undefined, triggers: [pressTrigger(key, "key")] };
+    expect(pressedBy(free, key, "key")).toBe(true);
+    expect(controlsTriggered(free, key)).toEqual(["key"]);
+
+    const draft = newPressDraft(key, "Router input pressed", "key");
+    expect(draft.owner).toBe(key);
+    expect(draft.triggers).toEqual([{ kind: "event", from: { controls: "key" }, event: "press" }]);
+    expect(draft.body.map((s) => s.kind)).toEqual(["action"]);
   });
 
   it("reads which controls a trigger fires on, as written", () => {

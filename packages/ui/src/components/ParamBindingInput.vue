@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { connOf, constraintOf, expectOf, literalBinding, paramKindOf, type ParamDef } from "../compose/model";
+import { connOf, constraintOf, expectOf, literalBinding, offersChoices, paramKindOf, type ParamDef } from "../compose/model";
 import type { ShownProblem } from "../flows/model";
-import { formOf, literalText, newSource, type Source } from "../sources/model";
+import { formOf, literal, literalText, newSource, type Json, type Source } from "../sources/model";
 import { useCatalogStore } from "../stores/catalog";
 import { useFlowsStore } from "../stores/flows";
 import { useSurfacesStore } from "../stores/surfaces";
+import ParamChoice from "./ParamChoice.vue";
 import SourceInput from "./SourceInput.vue";
 
 /**
@@ -13,7 +14,8 @@ import SourceInput from "./SourceInput.vue";
  * source in the placer's scope, or nothing for the default. A connection
  * param picks a connection its constraint accepts, or follows state; a
  * component or flow param picks one by ID, which is always a literal
- * (composition spec §1.2).
+ * (composition spec §1.2). One like an action's param picks from that
+ * param's choices, as the action's own form does (§1).
  */
 const props = defineProps<{ name: string; def: ParamDef; problems: ShownProblem[]; selfId?: string }>();
 const model = defineModel<Source | undefined>({ required: true });
@@ -47,6 +49,11 @@ const defaultText = computed(() => {
 
 function pickConn(id: string) {
   model.value = id === "" ? undefined : { conn: id };
+}
+/** A param with choices shows them while it's unbound or a literal; otherwise it follows state. */
+const choosing = computed(() => offersChoices(props.def) && (model.value === undefined || formOf(model.value) === "literal"));
+function pickChoice(value: Json | undefined) {
+  model.value = value === undefined ? undefined : literal(value);
 }
 function pickId(id: string) {
   model.value = id === "" ? undefined : id;
@@ -125,6 +132,23 @@ function pickId(id: string) {
           {{ f.name }}
         </option>
       </select>
+      <template v-else-if="offersChoices(def)">
+        <ParamChoice
+          v-if="choosing"
+          :model-value="literalBinding(model)"
+          :def="def"
+          :label="`Param ${name}`"
+          :empty="defaultText === null ? 'Not set' : `Default (${defaultText})`"
+          @update:model-value="pickChoice"
+        />
+        <button
+          type="button"
+          class="secondary"
+          @click="model = choosing ? newSource('expr') : undefined"
+        >
+          {{ choosing ? "Follow state" : "Pick one" }}
+        </button>
+      </template>
       <template v-else-if="model === undefined">
         <span class="muted">{{ defaultText === null ? "Not set" : `Default: ${defaultText}` }}</span>
         <button
@@ -148,7 +172,7 @@ function pickId(id: string) {
       </button>
     </div>
     <SourceInput
-      v-if="model !== undefined && ((kind === 'target' && !picking) || (kind !== 'target' && kind !== 'component' && kind !== 'flow'))"
+      v-if="model !== undefined && ((kind === 'target' && !picking) || (offersChoices(def) && !choosing) || (kind !== 'target' && kind !== 'component' && kind !== 'flow' && !offersChoices(def)))"
       v-model="model"
       :label="`Param ${name}`"
       :expect="expectOf(def)"

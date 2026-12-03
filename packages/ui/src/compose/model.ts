@@ -2,6 +2,7 @@
 // the params editor and "where it's used" share across flows, components
 // and composites.
 
+import type { JsonSchema, Manifest } from "../api";
 import type { ForEach, ParamDef } from "../flows/model";
 import { formOf, literalOf, type Json, type Source } from "../sources/model";
 
@@ -11,7 +12,7 @@ export type { ForEach, ParamDef };
 export type TemplateKind = "flow" | "component" | "composite";
 
 /** What a param holds, as the params editor offers it (composition spec §1, §1.2). */
-export type ParamKind = "string" | "number" | "integer" | "boolean" | "any" | "target" | "component" | "flow";
+export type ParamKind = "string" | "number" | "integer" | "boolean" | "any" | "like" | "target" | "component" | "flow";
 
 export const paramKindNames: Record<ParamKind, string> = {
   string: "Text",
@@ -19,6 +20,7 @@ export const paramKindNames: Record<ParamKind, string> = {
   integer: "Whole number",
   boolean: "Yes or no",
   any: "Any",
+  like: "Like an action's param",
   target: "Connection",
   component: "Component",
   flow: "Flow",
@@ -26,15 +28,16 @@ export const paramKindNames: Record<ParamKind, string> = {
 
 /** The kinds a template of each kind can declare: a component's params never hold a flow (composition spec §1.2). */
 export function paramKindsFor(kind: TemplateKind): ParamKind[] {
-  const values: ParamKind[] = ["string", "number", "integer", "boolean", "any", "target"];
+  const values: ParamKind[] = ["string", "number", "integer", "boolean", "any", "like", "target"];
   if (kind === "component") return [...values, "component"];
   if (kind === "flow") return [...values, "flow"];
   return values;
 }
 
-type Def = ParamDef & { kind?: string; constraint?: Record<string, Json> };
+type Def = ParamDef & { kind?: string; constraint?: Record<string, Json>; "x-like"?: Json };
 
 export function paramKindOf(def: ParamDef): ParamKind {
+  if (likeOf(def) !== null) return "like";
   const kind = (def as Def).kind;
   if (kind === "target" || kind === "component" || kind === "flow") return kind;
   return (def.type as ParamKind | undefined) ?? "any";
@@ -46,8 +49,65 @@ export function withParamKind(def: ParamDef, kind: ParamKind): ParamDef {
   if (def.required !== undefined) out.required = def.required;
   if (def.description !== undefined) out.description = def.description;
   if (kind === "target" || kind === "component" || kind === "flow") out.kind = kind;
+  else if (kind === "like") out["x-like"] = { conn: "", action: "", param: "" };
   else if (kind !== "any") out.type = kind;
   return out;
+}
+
+// ---- Like an action's param (composition spec §1) ----
+
+/** The action param a param copies: a connection, one of its actions, and that action's param. */
+export interface Like {
+  conn: string;
+  action: string;
+  param: string;
+}
+
+export function likeOf(def: ParamDef): Like | null {
+  const l = (def as Def)["x-like"];
+  if (typeof l !== "object" || l === null || Array.isArray(l)) return null;
+  const { conn, action, param } = l as Record<string, Json>;
+  return { conn: typeof conn === "string" ? conn : "", action: typeof action === "string" ? action : "", param: typeof param === "string" ? param : "" };
+}
+
+/** The schema of the action param `like` names, from its plugin's manifest. */
+export function likedSchema(like: Like, manifest: Manifest | null): JsonSchema | undefined {
+  return manifest?.actions.find((a) => a.id === like.action)?.params.properties?.[like.param];
+}
+
+/**
+ * A def that copies an action param's schema (its type, range, enum and
+ * `x-choices`), so the param checks, and offers its choices, as the action does.
+ * It keeps `required` and `description`; the old default may no longer fit, so it goes.
+ */
+export function withLike(def: ParamDef, like: Like, schema: JsonSchema | undefined): ParamDef {
+  const out: Def = {};
+  if (def.required !== undefined) out.required = def.required;
+  if (def.description !== undefined) out.description = def.description;
+  for (const key of ["type", "enum", "minimum", "maximum", "minLength", "format", "x-choices"] as const) {
+    if (schema?.[key] !== undefined) (out as Record<string, unknown>)[key] = copy(schema[key]);
+  }
+  out["x-like"] = { ...like };
+  return out;
+}
+
+/** The live collection a param offers its choices from, `<alias>.<from>`, or null. */
+export function choicesPathOf(def: ParamDef, alias: (conn: string) => string): string | null {
+  const like = likeOf(def);
+  const from = (def as JsonSchema)["x-choices"]?.from;
+  if (like === null || like.conn === "" || from === undefined) return null;
+  return `${alias(like.conn)}.${from}`;
+}
+
+/** Whether a param like an action's param has a list to pick its value from: live choices or an `enum`. */
+export function offersChoices(def: ParamDef): boolean {
+  const like = likeOf(def);
+  if (like === null) return false;
+  return (like.conn !== "" && def["x-choices"] !== undefined) || (def.enum?.length ?? 0) > 0;
+}
+
+function copy<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v)) as T;
 }
 
 /** A target param's constraint: `{plugin}` or `{template}`, or none. */
@@ -89,7 +149,7 @@ export function connOf(source: Source | undefined): string | undefined {
 
 /** What a param's input should start from in `SourceInput`. */
 export function expectOf(def: ParamDef): "text" | "number" | "boolean" | "any" {
-  const k = paramKindOf(def);
+  const k = paramKindOf(def) === "like" ? def.type : paramKindOf(def);
   if (k === "string") return "text";
   if (k === "number" || k === "integer") return "number";
   if (k === "boolean") return "boolean";
