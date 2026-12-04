@@ -31,6 +31,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/health", get(health))
         .route("/plugins", get(plugins))
         .route("/connections", get(connections).post(create_connection))
+        .route(
+            "/connections/{id}",
+            axum::routing::delete(delete_connection),
+        )
         .route("/connections/{id}/traffic", get(traffic))
         .route("/state", get(state))
         .route("/actions", post(request_action))
@@ -227,6 +231,49 @@ async fn create_connection(
             };
             Err(ApiError::new(status, e.to_string()))
         }
+    }
+}
+
+/// Deletes a connection, by ID or alias (plugin protocol spec §13.11).
+/// `core` and composites aren't plugins' connections: `409`.
+async fn delete_connection(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    if id == core_conn::CORE {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "can't delete it: core is built in",
+        ));
+    }
+    let composite = app
+        .composite_conns()
+        .into_values()
+        .any(|c| c.id == id || c.alias == id);
+    if composite {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "can't delete it: it's a composite; delete it at /composites",
+        ));
+    }
+    let Some(conn) = app
+        .conns()
+        .get(&id)
+        .cloned()
+        .or_else(|| app.conn_by_alias(&id))
+    else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            format!("no connection {id:?}"),
+        ));
+    };
+    match app.remove_connection(&conn.id).await {
+        Ok(Some(_)) => Ok(StatusCode::NO_CONTENT),
+        Ok(None) => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            format!("no connection {id:?}"),
+        )),
+        Err(e) => Err(ApiError::internal(e)),
     }
 }
 

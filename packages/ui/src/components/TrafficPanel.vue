@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { api, ApiError, type TrafficEntry, type Traffic } from "../api";
-import { asText, clockTime, sizeOf, spacedHex } from "../devices/model";
-import { hrefOf } from "../nav";
+import { asText, clockTime, deletable, deleteQuestion, sizeOf, spacedHex } from "../devices/model";
+import { hrefOf, navigate } from "../nav";
 import { useCatalogStore } from "../stores/catalog";
 
 /**
@@ -56,6 +56,19 @@ onBeforeUnmount(() => {
   clearTimeout(timer);
 });
 
+const deleteError = ref<string | null>(null);
+
+async function remove() {
+  const c = connection.value;
+  if (c === undefined || !confirm(deleteQuestion(c))) return;
+  try {
+    await catalog.deleteConnection(c.id);
+    navigate({ tab: "connections" });
+  } catch (e) {
+    deleteError.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
 const arrows: Record<TrafficEntry["dir"], string> = { in: "←", out: "→", state: "•" };
 const dirTitles: Record<TrafficEntry["dir"], string> = {
   in: "From the device or peer",
@@ -77,9 +90,26 @@ const newestFirst = (entries: TrafficEntry[]) => [...entries].reverse();
     <a :href="hrefOf({ tab: 'connections' })">← All connections</a>
   </p>
   <section class="panel traffic">
-    <h2>
-      Traffic of <code>{{ connection?.alias ?? conn }}</code>
-    </h2>
+    <div class="row heading">
+      <h2>
+        Traffic of <code>{{ connection?.alias ?? conn }}</code>
+      </h2>
+      <button
+        v-if="connection !== undefined && deletable(connection)"
+        type="button"
+        class="secondary danger"
+        @click="remove"
+      >
+        Delete connection
+      </button>
+    </div>
+    <p
+      v-if="deleteError"
+      class="error"
+      role="alert"
+    >
+      {{ deleteError }}
+    </p>
     <p
       v-if="missing"
       class="muted"
@@ -204,6 +234,16 @@ const newestFirst = (entries: TrafficEntry[]) => [...entries].reverse();
 </template>
 
 <style scoped>
+.heading {
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+button.danger {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
 .controls {
   gap: 1rem;
   margin-bottom: 0.5rem;

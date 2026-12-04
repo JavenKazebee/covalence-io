@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { asText, clockTime, deviceField, freeAlias, hex16, sizeOf, spacedHex } from "./model";
+import type { Connection } from "../api";
+import { asText, clockTime, deletable, deviceField, freeAlias, hex16, sizeOf, spacedHex } from "./model";
 
 describe("deviceField", () => {
   it("finds the first property of format device", () => {
@@ -51,5 +52,23 @@ describe("traffic", () => {
     expect(hex16(0xfd9)).toBe("0x0fd9");
     expect(hex16(undefined)).toBe("");
     expect(clockTime(new Date(2026, 0, 1, 9, 5, 3, 42).getTime())).toBe("09:05:03.042");
+  });
+});
+
+describe("deletable", () => {
+  const conn = (over: Partial<Connection>): Connection => ({
+    id: "01J",
+    plugin: "io.covalence.videohub",
+    version: "0.1.0",
+    alias: "vh",
+    config: {},
+    mode: "simulate",
+    ...over,
+  });
+
+  it("takes plugins' connections, not core or composites", () => {
+    expect(deletable(conn({}))).toBe(true);
+    expect(deletable(conn({ id: "core", alias: "core", plugin: "core", builtIn: true }))).toBe(false);
+    expect(deletable(conn({ plugin: "core.composite" }))).toBe(false);
   });
 });

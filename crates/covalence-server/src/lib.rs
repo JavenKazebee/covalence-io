@@ -8,6 +8,7 @@
 //! | `GET /plugins`               | Configured plugins and their manifests, once loaded      |
 //! | `GET /connections`           | Connections                                              |
 //! | `POST /connections`          | Creates a connection: `{plugin, alias, config, mode?}`   |
+//! | `DELETE /connections/{id}`   | Deletes a connection, by ID or alias; `409` for `core` and composites |
 //! | `GET /state?path=vh.outputs` | Leaves at or below a text path (all state without one); `flow.*` and `vars.*` included |
 //! | `POST /actions`              | Requests an action: `{action: "vh.route", params}`       |
 //! | `GET /journal?from&limit`    | Journal entries, oldest first; `instance`, `key` and `template` filter them (composition spec §5) |
@@ -929,6 +930,33 @@ impl App {
             });
         }
         Ok(conn)
+    }
+
+    /// Deletes a connection: forgets it, stops it in the plugin host, which
+    /// lets go of its devices, and clears its state. What refers to it is
+    /// left as it is, to show as `unknownConnection` (plugin protocol spec
+    /// §13.11). Returns it if there was one.
+    pub(crate) async fn remove_connection(
+        &self,
+        id: &str,
+    ) -> Result<Option<Connection>, covalence_store::StoreError> {
+        let Some(conn) = self.conns().get(id).cloned() else {
+            return Ok(None);
+        };
+        self.delete_entity(CONNECTION, id)?;
+        write(&self.conns).remove(id);
+        if let Err(e) = self.core.host().destroy_connection(id, "deleted").await {
+            // It's out of the registry, so a host restart won't bring it back.
+            tracing::warn!(alias = %conn.alias, "the host didn't stop a deleted connection: {e}");
+        }
+        let root = covalence_core::state::StatePath::root(id);
+        self.core
+            .shared()
+            .state
+            .mutate(|tree| ((), tree.delete(&root)));
+        self.forget_conn_state(id);
+        self.sync_aliases();
+        Ok(Some(conn))
     }
 
     async fn manifest(&self, plugin: &str) -> Option<Manifest> {

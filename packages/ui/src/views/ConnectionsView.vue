@@ -4,7 +4,8 @@ import type { ConnMode } from "../api";
 import DevicesPanel from "../components/DevicesPanel.vue";
 import SchemaForm from "../components/SchemaForm.vue";
 import TrafficPanel from "../components/TrafficPanel.vue";
-import { deviceField, freeAlias } from "../devices/model";
+import type { Connection } from "../api";
+import { deletable, deleteQuestion, deviceField, freeAlias } from "../devices/model";
 import { fieldsOf, initialValues, parseValues } from "../forms/schema";
 import { hrefOf } from "../nav";
 import { useCatalogStore } from "../stores/catalog";
@@ -54,6 +55,18 @@ async function setUp(plugin: string, device: string) {
   if (field !== null) values.value = { ...values.value, [field]: device };
   newForm.value?.scrollIntoView({ behavior: "smooth", block: "start" });
   newForm.value?.querySelector<HTMLElement>("#conn-alias")?.focus();
+}
+
+const deleteError = ref<string | null>(null);
+
+async function remove(conn: Connection) {
+  if (!confirm(deleteQuestion(conn))) return;
+  deleteError.value = null;
+  try {
+    await catalog.deleteConnection(conn.id);
+  } catch (e) {
+    deleteError.value = e instanceof Error ? e.message : String(e);
+  }
 }
 
 function pluginName(id: string): string {
@@ -112,6 +125,9 @@ async function create() {
             <th>
               <span class="visually-hidden">Traffic</span>
             </th>
+            <th>
+              <span class="visually-hidden">Delete</span>
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -151,6 +167,17 @@ async function create() {
                 :href="hrefOf({ tab: 'connections', conn: conn.alias })"
               >Traffic</a>
             </td>
+            <td>
+              <button
+                v-if="deletable(conn)"
+                type="button"
+                class="secondary danger"
+                :aria-label="`Delete ${conn.alias}`"
+                @click="remove(conn)"
+              >
+                Delete
+              </button>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -159,6 +186,13 @@ async function create() {
         class="muted"
       >
         No connections yet.
+      </p>
+      <p
+        v-if="deleteError"
+        class="error"
+        role="alert"
+      >
+        {{ deleteError }}
       </p>
     </section>
 
@@ -253,3 +287,9 @@ async function create() {
   </template>
 </template>
 
+<style scoped>
+button.danger {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+</style>

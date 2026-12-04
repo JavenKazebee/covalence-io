@@ -1,6 +1,7 @@
 // Devices and their traffic (plugin protocol §7, plugin protocol spec §13.6), as the UI shows them.
 
-import type { DeviceEntry, JsonSchema, TrafficEntry } from "../api";
+import type { Connection, DeviceEntry, JsonSchema, TrafficEntry } from "../api";
+import { COMPOSITE_PLUGIN } from "../composites/model";
 
 /**
  * The config property that names a connection's device: the first top-level
@@ -28,6 +29,22 @@ export function freeAlias(plugin: string, taken: Iterable<string>): string {
   for (let n = 2; ; n++) {
     if (!used.has(`${base}${n}`)) return `${base}${n}`;
   }
+}
+
+/**
+ * Whether `DELETE /connections` takes it: not `core`, and not a composite,
+ * which is deleted as a composite (plugin protocol spec §13.11).
+ */
+export function deletable(conn: Connection): boolean {
+  return conn.builtIn !== true && conn.plugin !== COMPOSITE_PLUGIN;
+}
+
+/** What to ask before deleting a connection. */
+export function deleteQuestion(conn: Connection): string {
+  return (
+    `Delete the connection "${conn.alias}"? Its state goes, and it lets go of its device. ` +
+    `Flows, keys and variables that use ${conn.alias} stay, and show it as an unknown connection.`
+  );
 }
 
 /** A device's name for people: its product, and its serial or path. */

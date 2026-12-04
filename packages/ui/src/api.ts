@@ -214,6 +214,8 @@ export const api = {
   /** A connection's traffic, by ID or alias. */
   traffic: (conn: string) => call<Traffic>("GET", `/connections/${encodeURIComponent(conn)}/traffic`),
   createConnection: (req: NewConnection) => call<Connection>("POST", "/connections", req),
+  /** Deletes a connection, by ID or alias. */
+  deleteConnection: (conn: string) => call<null>("DELETE", `/connections/${encodeURIComponent(conn)}`),
   requestAction: (action: string, params: Record<string, unknown>) =>
     call<ActionOutcome>("POST", "/actions", { action, params }),
   journal: (from: number, limit: number) =>

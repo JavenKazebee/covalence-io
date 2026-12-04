@@ -35,6 +35,14 @@ export const useCatalogStore = defineStore("catalog", () => {
     }
   }
 
+  async function deleteConnection(id: string): Promise<void> {
+    try {
+      await api.deleteConnection(id);
+    } finally {
+      await refresh();
+    }
+  }
+
   const aliasById = computed(() => new Map(connections.value.map((c) => [c.id, c.alias])));
 
   /** A connection's alias, or its ID if it isn't known. */
@@ -46,5 +54,5 @@ export const useCatalogStore = defineStore("catalog", () => {
     return plugins.value.find((p) => p.id === pluginId)?.manifest ?? null;
   }
 
-  return { plugins, connections, loaded, error, refresh, createConnection, alias, manifest };
+  return { plugins, connections, loaded, error, refresh, createConnection, deleteConnection, alias, manifest };
 });

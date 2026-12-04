@@ -277,6 +277,73 @@ async fn connections_survive_a_server_restart() {
     second.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_connection() {
+    let data = tempfile::tempdir().unwrap();
+    let config = Config {
+        data_dir: data.path().to_owned(),
+        root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        plugins: Config::default_plugins(),
+        deno: "deno".into(),
+        devices: Default::default(),
+    };
+
+    let server = Server::with_app(App::start(config.clone()).unwrap());
+    let body =
+        json!({ "plugin": "io.covalence.videohub", "alias": "vh", "config": { "host": "h" } });
+    let (status, conn) = server.post("/connections", body).await;
+    assert_eq!(status, StatusCode::CREATED, "{conn}");
+    let id = conn["id"].as_str().unwrap().to_owned();
+    server
+        .eventually(Duration::from_secs(10), "the simulator's snapshot", || {
+            server.value("vh.outputs[0].source")
+        })
+        .await;
+
+    // By alias; its state and what `sys` says of it go with it.
+    assert_eq!(
+        server.delete("/connections/vh").await,
+        StatusCode::NO_CONTENT
+    );
+    let aliases: Vec<String> = server
+        .get("/connections")
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["alias"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(aliases, ["core"]);
+    let state = server.get("/state").await.to_string();
+    assert!(!state.contains(&id), "{state}");
+    assert_eq!(
+        server.delete(&format!("/connections/{id}")).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        server.delete("/connections/core").await,
+        StatusCode::CONFLICT
+    );
+    // Its alias is free again.
+    let body =
+        json!({ "plugin": "io.covalence.videohub", "alias": "vh", "config": { "host": "h" } });
+    let (status, again) = server.post("/connections", body).await;
+    assert_eq!(status, StatusCode::CREATED, "{again}");
+    assert_eq!(
+        server.delete("/connections/vh").await,
+        StatusCode::NO_CONTENT
+    );
+    server.stop().await;
+
+    // And it isn't stored.
+    let server = Server::with_app(App::start(config).unwrap());
+    assert_eq!(
+        server.get("/connections").await.as_array().unwrap().len(),
+        1
+    );
+    server.stop().await;
+}
+
 fn kill(pid: u64) {
     #[cfg(unix)]
     let status = std::process::Command::new("kill")
