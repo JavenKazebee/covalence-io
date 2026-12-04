@@ -113,6 +113,7 @@ Cam C's strip binds `recordKey` to another component. It keeps every later fix t
   - An event trigger on the owner matches events from every instance, and each run belongs to the instance the event came from.
   - **A template owns them, never an instance** (`invalid` on `owner`): an instance's flows are its template's. A template runs them itself only where it's usable itself (§1): an abstract one runs them through its instances alone.
   - In `GET /runs`, an instance's run has `flow: "<flow>@<instance>"`; what identifies it is its `instance` chain, and the filters by `instance` and `template` find it (§5).
+- **The editor doesn't say "owned".** A component or composite lists its flows under "Flows", a flow with an owner says "Belongs to <owner>", and the flows list shows the owner beside the flow ([§11.16](#1116-the-ui-shows-one-kind-of-flow)).
 - **Free-standing flows see only their own `params`.** A free-standing flow triggered by a control event gets `trigger.component` and `trigger.instance` (§5), not the component's params. A flow that should handle every instance of a component is owned by it.
 
 ### 2.1 Params and inputs
@@ -670,3 +671,9 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *A param kind per kind of thing (an input, an output, a clip, a preset):* the list would grow with every plugin, and each would repeat what the action's schema already says.
   - *`x-like` as a live reference the core resolves:* a param would change type when a plugin updates, and a project would fail to load without the plugin. A copy keeps the project checkable on its own; `x-like` says where to look again.
   - *Plugins declaring what state each action sets, for keys that light when it's done:* it fits only actions that leave state behind, like a route, and not a cut or a recalled preset. A key's look compares state with its params, as any binding does.
+
+### 11.16 The UI shows one kind of flow
+- **Decided:** the editor calls a flow with an `owner` one of that component's or composite's flows, and says what it belongs to (§2). "Owned" is the spec's word, not the user's.
+- **Why:** there's one flow entity, and `owner` is one field on it. A free-standing flow is in effect owned by the project. Naming owned flows as a second kind made users ask what the difference was, when the only differences are what `params` means, which keys a trigger can name, and when it's deleted.
+- **Rejected:**
+  - *Making the project an explicit owner:* every free-standing flow would carry an owner that says nothing, and `{controls}` and `params` would still need the real owner to mean anything.

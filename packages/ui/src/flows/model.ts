@@ -773,7 +773,7 @@ export function describeSource(
   if ("target" in from) {
     return selectorText(from.target, (t: TargetId) => alias(typeof t === "string" ? t : t.conn));
   }
-  if ("controls" in from) return `Its component's ${selectorText(from.controls, (c) => c)}`;
+  if ("controls" in from) return `Its ${selectorText(from.controls, (c) => c)}`;
   return selectorText(from.path, (p: PathId) => (typeof p === "string" ? p : JSON.stringify(p)));
 }
 

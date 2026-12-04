@@ -10,6 +10,8 @@ import { hrefOf } from "../nav";
 import { useCatalogStore } from "../stores/catalog";
 import { useFlowsStore } from "../stores/flows";
 import { useSurfacesStore } from "../stores/surfaces";
+import { entityHref } from "../compose/links";
+import { useComposeStore } from "../stores/compose";
 
 const props = defineProps<{ flow?: string }>();
 /** Whether the open flow is an instance of a template, which has its own editor. */
@@ -20,11 +22,16 @@ const instanceOpen = computed(
 const catalog = useCatalogStore();
 const flows = useFlowsStore();
 const surfaces = useSurfacesStore();
+const compose = useComposeStore();
 const { leaves } = useLiveState("flow");
 const statuses = computed(() => flowStatuses(leaves.value));
 const rows = computed(() => flows.flows.map((f) => ({ f, running: statuses.value.get(f.slug)?.running ?? 0, last: statuses.value.get(f.slug)?.lastRun ?? null })));
 
 onMounted(() => void flows.refresh());
+
+/** The component or composite a flow belongs to (composition spec §2), and where it's edited. */
+const belongsName = (owner: string) => surfaces.component(owner)?.name ?? compose.compositeName(owner);
+const belongsHref = (owner: string) => entityHref(surfaces.component(owner) !== undefined ? "component" : "composite", owner);
 
 /** The last Run or toggle answer per flow, when it's worth saying. */
 const notes = ref(new Map<string, { tone: string; text: string }>());
@@ -131,7 +138,9 @@ function time(ms: number | undefined): string {
           <td>
             <a :href="hrefOf({ tab: 'flows', flow: f.id })">{{ f.name }}</a>
             <div class="muted">
-              {{ f.body.length }} {{ f.body.length === 1 ? "step" : "steps" }} · {{ f.concurrency }}
+              {{ f.body.length }} {{ f.body.length === 1 ? "step" : "steps" }} · {{ f.concurrency }}<template v-if="f.owner !== undefined">
+                · belongs to <a :href="belongsHref(f.owner)">{{ belongsName(f.owner) }}</a>
+              </template>
             </div>
           </td>
           <td class="muted">

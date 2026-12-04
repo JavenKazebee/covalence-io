@@ -934,7 +934,7 @@ async function remove() {
       v-if="!isInstance"
       class="panel"
     >
-      <h3>Owned flows</h3>
+      <h3>Flows</h3>
       <OwnedFlows
         :owner="component.id"
         :owner-name="component.name"

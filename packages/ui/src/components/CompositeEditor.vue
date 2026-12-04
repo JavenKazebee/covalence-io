@@ -399,7 +399,7 @@ async function detach() {
                   Forwards to a connection
                 </option>
                 <option value="flow">
-                  Runs an owned flow
+                  Runs one of its flows
                 </option>
               </select>
               <button
@@ -516,7 +516,7 @@ async function detach() {
                   value=""
                   disabled
                 >
-                  {{ ownedFlows.length === 0 ? "It owns no flows yet" : "Pick an owned flow" }}
+                  {{ ownedFlows.length === 0 ? "It has no flows yet" : "Pick one of its flows" }}
                 </option>
                 <option
                   v-for="f in ownedFlows"
@@ -655,7 +655,7 @@ async function detach() {
       </section>
 
       <section class="panel">
-        <h3>Owned flows</h3>
+        <h3>Flows</h3>
         <OwnedFlows
           :owner="draft.id"
           :owner-name="draft.name"

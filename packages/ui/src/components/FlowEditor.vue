@@ -558,10 +558,9 @@ async function remove() {
       class="panel"
       data-testid="owner"
     >
-      <h3>Owned</h3>
+      <h3>Belongs to <a :href="owner.href">{{ owner.name }}</a></h3>
       <p class="muted">
-        Owned by <a :href="owner.href">{{ owner.name }}</a>: it runs once per instance of it, reading that instance's
-        <code>params</code>, and is deleted with it.
+        Each instance of it runs this flow with its own <code>params</code>, and it's deleted with it.
       </p>
     </section>
     <section

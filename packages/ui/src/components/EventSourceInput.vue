@@ -38,7 +38,7 @@ const kind = computed(() => eventSourceKind(trigger.value.from));
 const plugins = computed(() => catalog.connections.filter((c) => !c.builtIn));
 
 const allKindNames: Record<EventSourceKind, string> = {
-  owner: "A key on its component",
+  owner: "One of its keys",
   component: "A key on a page",
   surface: "A key on a surface",
   target: "A connection",

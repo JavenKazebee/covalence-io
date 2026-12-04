@@ -35,9 +35,9 @@ function create() {
 <template>
   <div class="owned">
     <p class="muted">
-      They run once per instance, with its <code>params</code>, and are deleted with it.
+      Each instance runs them with its own <code>params</code>, and they're deleted with it.
       <template v-if="kind === 'component'">
-        Their triggers name its controls: <code>from: {controls}</code>.
+        A trigger can be one of its keys.
       </template>
       <template v-else>
         One with an action trigger can carry out one of its actions.
@@ -60,7 +60,7 @@ function create() {
       v-else
       class="muted"
     >
-      It owns no flows yet.
+      None yet.
     </p>
     <button
       type="button"
@@ -69,7 +69,7 @@ function create() {
       :title="owner === '' ? 'Save it first' : ''"
       @click="create"
     >
-      New owned flow
+      New flow
     </button>
   </div>
 </template>
