@@ -49,43 +49,52 @@ The parts of Covalence, the terms it uses, and the decisions everything else res
 
 ## Core concepts
 
-These are the user-facing terms. Product and component names use the chemistry theme; the UI uses plain words.
+Covalence is **five kinds of thing** that all plug together the same way, built from **five primitives**. Product and component names use the chemistry theme; the UI uses plain words.
+
+**(M11)** marks what [M11](../milestones/m11-one-interface.md) proposes, which isn't built: every kind as a target, the ports a kind doesn't have yet, and the rename from *composite* ([Foundations](#one-interface-for-every-kind-m11-1)).
+
+### One interface for every kind (M11)
+
+Every kind offers the same ports, so anything can read, target, contain or reuse anything else by the same rules. The kinds stay separate where they live differently: a plugin's connection is a supervised process, a surface has a hardware identity before it attaches, a flow has runs, and a component is placed on controls.
+
+| Kind | Is | Values in | Values out (its state) | Actions it accepts | Events it emits | Things inside it | Template |
+|---|---|---|---|---|---|---|---|
+| **Connection** | A configured, running instance of a **plugin** ("ProPresenter – FOH Mac"), with an **alias** used in expressions (`pp`) | config | its manifest's state | its manifest's | its manifest's | — | — |
+| **Custom connection** | A connection users make from other connections and flows: "Camera A". Its template is how devices from different plugins are controlled as one kind ([composition §6](composition.md#6-custom-connections)). **(M11)** Was *composite* | `params` | declared state | declared, each running a flow it owns | declared | **(M11)** parts: custom connections | yes |
+| **Component** | Whatever is on a set of controls, at any size: one key, a strip, a whole page ([composition §7](composition.md#7-components)) | `params` | helpers; **(M11)** declared state | `scroll` (**(M11)**; a `core` action now); **(M11)** declared, each running a flow it owns | its controls'; **(M11)** declared | children: components | yes |
+| **Surface** | A physical or virtual control device, made of **controls**: Stream Deck, MIDI controller, fader panel, GPIO box, web panel ([surfaces](surfaces.md)) | — | its controls' input, what's shown | `navigate`, `back`, `inject`, `setBrightness` (**(M11)**; `core` actions now) | its controls' | **(M11)** members: surfaces | — |
+| **Flow** | The single unit of automation: triggers, optional conditions and a tree of steps. Button action lists, rules and node graphs are all flows ([flows](flows.md)) | `params`, and `inputs` per run | its status, and `outputs` per run | `run`, `cancelRuns`, `setEnabled` (**(M11)**; `core` actions now) | `started`, `finished`, `failed` | — (it calls others) | yes |
+
+- **(M11) Every kind is a target.** An action names a connection, a custom connection, a component, a surface or a flow, or an item of one ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)). The core itself is a connection, `core` ([core actions §6.1](core-actions.md#61-the-core-is-a-connection)), with no actions of its own once surfaces and flows take theirs.
+- **Every kind's state and events are at its home** in the state tree, and every declared value is a cell of one shape ([dataflow §5](dataflow.md#5-cells-m8)).
+- **Things inside recurse.** No kind contains itself (`recursiveTemplate`, or `cycle` for surfaces), and nesting stops at 16 levels (`tooDeep`).
+
+### Primitives
+
+| Primitive | Is | Seen from one place, it's called |
+|---|---|---|
+| **State** | The journal at paths, read two ways: what's true now (values, held in one tree: `pp.timers.countdown.remaining`) and when something happened (**events**: `pp:timerEnded`, `surface.deck.controls.k3:press`) ([dataflow §10.2](dataflow.md#102-events-are-addressed-by-state-path)) | a **variable** (state the project declares, `vars.serviceStarted`); a control's **input state** (`pressed`, `value`; volatile) and **input events** (press, double, turn) |
+| **Formula** | Any field can be a constant or a formula over state: a literal, a state path, an **expression** (JS) or a **transform** ([dataflow §10.1](dataflow.md#101-one-way-to-give-a-value-one-way-to-pick-things)) | a **source** (a field's formula); a **cell** (a formula with a home in the tree); a **selector** (a formula that picks things); a **sink** (a formula's value sent on); a **binding** (a source per property of a control's look); a **helper** (a cell on a binding) |
+| **Action** | Something a target can be asked to do, with typed parameters (`videohub.route`), through the output gate. The only way anything leaves the system | the **target** it names, fixed or chosen at run time |
+| **Flow** | Triggers, then steps in order over time. Control flow only | a **run** (one execution, with a status and cancellation); a **script** (a JS step) |
+| **Template** | A kind that declares `params`, and **instances** that bind them. Instances contain instances, `forEach` makes one per item of a live list, and nothing is overridden ([composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)) | a **child** (a component instance inside a component); **(M11)** a **part** (a custom connection inside one) |
+
+### Other terms
 
 | Term | Meaning |
 |---|---|
-| **Plugin** | An installable package that knows how to talk to one kind of device or service, control surfaces included. It can also ship components and transforms. |
-| **Connection** | A configured, running instance of a plugin ("ProPresenter – FOH Mac"). It has an **alias** used in expressions (`pp`). The core itself is a connection, `core` ([core actions §6.1](core-actions.md#61-the-core-is-a-connection)). |
-| **Composite** | A connection users build from other connections' state, events and actions, and flows: "Camera A". A composite template is also how devices from different plugins are controlled as one kind ([composition §11.4](composition.md#114-composite-connections)). |
-| **Manifest** | What a plugin declares: config, permissions, actions, events, state schema, presets. |
-| **Action** | Something a connection can do, with typed parameters (`videohub.route`). |
-| **Target** | What an action acts on: a connection, optionally narrowed to one item it controls. Fixed, or chosen at run time ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)). |
-| **Event** | Something that happened at a moment in time, at a node in the state tree (`pp:timerEnded`, `surface.deck.controls.k3:press`) ([dataflow §10.2](dataflow.md#102-events-are-addressed-by-state-path)). |
-| **State** | Typed values that persist over time, held in one tree (`pp.timers.countdown.remaining`). |
-| **Variable** | User-defined state (`vars.serviceStarted`): written by flows, or computed from a source. |
-| **Source** | Where a value comes from: a literal, a state path, an expression or a transform. Every field that can follow state is one ([dataflow §10.1](dataflow.md#101-one-way-to-give-a-value-one-way-to-pick-things)). |
-| **Selector** | Which things: controls, targets, paths or entities, by ID, list, region, capability, plugin, template, pattern or expression. |
+| **Plugin** | An installable package that talks to one kind of device or service, control surfaces included, through its **manifest** (config, permissions, actions, events, state schema). It can also ship components and transforms. |
 | **Transform** | A function over sources: stateless (`rules`, `map`, `format`) or a reducer that keeps a value (`toggle`, `position`, `select`). Defined as sandboxed JS, so plugins and projects can add their own ([dataflow §10.3](dataflow.md#103-sources-transforms-and-sinks-helpers-are-transforms)). |
-| **Cell** | A source with a home in the state tree: a computed variable, a helper's value, a composite's state. |
-| **Sink** | Where a value goes: a control's output, a variable, or an action parameter. |
-| **Surface** | A physical or virtual control device: Stream Deck, MIDI controller, fader panel, GPIO box, web panel. Two-way: it takes input and shows output ([surfaces §11.2](surfaces.md#112-surfaces-are-two-way-devices-and-control-input-is-state)). |
 | **Control** | One part of a surface, typed by its capabilities: inputs (`momentary`, `relative`, `absolute`, `touch`) and outputs (`image`, `led`, `level`, `text`). |
-| **Input state** | What a control reports, kept as state: `pressed`, `detents`, `value`, `touched`. Volatile: reset on attach and detach. |
-| **Input event** | An occurrence derived from input state: press, release, double, long, hold, turn, change, touch. |
-| **Helper** | A reducer on a control's binding, whose input defaults to that control: a toggle, a position, a velocity, a selection, a script. |
-| **Component** | Whatever is on a set of controls, at any size: one key, a strip, a whole page. It holds bindings for its controls and contains other components as **children**, which can repeat over a live list (a key per camera). Parameters make it reusable. A component **shown** on surfaces is a page, a shift layer, a popover or a section: which one controls each control is computed from state (navigation, conditions and rank), never from nesting ([composition §11.8](composition.md#118-one-component-for-keys-strips-and-pages)). |
-| **Binding** | Dataflow: a source per property of a control's look (label, colour, image) ([spec](bindings.md)). A binding also holds the control's **helpers**, the input direction. |
-| **Template / instance** | The one way to reuse: a composite, component or flow that declares parameters, and entities that use it with their own values. Templates can contain instances of others, and `forEach` makes one instance per item of a live list. Instances never override what's inside ([composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)). |
-| **Flow** | The single unit of automation: trigger(s) + optional conditions + a tree of steps. Control flow only. Button action lists, rules and node graphs are all flows ([spec](flows.md)). |
-| **Run** | One execution of a flow, with a handle, a status and a cancellation token. |
-| **Expression** | A JS expression, used in bindings, conditions and parameters. |
-| **Script** | A JS/TS script step inside a flow. |
+| **Shown component** | A component chosen to control a surface's controls: a page, a shift layer, a popover or a section. Which one controls each control is computed from state (navigation, conditions and rank), never from nesting ([composition §11.8](composition.md#118-one-component-for-keys-strips-and-pages)). |
 | **Orbital** | A remote Covalence node that hosts surfaces or plugins on another machine. |
 
 ## Composition model
 
 Covalence aims to be flexible without becoming hard to read. A few rules keep it that way:
 
-- **Small primitives that combine.** Sources, selectors, transforms, cells and sinks are each defined once ([dataflow spec](dataflow.md)) and used everywhere. A new selector form or transform works in every place at once.
+- **Small primitives that combine.** State, formulas, actions, flows and templates are each defined once and used everywhere. A new selector form or transform works in every place at once ([dataflow spec](dataflow.md)).
+- **One interface for every kind.** Every kind of thing offers the same ports, so a new kind, or a new port on one, works with everything that reads, targets, contains or reuses (**(M11)**, [Core concepts](#one-interface-for-every-kind-m11)).
 - **Flows do things in order; dataflow keeps things in step.** Anything with steps, waits or conditions is a flow. Anything that follows state continuously is a source, a cell or a sink.
 - **Everything the system can do is an action on a target,** including the core's own (navigate, inject input). Everything that happens is an event at a path.
 - **One thing at every size.** A key, a strip and a page are all components, and bigger ones contain smaller ones. Containment recurses; when something is shown doesn't: that's decided once, by the shown component, from state ([composition §11.8](composition.md#118-one-component-for-keys-strips-and-pages)).
@@ -153,6 +162,14 @@ Tooling: a Cargo workspace plus a pnpm workspace for the UI and generated types.
 ## Foundations
 
 The decisions the whole system rests on, why, and what was rejected. Keep these notes when the sections above change.
+
+### One interface for every kind (M11)
+- **Decided:** five primitives (state, formula, action, flow, template) and five kinds (connection, custom connection, component, surface, flow) that all offer the same ports: values in, state out, actions in, events out, things inside, and the template mechanism where the kind is reusable ([Core concepts](#one-interface-for-every-kind-m11)). Every kind accepts actions and is a target.
+- **Why:** each milestone merged kinds that turned out to be one idea (layers into components, four template mechanisms into one, three trigger kinds into events at paths, six value shapes into sources), and the kinds left already share params, homes, owned flows, `forEach`, the instance chain and Detach. What still differed was which ports each kind had, and most of the "(Later)" items were two kinds that couldn't combine for want of one: custom connections inside custom connections, surface groups, a component's own state, a component that can be commanded. One interface closes them without a feature each. Keeping the kinds keeps each one's guarantees where its type enforces them: a component is placed on controls and chosen by resolution, nesting never decides what's shown, a connection's process is supervised.
+- **Rejected:**
+  - *One node type, with every kind a preset of it:* its only gain over a shared interface is kinds that plugins or projects invent without a core release, and no project has needed one. It turns the guarantees each kind enforces into conventions a node can step outside, users would still learn keys, pages, devices and flows through an editor per preset, and the hot paths (resolution, drawing, input) would have to be compiled back into today's specialised ones. Revisit if new kinds keep arriving that combine nothing the five already are, faster than the core can add them; a timeline chasing timecode or scenes captured mid-show would each be one more kind first.
+  - *Separate kinds, each with the ports it happened to have:* every combination becomes a feature of its own, and users learn which kind can do what.
+  - *Actions only on connections,* with `core` acting on surfaces and flows by parameter (core actions §6.2): it kept targets to one form, but left the interface with a hole, so a component could be commanded only through a custom connection made for it, and "navigate this deck" read as a request to something else about the deck.
 
 ### Rust core
 - **Decided:** `covalence-core` is Rust on tokio. It owns the state tree, the journal and the project store; the flow runtime, scheduler, gesture layer and output gate; QuickJS; rendering; device I/O for plugins; the HTTP and WebSocket API (`axum`), which serves the UI; and supervision of plugin hosts and Orbitals.

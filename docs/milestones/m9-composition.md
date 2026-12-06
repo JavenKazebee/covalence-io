@@ -2,7 +2,7 @@
 
 - **Status:** Done
 
-Users build bigger things out of smaller ones, and reuse them by parameters, never by copying ([composition §11.4](../specs/composition.md#114-composite-connections), [composition §11.1](../specs/composition.md#111-reuse-is-by-parameters-never-by-copying-or-overriding), [composition §11.2](../specs/composition.md#112-one-template-primitive-for-three-kinds)):
+Users build bigger things out of smaller ones, and reuse them by parameters, never by copying ([composition §11.4](../specs/composition.md#114-custom-connections), [composition §11.1](../specs/composition.md#111-reuse-is-by-parameters-never-by-copying-or-overriding), [composition §11.2](../specs/composition.md#112-one-template-primitive-for-three-kinds)):
 - **One template primitive.** Composite connections, components and flows declare `params`, and instances bind them. Binding, scope, identity, validation and Detach are built once, for all three.
 - **Composite connections** make "Camera A" one target out of a PTZ head, a switcher's tally and a recorder, and a composite template lets one page control cameras from different plugins.
 - **One component at every size** ([composition §11.8](../specs/composition.md#118-one-component-for-keys-strips-and-pages)): a key, a strip and a page are components, with bindings, helpers, owned flows and parameters, and bigger ones contain smaller ones as children. They replace layers, control bindings as entities, placements, parts, control groups and layer templates. Plugins ship them in place of presets.

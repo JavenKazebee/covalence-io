@@ -3,9 +3,9 @@
 - **Status:** Draft v0.1
 - **Related:** [surfaces](surfaces.md), [flows](flows.md), [plugin protocol §4](plugin-protocol.md), [dataflow](dataflow.md)
 
-Everything Covalence itself can do (navigate a surface, inject input, cancel a flow) is an action on a built-in connection, `core`. Flows, sinks, composites and the API use it exactly as they use a plugin's actions, with the same gate, journal, `why` and typing.
+Everything Covalence itself can do (navigate a surface, inject input, scroll a list, cancel a flow) is an action, used by flows, sinks, custom connections and the API exactly as a plugin's actions are, with the same gate, journal, `why` and typing. Each is an action **of the kind it acts on**: a surface, a component or a flow is the target, as a connection is for its own actions ([overview: one interface](overview.md#one-interface-for-every-kind-m11)). A built-in connection, `core`, is there for what's system-wide.
 
-**Markers.** **(M6)** is [M6](../milestones/m6-primitives.md). **(M7)** is [M7](../milestones/m7-surfaces-from-plugins.md). **(Later)** has no milestone yet.
+**Markers.** **(M6)** is [M6](../milestones/m6-primitives.md). **(M7)** is [M7](../milestones/m7-surfaces-from-plugins.md). **(M11)** is [M11](../milestones/m11-one-interface.md), not built: until it lands, these actions are `core`'s, and name the surface, component or flow in a parameter (§2). **(Later)** has no milestone yet.
 
 ---
 
@@ -15,49 +15,55 @@ Everything Covalence itself can do (navigate a surface, inject input, cancel a f
 - **It has no state subtree of its own.** Its state is the core's roots: `sys`, `surface`, `component`, `flow` and `vars`.
 - **It always exists and is always connected.** It can't be created, edited, disabled or deleted, and it's listed with the connections in the API, marked `builtIn: true`.
 - **Its manifest is served like a plugin's,** so the editor validates `core` actions, parameters and results the same way. It's listed in `GET /plugins` with the ID `core`.
-- **Actions run in-process.** They never cross the plugin host, and they answer in the same scheduler turn unless they wait for a surface to be drawn.
+- **(M11) It has no actions** once surfaces, components and flows take their own (§3). It keeps its place for a system-wide action when one is needed (a show lock, a shutdown).
+- **Actions run in-process.** Built-in actions, `core`'s or a kind's, never cross the plugin host, and they answer in the same scheduler turn unless they wait for a surface to be drawn.
 
-## 2. Surfaces and flows are parameters
+## 2. The thing acted on is the target (M11)
 
-A target is a connection and nothing within it ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)), so every `core` action names the surface or flow it acts on in a parameter, by ID:
+A surface, a component or a flow is a target of its own kind, `{surface: <id>}`, `{component: <id>}` or `{flow: <id>}` ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)), and its actions are its own.
 
-| Parameter | Schema | Actions |
-|---|---|---|
-| `surface` | `{type: "string", format: "surface"}` | `navigate`, `inject` |
-| `flow` | `{type: "string", format: "flow"}` | `cancelRuns`, `setEnabled` |
-
-- **It's an ID, not a slug,** so renaming a deck or a flow never breaks a step. The editor shows names and stores IDs; a literal that names nothing is `unknownTarget` on save, and at run time the action fails with `unknownSurface` or `unknownFlow`.
-- **It can follow state like any parameter** (dataflow §1). "Navigate the selected deck" is `navigate {surface: {ref: vars.deck}, component}`, with `vars.deck` holding a surface ID.
-- **The `format` is what marks it,** in the manifest the core serves, so the editor offers a surface or flow picker and validation knows what to check. The actions are defined in `covalence-core`, beside the core connection.
-- Surfaces from plugins (M7) are surfaces like any other: `navigate` names them by surface ID, not through their provider connection.
+- **It's an ID, not a slug,** so renaming a deck or a flow never breaks a step. The editor shows names and stores IDs; a literal that names nothing is `unknownTarget` on save, and at run time the step fails with `no_target`.
+- **It can follow state like any target,** with the constraint `{kind}`. "Navigate the selected deck" is `navigate` on `{surface: {ref: vars.deck}}`, constrained to `{kind: "surface"}`, with `vars.deck` holding a surface ID, as "the selected camera" already is.
+- **Surfaces from plugins** (M7) are surfaces like any other: `navigate` targets them by surface ID, not through their provider connection.
+- **Built now:** a target is only a connection, so each of these is a `core` action that names what it acts on in a parameter, `surface`, `component` or `flow`, by ID, marked in the served manifest by `format: "surface"` or `"flow"` so the editor offers a picker. At run time a name that resolves to nothing fails with `unknownSurface`, `unknownComponent` or `unknownFlow`.
 
 ## 3. Actions
+
+Each table's actions are that kind's, with no parameter naming it. **(M11)** Until then each is `core.<action>`, with `surface`, `component` or `flow` as its first parameter.
 
 ### 3.1 On a surface
 
 | Action | Params | Result | Effect | Notes |
 |---|---|---|---|---|
-| `navigate` | `{surface: string, group?: string = "main", component: ComponentId \| null, item?: PathSegment}` | `{component, item?}` | internal | **(M6)** As `POST /surfaces/{id}/current` (surfaces §9): answers once the surface has been sent its outputs. `component` was `layer`, and must be a shown component. Errors `unknownSurface`, `unknownComponent`, `doesNotFit`, and **(M8)** `invalid` for a group that isn't a name. Idempotent. `item` picks one instance of a shown component with `forEach` ([composition §4](composition.md)); `unknownItem` if it has none by that key, if it's missing for one with `forEach`, or if it's given for one without |
-| `scroll` | `{component: ComponentId, child: string, to?: integer, by?: integer}` | `{offset}` | internal | Moves a child with `forEach` and `overflow: "scroll"` ([composition §8.2](composition.md#82-one-child-per-item)): to `to`, default where it is, plus `by`, kept within its items. `child` is its slugs from the shown component down, joined by `/`. Journaled as a core patch of its offset, and answers once the surfaces have been sent their outputs. Errors `unknownComponent` (not a shown component), `unknownChild` |
-| `back` | `{surface: string, group?: string = "main"}` | `{component}` | internal | **(Later)** Pops the group's history |
-| `inject` | `{surface: string, control: string, input: "down" \| "up" \| "turn" \| "value" \| "touch", value?: Value}` | none | internal | **(M6)** Applied as if the device had sent it (surfaces §4.5), with the run as origin. Errors `unknownSurface`, `notAttached`, `unknownControl`, `unsupported` |
-| `setBrightness` | `{surface: string, level: number}` (0 to 1) | none | device | **(Later)** Needs surface-wide outputs |
+| `navigate` | `{group?: string = "main", component: ComponentId \| null, item?: PathSegment}` | `{component, item?}` | internal | **(M6)** As `POST /surfaces/{id}/current` (surfaces §9): answers once the surface has been sent its outputs. `component` was `layer`, and must be a shown component. Errors `unknownComponent`, `doesNotFit`, and **(M8)** `invalid` for a group that isn't a name. Idempotent. `item` picks one instance of a shown component with `forEach` ([composition §4](composition.md)); `unknownItem` if it has none by that key, if it's missing for one with `forEach`, or if it's given for one without. **(M11)** On a surface made of others, it navigates that surface's own groups (surfaces §1) |
+| `back` | `{group?: string = "main"}` | `{component}` | internal | **(Later)** Pops the group's history |
+| `inject` | `{control: string, input: "down" \| "up" \| "turn" \| "value" \| "touch", value?: Value}` | none | internal | **(M6)** Applied as if the device had sent it (surfaces §4.5), with the run as origin. Errors `notAttached`, `unknownControl`, `unsupported`. **(M11)** On a surface made of others, `control` is qualified (`left/k3`) and the input is the member's |
+| `setBrightness` | `{level: number}` (0 to 1) | none | device | **(Later)** Needs surface-wide outputs. **(M11)** On a surface made of others, it sets each member's |
 
-### 3.2 On a flow
+### 3.2 On a component
 
 | Action | Params | Result | Effect | Notes |
 |---|---|---|---|---|
-| `cancelRuns` | `{flow: string}` | `{cancelled: number}` | internal | **(M6)** Cancels every active and queued run of the flow. Errors `unknownFlow` |
-| `setEnabled` | `{flow: string, enabled: boolean}` | none | internal | **(M6)** Journaled as a project change too, with origin the run. Errors `unknownFlow` |
+| `scroll` | `{child: string, to?: integer, by?: integer}` | `{offset}` | internal | Moves a child with `forEach` and `overflow: "scroll"` ([composition §8.2](composition.md#82-one-child-per-item)): to `to`, default where it is, plus `by`, kept within its items. `child` is its slugs from the shown component down, joined by `/`. Journaled as a core patch of its offset, and answers once the surfaces have been sent their outputs. The target must be a shown component (`unknownComponent`). Errors `unknownChild` |
 
-Running another flow is the `call` step, not an action: it can wait for the callee and get its outputs (flows §2.1).
+**(M11)** A component also accepts the actions it declares, each running a flow it owns ([composition §7.5](composition.md#75-a-components-own-state-events-and-actions-m11)).
+
+### 3.3 On a flow
+
+| Action | Params | Result | Effect | Notes |
+|---|---|---|---|---|
+| `run` | `{inputs?: object}` | `{run}` | internal | **(M11)** Starts a run and answers at once, as `call` with `wait: false` does (flows §2.1), so the flow must have a `call` trigger, as for `call`. `inputs` are bound and checked as `call`'s are; a flow that's disabled fails with `disabled` |
+| `cancelRuns` | none | `{cancelled: number}` | internal | **(M6)** Cancels every active and queued run of the flow |
+| `setEnabled` | `{enabled: boolean}` | none | internal | **(M6)** Journaled as a project change too, with origin the run |
+
+Running another flow and waiting for its outputs is the `call` step, not an action: the outputs are the caller's run's (flows §2.1).
 
 ## 4. The output gate (M6)
 
 - **`ActionDef` gains `effect: "internal" | "device"`** (plugin protocol §4), default `device`.
 - **`simulate` suppresses `device` actions only.** Navigating a deck or cancelling a flow still happens in simulate mode, which is what rehearsing needs.
 - **Role and term apply to every action.** A standby node runs no flows, and a stale term is refused, whatever the effect.
-- Every `core` action is journaled `action.requested` → `action.dispatched` or `action.suppressed` → `action.result`, as any other ([state spec §2.2](state-and-event-log.md)).
+- Every built-in action is journaled `action.requested` → `action.dispatched` or `action.suppressed` → `action.result`, as any other ([state spec §2.2](state-and-event-log.md)).
 
 ## 5. Open questions
 
@@ -70,13 +76,16 @@ Running another flow is the `call` step, not an action: it can wait for the call
 
 ### 6.1 The core is a connection
 - **Decided:** a built-in connection, ID and alias `core`, always present and connected, owns everything Covalence itself can do. Its actions name a surface or a flow by parameter (§2), its state is the core's roots (with `core` reserved as a root), and `ActionDef.effect` (`internal` or `device`) lets simulate mode suppress only device effects, so a rehearsal still navigates decks. No new step kinds: `call`, `set`, `wait` and the blocks stay steps because they're about the run itself.
-- **Why:** actions already have typed parameters and results, journaling, the output gate, simulate mode and idempotency. So flows navigate, inject and cancel with the step they already have, "navigate the selected deck" is a parameter that follows state, and sinks and composites can drive core actions (an encoder `select` reducer paging through pages).
+- **Why:** actions already have typed parameters and results, journaling, the output gate, simulate mode and idempotency. So flows navigate, inject and cancel with the step they already have, "navigate the selected deck" is a parameter that follows state, and sinks and custom connections can drive core actions (an encoder `select` reducer paging through pages).
 - **Rejected:**
   - *New step kinds* (`navigate`, `inject`): each a one-off with its own editor, typing and gate rules.
   - *A `core` target that isn't a connection:* a special case everywhere connections are listed, manifests checked or targets resolved.
   - *One connection per surface:* surfaces already have a provider connection, and two for one device would confuse the UI.
+- **(M11) Revised:** `core` keeps its place but no actions. What Covalence itself does to a surface, a component or a flow is that kind's own action (§3), as every kind is a target ([overview: Foundations](overview.md#one-interface-for-every-kind-m11-1)). The reasons above still hold for the actions themselves: they're actions, not step kinds, and a surface is a target of its own kind, not a connection.
 
 ### 6.2 Surfaces and flows are parameters, not items
 - **Decided:** a `core` target is the connection, `{conn: "core"}`, and each action names its surface or flow in a `surface` or `flow` parameter, by ID, marked with `format` (§2). This replaces `core`'s two collections, `surfaces` and `flows`, whose items were targets `{conn: "core", key}` constrained by `{plugin: "core", collection}`.
 - **Why:** surfaces and flows are in state (`surface.<slug>`, `flow.<slug>`), so a parameter can choose from them as a Videohub's `route` chooses an output. Parameters already follow state, so "the selected deck" needs no target kind of its own, and with no plugin needing collections (plugin protocol §13.9) the core would have kept a second way of addressing things only for itself.
 - **Rejected:** *collections of items as targets* (`{conn: "core", key: <surface ID>}`): a key on every target, a collection on every constraint, and `key` on the journal and the core call, for something a parameter does.
+- **(M11) Revised: surfaces, components and flows are targets of their own kind.** With one interface for every kind ([overview: Foundations](overview.md#one-interface-for-every-kind-m11-1)), each accepts its actions itself, as `{surface}`, `{component}` or `{flow}` (§2), and "the selected deck" is a target that follows state, as "the selected camera" is. This isn't the collection form rejected above: each target is a whole entity, tagged by kind, with no collection on the constraint.
+  - *Keeping them as `core`'s parameters:* a surface would be the one kind acted on through another, the editor would offer "core" as the target of "go to page 2", and "any deck" would be a parameter format where every other kind is a constraint.

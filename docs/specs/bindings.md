@@ -142,7 +142,7 @@ The shapes above, with these rules, which the native evaluator and the compiled 
 
 ## 4. Typing
 
-- The editor knows the type of every `Ref` from the state schema, plugin manifests and composite templates, and checks each kind against the property's expected type.
+- The editor knows the type of every `Ref` from the state schema, plugin manifests and custom connection templates, and checks each kind against the property's expected type.
   - `rules`: each `value` must match the property type, and each `Condition.value` must match the type at `path`.
   - `map`: `path` must be a number.
   - `expr`: checked with the generated TypeScript definitions ([flows spec §11.2](flows.md#112-expressions-and-scripts-one-language-sandboxed-by-where-code-runs)).
@@ -192,14 +192,14 @@ interface Helper extends Cell {                 // dataflow §5: value, to?, jou
 ## 6. Parameters and templates
 
 - **A component can declare parameters:** `params: { camera: { kind: "target", constraint: { template: "<Camera's ID>" } } }`. Their values live at `<home>.params.<name>`, and the component's own bindings, helpers, children's params and owned flows read them as `params.<name>` (dataflow §8). Nothing reads them implicitly from a container or from a free-standing flow ([composition §11.1](composition.md#111-reuse-is-by-parameters-never-by-copying-or-overriding), [composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)).
-- **One page, a selector row.** A page's `camera` parameter defaults to `{ref: vars.selectedCam}`, and buttons at the top set that variable. Every binding, child and action on the page that uses `params.camera` follows the selection. This is the main "control any camera" layout. Cameras from one plugin can be constrained by plugin instead; cameras from several meet in a composite template ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)).
+- **One page, a selector row.** A page's `camera` parameter defaults to `{ref: vars.selectedCam}`, and buttons at the top set that variable. Every binding, child and action on the page that uses `params.camera` follows the selection. This is the main "control any camera" layout. Cameras from one plugin can be constrained by plugin instead; cameras from several meet in a custom connection template ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)).
 - **Or instances.** "Create from template" makes an **instance** ([composition §1](composition.md)), and one shown instance with `forEach: {targets: {template: "<Camera's ID>"}}` makes a page per camera, including cameras added during the show ([composition §4](composition.md)). Instances follow their template: there are no copies to drift. To spread a list over the controls of one page, a child with `forEach` does it instead ([composition §8.2](composition.md#82-one-child-per-item)).
 
 ---
 
 ## 7. Plugin presets became components
 
-Manifest `presets` ([plugin protocol §4](plugin-protocol.md#4-manifest)) become **components** ([composition §7](composition.md#7-components)): a reusable key or strip with its look, helpers, flows and parameters, such as "tally key" or "record toggle". A component whose `camera` param is constrained to a composite template works for every camera of that template, so placing "tally of the selected camera" needs no typing.
+Manifest `presets` ([plugin protocol §4](plugin-protocol.md#4-manifest)) become **components** ([composition §7](composition.md#7-components)): a reusable key or strip with its look, helpers, flows and parameters, such as "tally key" or "record toggle". A component whose `camera` param is constrained to a custom connection template works for every camera of that template, so placing "tally of the selected camera" needs no typing.
 
 ---
 

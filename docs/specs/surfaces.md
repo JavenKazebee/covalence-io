@@ -14,7 +14,7 @@ A device is a surface when it has controls the core interprets or renders for. A
 
 Shapes use TypeScript notation. The source of truth is the Rust types in `covalence-core` ([overview: project entities](overview.md#project-entities-are-rust-types)).
 
-**Markers.** Unmarked rules are implemented (M5 Phases 1–4). **(Now)** is the reshaping in [M5 Phase 5](../milestones/m5-surfaces-and-bindings.md), which replaced pages, the `k`-grid, `input.raw` and the `gesture` shapes; it's implemented too. **(M6)** to **(M8)** name the milestone that implements a rule: [M6](../milestones/m6-primitives.md) (sources, selectors, event triggers, core actions), [M7](../milestones/m7-surfaces-from-plugins.md) (hardware surfaces), [M8](../milestones/m8-dataflow.md) (helpers as reducers, layer resolution). [M9](../milestones/m9-composition.md)'s templates and components are unmarked, as built. **(Later)** has no milestone yet.
+**Markers.** Unmarked rules are implemented (M5 Phases 1–4). **(Now)** is the reshaping in [M5 Phase 5](../milestones/m5-surfaces-and-bindings.md), which replaced pages, the `k`-grid, `input.raw` and the `gesture` shapes; it's implemented too. **(M6)** to **(M8)** name the milestone that implements a rule: [M6](../milestones/m6-primitives.md) (sources, selectors, event triggers, core actions), [M7](../milestones/m7-surfaces-from-plugins.md) (hardware surfaces), [M8](../milestones/m8-dataflow.md) (helpers as reducers, layer resolution). [M9](../milestones/m9-composition.md)'s templates and components are unmarked, as built. **(Later)** has no milestone yet. **(M11)** is [M11](../milestones/m11-one-interface.md), not built: surfaces made of surfaces (§1), and a surface's own actions.
 
 **Layers became components.** M5 and M8 built `layer` and `control_binding` entities; they're components shown on surfaces now, with their bindings embedded ([composition §7.4](composition.md#74-what-components-replace) lists each rename). The rules of resolution, cascading, fit and navigation are what M8 built for layers.
 
@@ -38,21 +38,19 @@ interface Surface {               // project entity `surface`
     faders?: number;              // 0–4, default 0
     motor?: boolean;              // whether the faders' level moves them; default true
   };
+  members?: {                     // (M11) a surface made of others; it then has no model, serial or provider
+    [slug: string]: { surface: string; offset: { x: number; y: number } };
+  };
 }
 
 // A shown component: composition §7, with `show` (composition §7.3):
-//   on?: Selector<SurfaceId>;      (M8) surfaces or surface groups it may appear on
+//   on?: Selector<SurfaceId>;      (M8) surfaces it may appear on, (M11) made of others or not
 //   when?: When;                   (M8) §5.3; default { nav: "main" }
 //   level?: "under" | "normal" | "over";   (M8) §5.3; default "normal"
 //   rank?: Source<number>;         (M8) within the level; default 0
 //   cascade?: "replace" | "through";  (M8) §5.2.1; default "replace"
 //   parent?: string;               (Later) the tree preset, §5.3
 // and `controls: ControlSpec[]`, the surface controls it covers (M5: `layout`; (Later) a Selector<ControlId>).
-
-interface SurfaceGroup {          // (Later) project entity `surface_group`
-  id: string; name: string; slug: string;
-  members: { surface: string; offset: { x: number; y: number } }[];
-}
 
 // A component's bindings are in the bindings spec, §1, and its children in composition §8.
 ```
@@ -61,7 +59,13 @@ interface SurfaceGroup {          // (Later) project entity `surface_group`
 - **A surface entity exists before its device attaches.** The virtual surface is created in the UI. **(M7)** Hardware surfaces are created on first attach from a plugin, matched by `model` and `serial` after that ([plugin protocol §13.6](plugin-protocol.md#136-device-drivers-are-plugins-the-core-performs-hardware-io)).
 - **A shown component is independent of surfaces.** The same component can control controls on several surfaces at once, and its bindings are evaluated once for all of them.
 - **(Now) A shown component lists its controls,** by the surface's control IDs: unique, at most 256 (composition §7.1). The editor's "New page" for a surface copies that surface's controls with their capabilities.
-- **(Later) A surface group** places several surfaces on one canvas, each offset into the group's coordinates, so they work as one wide device. A component `on` a group covers its controls by region, or by qualified ID `<surface slug>/<control id>`.
+- **(M11) A surface made of surfaces** places several surfaces on one canvas, so they work as one wide device ([§11.5](#115-a-surface-made-of-surfaces-m11)). A surface with `members` has no device of its own: its controls are its members', with IDs qualified by the member's slug (`left/k3`) and placed at the member's `at` plus its `offset`, so regions and neighbours (§2) run across the seam. A component `on` it covers its controls by region or by qualified ID.
+  - **Members are surfaces by reference,** not instances: each is still a surface of its own, and can be a member of several. Members can have members; a surface that reaches itself is `cycle`, and nesting stops at 16 (`tooDeep`).
+  - **Input stays at the member's paths,** `surface.<member>.controls.k3`, and happens once. A trigger or a component on the made surface's `left/k3` hears it there; the made surface's `controls` are a view of its members', not a copy.
+  - **On a member's control, components shown on the member and on every surface it's part of are all candidates,** decided by the usual rule (§5.2): level, rank, recency. A strip shown `over` the wide surface sits over each deck's pages.
+  - **It has navigation groups of its own,** at `surface.<slug>.current.<group>`, and its own `startComponent`. Navigating it doesn't navigate its members.
+  - **It's attached while any member is,** and a control whose member isn't attached is dark, as on a detached surface. `inject` on `left/k3` is the member's input; `setBrightness` sets each member's (core actions §3.1).
+  - It replaces the `surface_group` entity planned before.
 - **(M7) `provider`** ties a surface to the connection whose device it is. It's set by the attach, and a surface whose provider is deleted is kept, detached.
 
 ---
@@ -108,7 +112,7 @@ type OutputKind = OutputCap["kind"];
 | GPIO input / tally output | `momentary` / none | none / `led` |
 
 - **(Now) IDs are free-form.** The `k0…kN` row-major rule and the attach's `layout` are gone. The SDK keeps presets (`button`, `encoder`, `fader`, `touchstrip`, `lcd`, `led`) that produce common capability sets.
-- **(Now) Every control has `at`.** Controls may not overlap. A device without a physical layout, such as GPIO pins, is placed in a row by its SDK preset. Positions are what regions, neighbours, surface groups and the editor's drawing are built on.
+- **(Now) Every control has `at`.** Controls may not overlap. A device without a physical layout, such as GPIO pins, is placed in a row by its SDK preset. Positions are what regions, neighbours, surfaces made of others and the editor's drawing are built on.
 - **(Now)** A control with no inputs and no outputs is refused at attach, as is a duplicate ID or a missing `at`. Input that doesn't match a control's capabilities (a `turn` on a control with no `relative` input) is dropped and logged, rate-limited.
 - **(Now) Outputs.** `image`, and **(M8)** `level` through the bindings' `value` property ([§11.4](#114-level-outputs-echoes-gesture-timing-and-per-surface-helpers)). **(Later)** `led` and `text` through the bindings' `led` and `text` properties, and surface-wide brightness.
 - **(M6) Controls are named by selectors.** Wherever one or many controls are named (a shown component's `controls`, a repeated child's `over`, an event source), the field is a `Selector<ControlId>` (dataflow §2): an ID, a list, `{region: Rect}` for every control whose `at` lies inside, `{near: "left" | "right" | "above" | "below", of}` for the nearest control in that direction, `{has: {inputs?, outputs?}}` by capability, `{expr}`, and `any`, `all` and `not`. M6 implements the selector in the core and IDs and lists in each field; the other forms reach each field as it needs them.
@@ -317,7 +321,7 @@ type When =
 | **Always on** | `when: {always: true}`, usually `level: under` | A strip that shows wherever nothing else covers it |
 
 - **The editor's "Shown as"** picks one of these, or "not shown" for a component used only inside others, and names the component by it. `level`, `cascade`, `rank` and the raw `when` are under "Advanced".
-- **Navigation** is an API call (§9) and **(M6)** the `core` action `navigate` ([core actions §3.1](core-actions.md)). Each group keeps a short history for **(Later)** `back`.
+- **Navigation** is an API call (§9) and **(M6)** the surface's `navigate` action ([core actions §3.1](core-actions.md); **(M11)** a `core` action that names the surface, until then). Each group keeps a short history for **(Later)** `back`.
 - **Parameters** (composition §1) are readable as `params` by the component's own bindings, helpers, `show` fields and owned flows. The tree preset doesn't pass them to descendants: a component that needs one declares its own and binds it ([composition §11.1](composition.md#111-reuse-is-by-parameters-never-by-copying-or-overriding)).
 
 ### 5.4 Fit
@@ -511,3 +515,11 @@ Why surfaces and showing components are this way, and what was rejected. Keep th
   - *A second fixed virtual console model:* every new mix of controls would need another.
   - *Gesture timing as literals only:* a "novice mode" with slower double-presses would mean editing every binding.
   - *Surface helpers that reset when their component leaves:* toggles forgetting themselves on every page change.
+
+### 11.5 A surface made of surfaces (M11)
+- **Decided:** a surface can have `members`, other surfaces by reference with an offset each, and then works as one wide surface wherever a surface does: shown components `on` it, a navigation target, a `startComponent`, the editor's canvas (§1). Input stays at the member, and components shown on the member and on the made surface compete by the usual rule.
+- **Why:** one interface for every kind ([overview: Foundations](overview.md#one-interface-for-every-kind-m11-1)): a surface has things inside it, as a component and a custom connection do. A group used as one device should be one wherever a surface is, and as a surface it's already a target, a selector's pick and a place to show things, with nothing new to learn.
+- **Rejected:**
+  - *The `surface_group` entity planned before:* a second kind beside surfaces for something used exactly as one, with its own target form, selector and editor.
+  - *Copying members' controls into the made surface:* each press would happen twice, at two paths.
+  - *Members as instances of a surface template:* surfaces are hardware with an identity, not reusable bodies, so there's nothing to bind.

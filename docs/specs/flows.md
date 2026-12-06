@@ -5,7 +5,7 @@
 
 A flow is the single unit of automation: triggers, optional conditions, and a body of steps. Button action lists, rules and node graphs are all flows. Flows are **control flow only**. Values move through expressions, not edges (§11.1). Keeping something continuously in step with state is dataflow, not a flow ([dataflow spec](dataflow.md)).
 
-**Markers** in §1–§7 follow the [dataflow spec](dataflow.md): **(M6)** and **(M8)** name the milestone that implements a rule. §8 lists what's implemented.
+**Markers** in §1–§7 follow the [dataflow spec](dataflow.md): **(M6)** and **(M8)** name the milestone that implements a rule, and **(M11)** what [M11](../milestones/m11-one-interface.md) proposes, which isn't built. §8 lists what's implemented.
 
 Shapes use TypeScript notation for readability. The real source of truth will be the schema in `protocol/`.
 
@@ -25,13 +25,13 @@ interface Flow {
   concurrency: "parallel" | "queue" | "restart" | "ignore";
   failover: "abort" | "resume" | "restart";       // state spec §7.4
 
-  inputs?: { [name: string]: ParamDef };          // bound per run: call-flow, API, OSC and composite actions
+  inputs?: { [name: string]: ParamDef };          // bound per run: call-flow, API, OSC and custom connection actions
   outputs?: { [name: string]: StateSchemaNode };  // returned by `stop` (§2.3) to a caller
 
   params?: { [name: string]: ParamDef };          // a template (composition §9); or, with `template`, an instance's bindings
   template?: string;                              // an instance of a flow template; it then has no triggers or body of its own
   forEach?: ForEach;                              // one instance per item (composition §4)
-  owner?: string;                                 // a component or composite that owns it (composition §2)
+  owner?: string;                                 // a component or custom connection that owns it (composition §2)
 
   body: Step[];                       // a sequence
   editor?: EditorMeta;                // view-only metadata (§6); ignored by the runtime
@@ -57,10 +57,10 @@ type Expr = string;                   // JS expression source (§11.2)
 | `schedule` | per [state spec §7.7](state-and-event-log.md#77-time-sources-and-scheduling-proposed) | `{scheduled, fired}` |
 | `call` | none; any flow may call this one | `{caller: {flow, run}}` |
 | `api` / `osc` | `address?` for OSC | `{args}` |
-| `action` | none: a flow its composite owns declares it, and that composite's action names the flow ([composition §6.2](composition.md)) | `{kind: "action", conn, call}`; the action's params are `input`, and `params` are the composite instance's. Only a flow a composite owns may have it |
+| `action` | none: a flow its owner's action names declares it: a custom connection's ([composition §6.2](composition.md)), or **(M11)** a component's ([composition §7.5](composition.md)) | `{kind: "action", target, call}` (**(M11)**; `conn` for `target` now); the action's params are `input`, and `params` are the owner instance's. Only a flow a custom connection or **(M11)** a component owns may have it |
 
 - **(M6) One trigger kind for every event** ([dataflow §10.2](dataflow.md#102-events-are-addressed-by-state-path)). Events happen at a node in the state tree and have a name (`pp:timerEnded`, `surface.deck.controls.k3:press`, `flow.preService:finished`, `sys:startup`). `from` picks the nodes with a path selector, a target selector, a component or surface with a control selector. The M5 `control` and the planned `startup` kinds are event triggers now: `{from: {component, controls}, event: "press"}` (M8: `layer`) and `{from: {path: "sys"}, event: "startup"}`.
-- An `event` trigger can listen to many targets instead of one connection. `from: {target: {template: <Camera's ID>}}` fires for every instance of a composite template, and `{target: {plugin: …}}` for every connection of a plugin; `trigger.source` says which ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)).
+- An `event` trigger can listen to many targets instead of one connection. `from: {target: {template: <Camera's ID>}}` fires for every instance of a custom connection template, and `{target: {plugin: …}}` for every connection of a plugin; `trigger.source` says which ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)).
 - `state` triggers are edge-triggered. Their dependencies are tracked at run time, like bindings. **(M6)** `when` can be a structured source (`{use: "compare", …}`), as well as an expression string.
 - **A control's input is state, and its events are derived from that state** ([surfaces §11.2](surfaces.md#112-surfaces-are-two-way-devices-and-control-input-is-state), [surfaces spec §4](surfaces.md)). An event trigger is the quick way in for them: a press, a double, a turn. A component source matches per surface, on whichever surfaces that component has the control.
 - **(M6) Flows emit events** at `flow.<slug>`: `started`, `finished` and `failed`, with `{run, status, error?}`. "When that flow finishes" is an event trigger.
@@ -99,25 +99,31 @@ type Duration = string;  // "500ms", "2s", "1m30s"
 | `wait` | `for: Source<Duration>` | none |
 | `waitUntil` | `until: Expr`, `timeout?` | `{value}`. Checked immediately (level, not edge), then on every change |
 | `call` | `flow`, `inputs?`, `wait?: boolean` (default `true`) | The callee's `outputs`, or `{run}` if `wait` is `false` |
-| `set` | `path: "local.<name>" \| "vars.<name>"`, `value: Expr` | none |
+| `set` | `path: "local.<name>" \| "vars.<name>"`, or **(M11)** in a flow a custom connection or component owns, `"state.<path>"`, its owner instance's writable state; `value: Expr` | none |
 | `script` | `source` (JS/TS), `timeout?` | Whatever the script returns |
 | `log` | `level`, `message: Expr` | none |
 | `stop` | `status?: ok \| failed`, `outputs?`, `error?` | ends the run |
 | `break` / `continue` | none | only inside a `loop` |
 
 ```ts
-type Target = { conn: string };      // a connection; what's within it is a parameter (plugin protocol spec §13.9)
+type Target =                        // plugin protocol §13.9; what's within it is a parameter
+  | { conn: string }                 // a connection, a custom connection, or an item of one
+  | { component: string }            // (M11)
+  | { surface: string }              // (M11)
+  | { flow: string };                // (M11)
 
 // An action step's target is a Source (dataflow §1): a literal Target is fixed;
 // a ref or an expression is dynamic, and then `constraint` is required.
 type TargetConstraint =
   | { plugin: string }                // a plugin's connections
-  | { template: string };             // every instance of a composite template (composition §6.5)
+  | { template: string }              // every instance of a template (composition §6.5): a custom connection's, (M11) a component's or a flow's
+  | { kind: "connection" | "component" | "surface" | "flow" };   // (M11)
 ```
 
 - **A target that follows state is resolved when the step runs.** Its value is a connection ID or `{conn}`, as state holds it, or an alias, as an expression may write it. It has to be a connection of the constraint's plugin; anything else, or `undefined`, fails the step with `no_target` and nothing is requested. On save, the action and its literal parameters are checked against the plugin's manifest, from any of its connections that has loaded; with none loaded, that's an `unchecked` warning. A literal target with a constraint ignores the constraint.
+- **(M11) A target of any kind resolves the same way.** A value of `{component}`, `{surface}` or `{flow}`, in ID form, is checked against a `{kind}` or `{template}` constraint, and the step is checked on save against that kind's actions (core actions §3) or the template's declared ones.
 - **(M6) Parameters are `Source`s,** one per top-level parameter: a literal, `{ref}`, `{expr}` or a stateless transform. This generalises M4's `{expr}` parameters (§8.3), which are already in this shape.
-- **(M6) The core's own actions** (navigate a surface, inject input, cancel a flow's runs) are actions on the `core` connection ([core actions](core-actions.md)), with no step kinds of their own.
+- **(M6) Covalence's own actions** (navigate a surface, inject input, cancel a flow's runs) are actions with no step kinds of their own ([core actions](core-actions.md)): **(M11)** each on the surface, component or flow it acts on; until then, on the `core` connection, naming it in a parameter.
 
 ### 2.2 Blocks
 
@@ -155,7 +161,7 @@ Steps read data through expressions. These names are in scope:
 | `error` | The error, inside a `catch` | no |
 | state roots | `<alias>`, `vars`, `sys`, `surface`, `component` (M5: `page`, M8: `layer`), `flow` ([state spec §1.1](state-and-event-log.md)) | `vars` via `set` and scripts |
 | `target(t)` | A target's state ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)) | no |
-| `params` | The flow instance's parameters, or its owner instance's for an owned flow: a component's or a composite's ([composition §2](composition.md)) | no |
+| `params` | The flow instance's parameters, or its owner instance's for an owned flow: a component's or a custom connection's ([composition §2](composition.md)) | no |
 
 - **Steps in a branch that didn't run are absent** from `steps`. Reading them gives `undefined`, like any missing value ([§11.2](#112-expressions-and-scripts-one-language-sandboxed-by-where-code-runs)).
 - **Inside a `parallel` block,** a branch can only see its own steps and those that finished before the block started. Other branches' steps become visible after the join.
@@ -173,7 +179,7 @@ Types are checked **when editing**. Values stay dynamic at runtime.
   - each action's `result` schema, for `steps.<id>.result`
   - `local` names, inferred from `set` steps. A `local` may also be declared with a schema in `editor.locals`
   - the state schema and plugin manifests, as in [§11.2](#112-expressions-and-scripts-one-language-sandboxed-by-where-code-runs)
-  - for a dynamic target, the constraint's actions: the plugin's manifest or the composite template's actions
+  - for a dynamic target, the constraint's actions: the plugin's manifest or the custom connection template's actions
 - Action `params` are checked against the action's schema, taken from the target's constraint when the target is dynamic.
 - **Errors block saving. Warnings don't.**
   - Errors: unknown action, missing required parameter, type mismatch, a `break` outside a loop, a reference to a step ID that doesn't exist.
@@ -283,7 +289,7 @@ This section is what the core accepts today.
 | `conditions` | **(M4)** Optional list of expressions. All must be truthy when a trigger matches, or no run starts (§8.2) |
 | `inputs` | Optional. `{[name]: ParamDef}`: a state schema node (`type`, `minimum` …, checked as action params are) with `default?` (a source, evaluated when the run is fired) and `required?`. Names are identifiers. Steps read the bound values as `input.<name>` (§3) |
 | `outputs` | Optional. `{[name]: StateSchemaNode}`: what a `stop` step may hand back |
-| `owner` | Optional. A component's or a composite's ID ([composition §2](composition.md#2-bodies-and-owned-flows)): the flow's status is under its owner's home (`component.<slug>.flows.<slug>`), its `params` are the owner's, a component's flow can use `from: {controls}` with the component implied, and it's deleted with its owner. An owned flow declares no `params`, and isn't an instance of a template yet |
+| `owner` | Optional. A component's or a custom connection's ID ([composition §2](composition.md#2-bodies-and-owned-flows)): the flow's status is under its owner's home (`component.<slug>.flows.<slug>`), its `params` are the owner's, a component's flow can use `from: {controls}` with the component implied, and it's deleted with its owner. An owned flow declares no `params`, and isn't an instance of a template yet |
 | `concurrency` | Required. All four modes |
 | `failover` | Optional; only `abort` (the default) |
 | `body` | `action`, `wait`, `call`, `stop` and **(M4)** `waitUntil`, `set` and `branch` steps (§8.3). `branch` is the only block |
@@ -592,7 +598,7 @@ Why flows and expressions are the way they are, and what was rejected. Keep thes
 
 ### 11.3 Inputs, outputs and calls
 - **Decided:** a flow declares `inputs` as `ParamDef`s (the shape templates use for `params`, composition §2.1) and `outputs` as schema nodes. A flow with a `call` trigger can be started by a `call` step, which waits for its outputs unless `wait: false`, and a `stop` step hands them back. Inputs are bound and checked when the trigger fires, so a bad call fails the caller's step before the callee starts. Only `call` and `api` give inputs; other triggers bind defaults, so a required input with no default rules them out on save. The callee keeps its own concurrency, a waiting caller's cancel or timeout cancels the callee, and the loop guard (§8.6) stops recursion.
-- **Why:** composite actions and owned flows (composition §6.2) need a flow that takes values and returns some, run per call with its own journal identity. Checking at the call keeps the failure where the mistake is. Running the callee under its own concurrency means a "recall camera" flow set to `queue` stays serialised however many callers it has. A waited call is part of the caller, so it goes when the caller goes.
+- **Why:** custom connection actions and owned flows (composition §6.2) need a flow that takes values and returns some, run per call with its own journal identity. Checking at the call keeps the failure where the mistake is. Running the callee under its own concurrency means a "recall camera" flow set to `queue` stays serialised however many callers it has. A waited call is part of the caller, so it goes when the caller goes.
 - **Rejected:**
   - *Callers passing anything, checked by the callee's steps:* a typo in an input name would only show up as `undefined` somewhere inside the callee.
   - *Any flow callable, with no `call` trigger:* there'd be no way to see, or stop, which flows are meant to be called.
