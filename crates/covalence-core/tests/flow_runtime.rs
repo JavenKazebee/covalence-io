@@ -17,7 +17,7 @@ use covalence_core::journal::{
     ActionRequestedRecord, ActionResultRecord, BlockReason, Entry, EventRecord, Journal, JournalOp,
     NewEntry, Origin, Record, Seq, StatePatchRecord, StepDetail, StepStatus, TriggerMatchedRecord,
 };
-use covalence_core::select::TargetView;
+use covalence_core::select::{Target, TargetKind, TargetView};
 use covalence_core::state::{Meta, Quality, Source, StatePath};
 use covalence_protocol::Value;
 use covalence_protocol::state::PathSegment;
@@ -44,8 +44,9 @@ impl Actions for FakeCore {
         req: ActionRequest,
     ) -> Pin<Box<dyn Future<Output = Result<ActionOutcome, CoreError>> + Send + '_>> {
         Box::pin(async move {
-            if req.conn == GONE {
-                return Err(CoreError::UnknownConnection(req.conn));
+            let conn = req.target.id.clone();
+            if conn == GONE {
+                return Err(CoreError::UnknownConnection(conn));
             }
             let call = format!("call-{}", self.journal.last_seq().unwrap_or(0));
             let requested = self
@@ -55,7 +56,7 @@ impl Actions for FakeCore {
                         req.origin,
                         Record::ActionRequested(ActionRequestedRecord {
                             call: call.clone(),
-                            conn: req.conn.clone(),
+                            target: req.target.clone(),
                             action: req.action.clone(),
                             params: req.params,
                             deadline: req.deadline,
@@ -70,14 +71,10 @@ impl Actions for FakeCore {
             if !fails {
                 self.journal.append(
                     NewEntry::new(
-                        Origin::conn(req.conn.clone()),
+                        Origin::conn(conn.clone()),
                         Record::Event(EventRecord {
-                            conn: Some(req.conn.clone()),
-                            ..EventRecord::at(
-                                StatePath::root(req.conn.clone()),
-                                "routeChanged",
-                                None,
-                            )
+                            conn: Some(conn.clone()),
+                            ..EventRecord::at(StatePath::root(conn.clone()), "routeChanged", None)
                         }),
                     )
                     .cause(requested)
@@ -94,7 +91,7 @@ impl Actions for FakeCore {
             };
             let entry = self.journal.append(
                 NewEntry::new(
-                    Origin::conn(req.conn),
+                    Origin::conn(conn.clone()),
                     Record::ActionResult(ActionResultRecord {
                         call: call.clone(),
                         ok: result.is_ok(),
@@ -114,6 +111,11 @@ impl Actions for FakeCore {
                 result: Some(result),
             })
         })
+    }
+
+    /// One surface, `S1`.
+    fn describe(&self, target: &Target) -> Option<covalence_core::core_conn::TargetInfo> {
+        (*target == Target::new(TargetKind::Surface, "S1")).then(Default::default)
     }
 }
 
@@ -1419,17 +1421,20 @@ async fn a_pattern_state_trigger_fires_per_path() {
     assert_eq!(world.var("last").unwrap()[1], json!(["mixer", "b2"]));
 }
 
-/// Which surface a `core` action acts on is a parameter, so it can follow
-/// state like any other (core actions spec §2).
+/// A surface is a target of its own kind, and can follow state like any
+/// other, constrained by `{kind}` (core actions spec §2): one that's there
+/// is requested, one that isn't fails with `no_target`.
 #[tokio::test(start_paused = true)]
-async fn a_core_action_takes_its_surface_from_state() {
+async fn a_surface_target_follows_state() {
     let world = World::new();
     world.add(api_flow(
         "nav",
         "parallel",
         json!([{
-            "id": "nav", "kind": "action", "target": { "conn": "core" }, "action": "navigate",
-            "params": { "surface": { "ref": { "root": "vars", "path": ["deck"] } }, "component": null },
+            "id": "nav", "kind": "action",
+            "target": { "surface": { "ref": { "root": "vars", "path": ["deck"] } } },
+            "constraint": { "kind": "surface" },
+            "action": "navigate", "params": { "component": null },
         }]),
     ));
     world.set_state("vars", &["deck"], "S1".into());
@@ -1439,11 +1444,13 @@ async fn a_core_action_takes_its_surface_from_state() {
     let Record::ActionRequested(r) = &requested.record else {
         unreachable!()
     };
-    assert_eq!(r.conn, "core");
-    assert_eq!(
-        covalence_core::expr::to_json(&r.params)["surface"],
-        json!("S1")
-    );
+    assert_eq!(r.target, Target::new(TargetKind::Surface, "S1"));
+
+    world.set_state("vars", &["deck"], "S9".into());
+    let run = world.start("nav");
+    let info = world.finished(&run).await;
+    assert_eq!(info.status, RunPhase::Failed);
+    assert_eq!(info.error.unwrap().code, "no_target");
 }
 
 /// A target that follows state is checked against its constraint when the
@@ -1481,7 +1488,7 @@ async fn a_target_held_in_vars_is_checked_against_its_plugin() {
             .entries()
             .iter()
             .filter_map(|e| match &e.record {
-                Record::ActionRequested(r) => Some(r.conn.clone()),
+                Record::ActionRequested(r) => Some(r.target.id.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>()

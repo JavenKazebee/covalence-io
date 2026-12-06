@@ -16,12 +16,13 @@ use covalence_protocol::plugin::Effect;
 use covalence_protocol::{ErrorCode, ProtocolError, Value};
 
 use crate::Shared;
-use crate::core_conn::{self, CORE, CoreActions, CoreCall};
+use crate::core_conn::{self, CORE, CoreActions, CoreCall, TargetInfo};
 use crate::gate::{GateInput, OutputGate, Verdict};
 use crate::host::{Host, HostConfig};
 use crate::journal::{
     ActionRequestedRecord, ActionResultRecord, JournalError, NewEntry, Origin, Record, Seq,
 };
+use crate::select::Target;
 use crate::state::ConnId;
 
 #[derive(Debug, thiserror::Error)]
@@ -40,7 +41,7 @@ pub struct ActionRequest {
     pub run: Option<String>,
     /// The instances it was made inside (composition spec §5).
     pub instance: Option<crate::compose::InstanceChain>,
-    pub conn: ConnId,
+    pub target: Target,
     pub action: String,
     pub params: Value,
     /// Milliseconds.
@@ -50,18 +51,24 @@ pub struct ActionRequest {
 }
 
 impl ActionRequest {
+    /// A request of a connection's action.
     pub fn new(
         origin: Origin,
         conn: impl Into<ConnId>,
         action: impl Into<String>,
         params: Value,
     ) -> Self {
+        ActionRequest::to(origin, Target::conn(conn), action, params)
+    }
+
+    /// A request of an action of any kind of target.
+    pub fn to(origin: Origin, target: Target, action: impl Into<String>, params: Value) -> Self {
         ActionRequest {
             origin,
             cause: None,
             run: None,
             instance: None,
-            conn: conn.into(),
+            target,
             action: action.into(),
             params,
             deadline: None,
@@ -100,6 +107,14 @@ pub trait Actions: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Option<serde_json::Value>> + Send + 'a>> {
         Box::pin(async { None })
     }
+
+    /// A surface, component or flow, if there's one by that ID, so a target
+    /// that follows state is checked before it's requested (plugin protocol
+    /// spec §13.9).
+    fn describe(&self, target: &Target) -> Option<TargetInfo> {
+        let _ = target;
+        None
+    }
 }
 
 impl Actions for Core {
@@ -108,6 +123,14 @@ impl Actions for Core {
         req: ActionRequest,
     ) -> Pin<Box<dyn Future<Output = Result<ActionOutcome, CoreError>> + Send + '_>> {
         Box::pin(Core::request_action(self, req))
+    }
+
+    fn describe(&self, target: &Target) -> Option<TargetInfo> {
+        self.core_actions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()?
+            .describe(target)
     }
 }
 
@@ -159,32 +182,37 @@ impl Core {
     /// dispatched, invokes it and journals the result.
     pub async fn request_action(&self, req: ActionRequest) -> Result<ActionOutcome, CoreError> {
         let journal = &self.shared.journal;
-        // `core` always exists and is always connected; its actions say
-        // what they change in its manifest.
+        // A surface's, component's or flow's actions are built in and say
+        // what they change in their manifest (core actions spec §4); a
+        // custom connection's are carried out in-process too, and are
+        // `internal` (composition spec §6.2). `core` always exists and is
+        // always connected, with no actions.
         let handler = self
             .core_actions
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        // A custom connection is carried out in-process too, and its actions are
-        // `internal` (composition spec §6.2).
-        let is_local = req.conn != CORE && handler.as_ref().is_some_and(|h| h.handles(&req.conn));
-        let is_core = req.conn == CORE || is_local;
-        let (conn_mode, effect) = if is_local {
-            (ConnMode::Live, Effect::Internal)
-        } else if is_core {
-            let effect = core_conn::manifest()
-                .actions
-                .iter()
-                .find(|a| a.id == req.action)
-                .map_or(Effect::Internal, |a| a.effect());
-            (ConnMode::Live, effect)
-        } else {
-            let mode = self
-                .host
-                .conn_mode(&req.conn)
-                .ok_or_else(|| CoreError::UnknownConnection(req.conn.clone()))?;
-            (mode, self.host.action_effect(&req.conn, &req.action).await)
+        let (in_process, conn_mode, effect) = match req.target.as_conn() {
+            None => {
+                let effect = core_conn::action_def(req.target.kind, &req.action)
+                    .map_or(Effect::Internal, |a| a.effect());
+                (true, ConnMode::Live, effect)
+            }
+            Some(conn) if conn == CORE => (true, ConnMode::Live, Effect::Internal),
+            Some(conn) if handler.as_ref().is_some_and(|h| h.handles(conn)) => {
+                (true, ConnMode::Live, Effect::Internal)
+            }
+            Some(conn) => {
+                let mode = self
+                    .host
+                    .conn_mode(conn)
+                    .ok_or_else(|| CoreError::UnknownConnection(conn.clone()))?;
+                (
+                    false,
+                    mode,
+                    self.host.action_effect(conn, &req.action).await,
+                )
+            }
         };
         let origin = req.origin.clone();
         let term = req.term.unwrap_or_else(|| journal.term());
@@ -195,7 +223,7 @@ impl Core {
                     req.origin,
                     Record::ActionRequested(ActionRequestedRecord {
                         call: call.clone(),
-                        conn: req.conn.clone(),
+                        target: req.target.clone(),
                         action: req.action.clone(),
                         params: req.params.clone(),
                         deadline: req.deadline,
@@ -235,12 +263,12 @@ impl Core {
             deadline: req.deadline,
         };
         let started = Instant::now();
-        let result = if is_core {
+        let result = if in_process {
             match handler {
                 Some(handler) => {
                     handler
                         .invoke(CoreCall {
-                            conn: req.conn.clone(),
+                            target: req.target.clone(),
                             call: call.clone(),
                             origin,
                             run: req.run.clone(),
@@ -256,8 +284,9 @@ impl Core {
                 )),
             }
         } else {
+            let conn = req.target.as_conn().expect("a plugin's connection");
             self.host
-                .invoke(&req.conn, &invoke, Some(requested))
+                .invoke(conn, &invoke, Some(requested))
                 .await
                 .map(|r| r.result)
         };
@@ -268,7 +297,7 @@ impl Core {
         };
         let entry = journal.append(
             NewEntry::new(
-                Origin::conn(req.conn),
+                result_origin(&req.target),
                 Record::ActionResult(ActionResultRecord {
                     call,
                     ok,
@@ -288,5 +317,14 @@ impl Core {
     /// Stops the plugin host.
     pub async fn shutdown(self) {
         self.host.shutdown().await;
+    }
+}
+
+/// Whose answer an `action.result` is: the connection's, or the core's for
+/// a surface's, component's or flow's own action.
+fn result_origin(target: &Target) -> Origin {
+    match target.as_conn() {
+        Some(conn) => Origin::conn(conn.clone()),
+        None => Origin::conn(CORE),
     }
 }

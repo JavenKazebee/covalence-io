@@ -12,6 +12,7 @@ use covalence_core::core_conn;
 use covalence_core::gate::Verdict;
 use covalence_core::host::{HostPhase, HostStatus};
 use covalence_core::journal::{Origin, Seq};
+use covalence_core::select::{Target, TargetKind};
 use covalence_core::state::{Leaf, Quality, StatePath};
 use covalence_core::{ActionRequest, CoreError, text_path};
 use covalence_protocol::connection::ConnMode;
@@ -137,6 +138,17 @@ async fn plugins(State(app): State<Arc<App>>) -> Json<JsonValue> {
         "builtIn": true,
         "manifest": core_conn::manifest(),
     }));
+    // A surface's, component's and flow's own actions (core actions spec
+    // §3), each as a manifest by the kind's name.
+    for kind in [TargetKind::Surface, TargetKind::Component, TargetKind::Flow] {
+        out.push(json!({
+            "id": kind.as_str(),
+            "version": env!("CARGO_PKG_VERSION"),
+            "builtIn": true,
+            "kind": kind.as_str(),
+            "manifest": core_conn::kind_manifest(kind),
+        }));
+    }
     Json(JsonValue::Array(out))
 }
 
@@ -368,8 +380,13 @@ async fn state(
 
 #[derive(Deserialize)]
 struct RequestAction {
-    /// `<alias>.<action>`, for example `vh.route`.
+    /// `<alias>.<action>`, for example `vh.route`; or with `target`, the
+    /// action alone.
     action: String,
+    /// A surface, component or flow, whose own action it is (core actions
+    /// spec §2).
+    #[serde(default)]
+    target: Option<Target>,
     #[serde(default)]
     params: JsonValue,
     /// Milliseconds.
@@ -386,26 +403,42 @@ async fn request_action(
             format!("expected <alias>.<action>, got {:?}", req.action),
         )
     };
-    let (alias, path) = text_path::parse(&req.action).map_err(|_| bad())?;
-    let [PathSegment::Key(action)] = path.as_slice() else {
-        return Err(bad());
-    };
-    let conn_id = if alias == core_conn::CORE {
-        core_conn::CORE.to_owned()
-    } else {
-        app.conn_by_alias(&alias)
-            .ok_or_else(|| {
-                ApiError::new(StatusCode::NOT_FOUND, format!("no connection {alias:?}"))
-            })?
-            .id
+    let (alias, target, action) = match &req.target {
+        Some(t) if t.as_conn().is_none() => {
+            if app.describe_target(t).is_none() {
+                return Err(ApiError::new(StatusCode::NOT_FOUND, format!("no {t}")));
+            }
+            (t.to_string(), t.clone(), req.action.clone())
+        }
+        Some(_) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "a connection's action is named <alias>.<action>, with no target",
+            ));
+        }
+        None => {
+            let (alias, path) = text_path::parse(&req.action).map_err(|_| bad())?;
+            let [PathSegment::Key(action)] = path.as_slice() else {
+                return Err(bad());
+            };
+            let conn_id = if alias == core_conn::CORE {
+                core_conn::CORE.to_owned()
+            } else {
+                app.conn_by_alias(&alias)
+                    .ok_or_else(|| {
+                        ApiError::new(StatusCode::NOT_FOUND, format!("no connection {alias:?}"))
+                    })?
+                    .id
+            };
+            (alias, Target::conn(conn_id), action.clone())
+        }
     };
 
     let origin = Origin::User {
         user: "api".into(),
         client: "http".into(),
     };
-    let mut request =
-        ActionRequest::new(origin, conn_id, action.clone(), json_to_value(&req.params));
+    let mut request = ActionRequest::to(origin, target, action, json_to_value(&req.params));
     request.deadline = req.deadline;
     let outcome = app
         .core

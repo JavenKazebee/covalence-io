@@ -79,29 +79,50 @@ interface StepCommon {
   onError?: "fail" | "continue";
 }
 
-/** The core connection's ID and alias (core actions §1). */
+/** The core connection's ID and alias (core actions §1). It has no actions of its own. */
 export const CORE = "core";
 
-/** The parameter each of `core`'s actions names its surface or flow in, by ID (core actions §2). */
-const coreItems: Record<string, "surface" | "flow"> = {
-  navigate: "surface",
-  inject: "surface",
-  cancelRuns: "flow",
-  setEnabled: "flow",
-};
+/** The key a target of each kind is written under (plugin protocol §13.9). */
+export type TargetKey = "conn" | "surface" | "component" | "flow";
+export const TARGET_KEYS: readonly TargetKey[] = ["conn", "surface", "component", "flow"];
 
-export const coreItemOf = (action: string): "surface" | "flow" | null => coreItems[action] ?? null;
+/**
+ * The kinds that take their own built-in actions (core actions §3), each
+ * served by `/plugins` as a manifest whose ID is the kind's name.
+ */
+export const BUILT_IN_KINDS = ["surface", "component", "flow"] as const;
+export type BuiltInKind = (typeof BUILT_IN_KINDS)[number];
 
-/** A fixed target: a connection (plugin protocol §13.9). */
-export interface Target {
-  conn: string;
+/** A fixed target: one thing of one kind, by ID (plugin protocol §13.9). */
+export type Target = { conn: string } | { surface: string } | { component: string } | { flow: string };
+
+/** What a target that follows state must be: a plugin's connection, a template's instance, or a thing of one kind. */
+export type TargetConstraint =
+  | { plugin: string }
+  | { template: string }
+  | { kind: "connection" | BuiltInKind };
+
+/** A stored target's kind and ID, or its kind and the source giving its ID; null for a source giving a whole target. */
+export function targetParts(t: unknown): { key: TargetKey; id: string } | { key: TargetKey; source: Source } | null {
+  if (typeof t === "string") return { key: "conn", id: t };
+  if (typeof t !== "object" || t === null || Array.isArray(t)) return null;
+  const entries = Object.entries(t);
+  if (entries.length !== 1) return null;
+  const [k, v] = entries[0]!;
+  if (!(TARGET_KEYS as readonly string[]).includes(k)) return null;
+  if (typeof v === "string") return { key: k as TargetKey, id: v };
+  if (typeof v === "object" && v !== null) return { key: k as TargetKey, source: v as Source };
+  return null;
 }
 
 export interface ActionStep extends StepCommon {
   kind: "action";
-  /** A fixed target, or a source giving one, with `constraint` beside it. */
-  target: Target | Source;
-  constraint?: { plugin: string };
+  /**
+   * A fixed target; a source giving one; or one kind's key over a source
+   * giving its ID (`{surface: {ref: …}}`), with `constraint` beside it.
+   */
+  target: Target | Source | Record<string, Source>;
+  constraint?: TargetConstraint;
   action: string;
   /** Each a source (dataflow §1). */
   params: Record<string, Source>;
@@ -303,10 +324,13 @@ export interface StepDraft {
   enabled: boolean;
   timeout: string;
   onError: "fail" | "continue";
+  /** The target's kind, as the key it's written under. */
+  targetKey: TargetKey;
+  /** A fixed target's ID: a connection's, a surface's, a component's or a flow's. */
   conn: string;
-  /** A target that follows state, with its constraint's plugin; null for a fixed one. */
+  /** A target that follows state, with its constraint; null for a fixed one. */
   targetSource: Source | null;
-  constraint: string;
+  constraint: TargetConstraint | null;
   action: string;
   values: Record<string, string | boolean>;
   params: Record<string, Json>;
@@ -459,9 +483,10 @@ export function newStepDraft(kind: StepKind, id: string): StepDraft {
     enabled: true,
     timeout: "",
     onError: "fail",
+    targetKey: "conn",
     conn: "",
     targetSource: null,
-    constraint: "",
+    constraint: null,
     action: "",
     values: {},
     params: {},
@@ -521,8 +546,20 @@ export function paramsSchemaFrom(
     (plugin === undefined ? manifestOf(conn) : pluginManifest(plugin))?.actions.find((a) => a.id === action)?.params ?? null;
 }
 
-/** Where a step's actions come from: its connection, or for a target that follows state, its constraint's plugin. */
-const pluginOf = (d: StepDraft): string | undefined => (d.targetSource === null ? undefined : d.constraint);
+/**
+ * Where a step's actions come from: a surface's, component's or flow's
+ * kind; a fixed connection's own manifest; or for a connection that follows
+ * state, its constraint's plugin.
+ */
+export function pluginOf(d: Pick<StepDraft, "targetKey" | "targetSource" | "constraint">): string | undefined {
+  if (d.targetKey !== "conn") return d.targetKey;
+  if (d.targetSource !== null && d.constraint !== null && "plugin" in d.constraint) return d.constraint.plugin;
+  return undefined;
+}
+
+/** A surface's `navigate` and `inject` have a form of their own, which edits their params as they are. */
+export const ownForm = (d: Pick<StepDraft, "targetKey" | "action">): boolean =>
+  d.targetKey === "surface" && (d.action === "navigate" || d.action === "inject");
 
 /** Stored literal params as input text: what `initialValues` gives for a fresh form. */
 export function valuesOf(fields: Field[], params: Record<string, Json>): Record<string, string | boolean> {
@@ -577,20 +614,23 @@ function stepToDraft(step: Step, schemaOf: ParamsSchema): StepDraft {
       draft.error = step.error ?? "";
       break;
     case "action": {
-      if (formOf(step.target as Source) === "literal") {
-        const target = literalOf(step.target as Source) as unknown as Target;
-        draft.conn = target.conn;
+      const parts = targetParts(step.target);
+      if (parts !== null && "id" in parts) {
+        draft.targetKey = parts.key;
+        draft.conn = parts.id;
+      } else if (parts !== null && "source" in parts && formOf(parts.source) !== "literal") {
+        draft.targetKey = parts.key;
+        draft.targetSource = copyJson(parts.source);
       } else {
         draft.targetSource = copyJson(step.target as Source);
-        draft.constraint = step.constraint?.plugin ?? "";
       }
+      if (draft.targetSource !== null) draft.constraint = step.constraint === undefined ? null : copyJson(step.constraint);
       draft.action = step.action;
       for (const [k, v] of Object.entries(step.params)) {
         if (formOf(v) === "literal") draft.params[k] = copyJson(literalOf(v));
         else draft.sources[k] = copyJson(v);
       }
-      // `core`'s params have a form of their own, which edits them as they are.
-      const schema = draft.conn === CORE ? null : schemaOf(draft.conn, step.action, pluginOf(draft));
+      const schema = ownForm(draft) ? null : schemaOf(draft.conn, step.action, pluginOf(draft));
       if (schema !== null) draft.values = valuesOf(fieldsOf(schema), draft.params);
       break;
     }
@@ -660,7 +700,7 @@ function stepFromDraft(d: StepDraft, schemaOf: ParamsSchema, errors: Map<number,
     }
     case "action": {
       let params: Record<string, Json> = d.params;
-      const schema = d.conn === CORE ? null : schemaOf(d.conn, d.action, pluginOf(d));
+      const schema = ownForm(d) ? null : schemaOf(d.conn, d.action, pluginOf(d));
       if (schema !== null) {
         // Params that follow state are the server's to check, when the step runs.
         const literals = fieldsOf(schema).filter((f) => !(f.key in d.sources));
@@ -672,10 +712,13 @@ function stepFromDraft(d: StepDraft, schemaOf: ParamsSchema, errors: Map<number,
       }
       const out: Record<string, Source> = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, literal(v)]));
       for (const [k, source] of Object.entries(d.sources)) out[k] = copyJson(source);
-      const step: ActionStep = { ...common, kind: "action", target: { conn: d.conn }, action: d.action, params: out };
+      const fixed = { [d.targetKey]: d.conn } as Target;
+      const step: ActionStep = { ...common, kind: "action", target: fixed, action: d.action, params: out };
       if (d.targetSource !== null) {
-        step.target = copyJson(d.targetSource);
-        step.constraint = { plugin: d.constraint };
+        const source = copyJson(d.targetSource);
+        step.target = d.targetKey === "conn" ? source : { [d.targetKey]: source };
+        const constraint = d.constraint ?? (d.targetKey === "conn" ? null : { kind: d.targetKey });
+        if (constraint !== null) step.constraint = copyJson(constraint);
       }
       return step;
     }

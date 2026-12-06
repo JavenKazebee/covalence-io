@@ -1095,9 +1095,16 @@ impl Actions for AppActions {
         Box::pin(async move {
             match app {
                 Some(app) => app.core.request_action(req).await,
-                None => Err(CoreError::UnknownConnection(req.conn)),
+                None => Err(CoreError::UnknownConnection(req.target.id)),
             }
         })
+    }
+
+    fn describe(
+        &self,
+        target: &covalence_core::select::Target,
+    ) -> Option<covalence_core::core_conn::TargetInfo> {
+        self.0.upgrade()?.core.describe(target)
     }
 
     fn params_schema<'a>(

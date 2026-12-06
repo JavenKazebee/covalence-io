@@ -19,7 +19,7 @@ Users build bigger things out of smaller ones, and reuse them by giving them par
 
 **Markers.** Everything here is built ([M9](../milestones/m9-composition.md)), unless marked **(Later)**, except: lists inside a shown instance's items, owned flow instances, a plugin component's inline owned flows, and batches as one op with one undo, which wait for the project op log ([state spec §2.3](state-and-event-log.md)).
 
-**(M11)** marks what [M11](../milestones/m11-one-interface.md) proposes, which isn't built: parts (§6.8), a component's own state, events and actions (§7.5), and every kind as a target.
+**(M11)** marks what [M11](../milestones/m11-one-interface.md) proposes, which isn't built: parts (§6.8), and a component's own state, events and actions (§7.5).
 
 
 ---
@@ -569,7 +569,7 @@ children:
 - **The child owns every control of `over`.** A binding or another child on one of them is `duplicateControl`.
 - **Each item is an instance** at `<container's home>.parts.<slug>.items[<key>]`, created and ended with the list (§4), whether or not it's scrolled onto a control: its params, helpers' cells and owned flows go on while it's off. Its identity is `<child's identity>[<key>]`, and its owned flows run as `<flow>@<child's identity>[<key>]`. Nothing is saved per item.
 - **Triggers see the item.** An event from one of its controls carries `item`, `index` and `key` in `trigger`, so one flow owned by the template, or one trigger on the container's controls, handles the whole grid.
-- **`overflow: "scroll"`** keeps the offset at `<container's home>.parts.<slug>.offset`: the first item on a control. The shown component's `scroll` action moves it (**(M11)**; the `scroll` core action now), to an offset or by some from where it is ([core actions §3.1](core-actions.md)), kept between 0 and the number of items past the controls. A list that shrinks is shown from the furthest offset that still fills its controls.
+- **`overflow: "scroll"`** keeps the offset at `<container's home>.parts.<slug>.offset`: the first item on a control. The shown component's `scroll` action moves it, to an offset or by some from where it is ([core actions §3.2](core-actions.md#32-on-a-component)), kept between 0 and the number of items past the controls. A list that shrinks is shown from the furthest offset that still fills its controls.
 
 ---
 
@@ -696,7 +696,7 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *Expanding at each input or draw:* the same result recomputed on the hot path, which has a turn budget (dataflow §5).
 
 ### 11.10 A child's scroll moves by a core action
-- **Decided:** the offset of a child with `overflow: "scroll"` is state at `<home>.offset`, and only the `scroll` core action writes it, clamped to its items (§8.2). **(M11)** It's the shown component's own `scroll` action, as every kind takes its own actions ([core actions](core-actions.md)).
+- **Decided:** the offset of a child with `overflow: "scroll"` is state at `<home>.offset`, and only the `scroll` action writes it, clamped to its items (§8.2). It's the shown component's own action, as every kind takes its own ([core actions](core-actions.md)); it was `core`'s, naming the component by parameter.
 - **Why:** paging a grid is something a key or a flow does, so it's an action like `navigate`: journaled, gated, and with the run as its origin. Clamping where it's written means a "next page" key can't scroll into nothing.
 - **Rejected:**
   - *A `set` step on `component.…offset`:* `set` writes `vars` and `local` only, and opening the `component` root to it would let a flow write params and helpers' cells too.

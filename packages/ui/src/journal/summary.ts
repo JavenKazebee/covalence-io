@@ -1,7 +1,6 @@
 // One-line descriptions of journal entries (state spec §2.2).
 
 import { formatPath, type Segment } from "../live/paths";
-import { CORE, coreItemOf } from "../flows/model";
 import type { JournalEntry, Origin } from "../live/protocol";
 
 export interface SummaryContext {
@@ -188,14 +187,17 @@ export function describe(entry: JournalEntry, ctx: SummaryContext): string {
       return `${at}:${String(d.event)}${d.payload === undefined ? "" : ` ${json(d.payload)}`}`;
     }
     case "action.requested": {
-      const name = `${ctx.alias(String(d.conn))}.${String(d.action)}`;
-      // A `core` action's surface or flow, by name (core actions §2).
-      const which = d.conn === CORE ? coreItemOf(String(d.action)) : null;
-      const params = d.params as Record<string, unknown> | undefined;
-      const id = which === null || typeof params?.[which] !== "string" ? "" : String(params[which]);
-      const item =
-        id === "" ? "" : ` [${(which === "flow" ? ctx.flowName?.(id) : ctx.surfaceName?.(id)) ?? id}]`;
-      return `${name}${item} ${json(d.params)}`;
+      // The target: a connection by alias, or a surface, component or flow
+      // by name (plugin protocol §13.9).
+      const target =
+        typeof d.surface === "string"
+          ? `surface ${ctx.surfaceName?.(d.surface) ?? d.surface}`
+          : typeof d.flow === "string"
+            ? `flow ${ctx.flowName?.(d.flow) ?? d.flow}`
+            : typeof d.component === "string"
+              ? `component ${d.component}`
+              : ctx.alias(String(d.conn));
+      return `${target}.${String(d.action)} ${json(d.params)}`;
     }
     case "action.dispatched":
       return `${call()} dispatched`;

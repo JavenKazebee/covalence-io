@@ -176,7 +176,7 @@ Ordering is defined **only** by `seq` within a log. `ts` is for display.
 | `run.step` | `{run, step, status: started\|done\|failed\|skipped, detail?}` | |
 | `run.checkpoint` | `{run, step, locals}` | For `resume` on failover |
 | `run.finished` | `{run, status: ok\|failed\|cancelled\|aborted, error?}` | |
-| `action.requested` | `{call, conn, action, params, deadline?}` | `call` is the idempotency key. `conn` is the resolved connection of a dynamic target ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)) |
+| `action.requested` | `{call, conn \| surface \| component \| flow, action, params, deadline?}` | `call` is the idempotency key. The target is flattened in, its kind's key holding its ID (`{surface: <id>}` for a surface's `navigate`): the resolved target of a dynamic one ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)) |
 | `action.dispatched` | `{call}` | Passed the output gate |
 | `action.suppressed` | `{call, reason: standby\|simulate\|showLock\|permission\|staleTerm}` | |
 | `action.result` | `{call, ok, result?, error?, durationMs}` | |

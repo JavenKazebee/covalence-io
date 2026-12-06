@@ -213,14 +213,15 @@ impl App {
     /// Carries out one of a custom connection's actions (composition spec §6.2) by
     /// running the flow it owns for it.
     pub(crate) async fn invoke_custom_connection(&self, call: CoreCall) -> CoreResult {
-        let c = self
-            .custom_connection_conns()
-            .remove(&call.conn)
+        let c = call
+            .target
+            .as_conn()
+            .and_then(|conn| self.custom_connection_conns().remove(conn))
             .ok_or_else(|| {
                 error(
                     ErrorCode::NotConnected,
                     "unknownConnection",
-                    format!("no custom connection {}", call.conn),
+                    format!("no custom connection {}", call.target),
                 )
             })?;
         self.guard_custom_connection_call(&call)?;
@@ -260,13 +261,18 @@ impl App {
                 break;
             };
             if let Record::ActionRequested(r) = &entry.record
-                && custom_connections.contains(&r.conn)
+                && r.target
+                    .as_conn()
+                    .is_some_and(|c| custom_connections.contains(c))
             {
-                if r.conn == call.conn && r.action == call.action {
+                if r.target == call.target && r.action == call.action {
                     return Err(error(
                         ErrorCode::ActionFailed,
                         "loop",
-                        format!("{:?} on {} ends up invoking itself", call.action, call.conn),
+                        format!(
+                            "{:?} on {} ends up invoking itself",
+                            call.action, call.target
+                        ),
                     ));
                 }
                 depth += 1;
@@ -277,7 +283,7 @@ impl App {
                         format!(
                             "{:?} on {} is made inside more than {} custom connection actions",
                             call.action,
-                            call.conn,
+                            call.target,
                             compose::MAX_DEPTH
                         ),
                     ));
@@ -477,7 +483,7 @@ impl App {
                 if let Some(t) = source {
                     trigger.push((
                         "source".into(),
-                        Value::Map(vec![("conn".into(), t.conn.as_str().into())]),
+                        covalence_core::expr::json_to_value(&t.to_json()),
                     ));
                 }
                 let trigger = Value::Map(trigger);

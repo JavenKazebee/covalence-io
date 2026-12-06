@@ -1,14 +1,15 @@
-//! The `core` connection's actions (core actions spec §3), carried out by
-//! the app, which owns surfaces and flows. The core journals and gates them
-//! like any other action before they get here.
+//! The actions surfaces, components and flows take themselves (core actions
+//! spec §3), carried out by the app, which owns them. The core journals and
+//! gates them like any other action before they get here.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Weak;
 
-use covalence_core::core_conn::{CoreActions, CoreCall, CoreResult, error};
+use covalence_core::core_conn::{CoreActions, CoreCall, CoreResult, TargetInfo, error};
 use covalence_core::expr::to_json;
 use covalence_core::journal::InputKind;
+use covalence_core::select::{Target, TargetKind};
 use covalence_core::surface::{InjectError, InputValue, ShowError};
 use covalence_protocol::{ErrorCode, Value};
 use serde::Deserialize;
@@ -22,7 +23,6 @@ pub(crate) struct AppCore(pub Weak<App>);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Navigate {
-    surface: String,
     #[serde(default)]
     group: Option<String>,
     component: Option<String>,
@@ -33,7 +33,6 @@ struct Navigate {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Inject {
-    surface: String,
     control: String,
     input: InputKind,
     #[serde(default)]
@@ -43,7 +42,6 @@ struct Inject {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Scroll {
-    component: String,
     child: String,
     #[serde(default)]
     to: Option<i64>,
@@ -54,14 +52,25 @@ struct Scroll {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SetEnabled {
-    flow: String,
     enabled: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CancelRuns {
-    flow: String,
+struct CancelRuns {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Run {
+    #[serde(default)]
+    inputs: std::collections::BTreeMap<String, Json>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetBrightness {
+    #[allow(dead_code)] // Checked; there's no surface-wide output to send it to yet.
+    level: f64,
 }
 
 fn params<T: serde::de::DeserializeOwned>(
@@ -81,13 +90,27 @@ impl CoreActions for AppCore {
                     "shutting down",
                 ));
             };
-            // A custom connection's action (composition spec §6.2).
-            if call.conn != covalence_core::core_conn::CORE {
-                return app.invoke_custom_connection(call).await;
+            let kind = call.target.kind;
+            if kind == TargetKind::Connection {
+                // A custom connection's action (composition spec §6.2).
+                if call.target.as_conn().map(String::as_str)
+                    != Some(covalence_core::core_conn::CORE)
+                {
+                    return app.invoke_custom_connection(call).await;
+                }
+                return Err(error(
+                    ErrorCode::InvalidParams,
+                    "unknownAction",
+                    format!(
+                        "core has no action {:?}: a surface, a component or a flow takes its own",
+                        call.action
+                    ),
+                ));
             }
+            let id = call.target.id.clone();
             let json = to_json(&call.params);
-            match call.action.as_str() {
-                "navigate" => {
+            match (kind, call.action.as_str()) {
+                (TargetKind::Surface, "navigate") => {
                     let p: Navigate = params(json)?;
                     let group = p
                         .group
@@ -101,7 +124,7 @@ impl CoreActions for AppCore {
                         ),
                     };
                     app.surfaces()
-                        .navigate(&p.surface, group, shown.as_deref(), call.origin)
+                        .navigate(&id, group, shown.as_deref(), call.origin)
                         .map_err(|e| match e {
                             ShowError::BadGroup(_) => {
                                 error(ErrorCode::InvalidParams, "invalid", e.to_string())
@@ -132,11 +155,11 @@ impl CoreActions for AppCore {
                     }
                     Ok(Some(Value::Map(out)))
                 }
-                "inject" => {
+                (TargetKind::Surface, "inject") => {
                     let p: Inject = params(json)?;
                     app.surfaces()
                         .inject(
-                            &p.surface,
+                            &id,
                             &p.control,
                             p.input,
                             p.value,
@@ -160,17 +183,27 @@ impl CoreActions for AppCore {
                         })?;
                     Ok(None)
                 }
-                "scroll" => {
+                (TargetKind::Surface, "setBrightness") => {
+                    let _: SetBrightness = params(json)?;
+                    if !app.surface_entities().contains_key(&id) {
+                        return Err(error(
+                            ErrorCode::NotFound,
+                            "unknownSurface",
+                            format!("no surface {id}"),
+                        ));
+                    }
+                    // A surface's own outputs, beside its controls', aren't
+                    // sent yet (core actions spec §3.1).
+                    Err(error(
+                        ErrorCode::ActionFailed,
+                        "unsupported",
+                        "a surface's brightness can't be set yet",
+                    ))
+                }
+                (TargetKind::Component, "scroll") => {
                     let p: Scroll = params(json)?;
                     let offset = app
-                        .scroll(
-                            &p.component,
-                            &p.child,
-                            p.to,
-                            p.by,
-                            call.origin,
-                            Some(call.requested),
-                        )
+                        .scroll(&id, &p.child, p.to, p.by, call.origin, Some(call.requested))
                         .map_err(|e| match e {
                             ScrollError::UnknownComponent(_) => {
                                 error(ErrorCode::InvalidParams, "unknownComponent", e.to_string())
@@ -186,28 +219,64 @@ impl CoreActions for AppCore {
                     app.surfaces().flush().await;
                     Ok(Some(Value::Map(vec![("offset".into(), offset.into())])))
                 }
-                "cancelRuns" => {
-                    let p: CancelRuns = params(json)?;
-                    if !app.flows().contains_key(&p.flow) {
+                (TargetKind::Flow, "run") => {
+                    let p: Run = params(json)?;
+                    use covalence_core::flow::runtime::{FireError, FireOutcome};
+                    let fired = app
+                        .runtime()
+                        .fire_call(&id, call.origin, p.inputs, call.requested)
+                        .map_err(|e| match e {
+                            FireError::UnknownFlow(_) => {
+                                error(ErrorCode::NotFound, "unknownFlow", e.to_string())
+                            }
+                            FireError::Disabled(_) => {
+                                error(ErrorCode::ActionFailed, "disabled", e.to_string())
+                            }
+                            FireError::NoCallTrigger(_)
+                            | FireError::NoApiTrigger(_)
+                            | FireError::NoActionTrigger(_) => {
+                                error(ErrorCode::ActionFailed, "notCallable", e.to_string())
+                            }
+                            FireError::BadInputs(e) => {
+                                error(ErrorCode::InvalidParams, "badInputs", e.message)
+                            }
+                            FireError::Journal(e) => {
+                                error(ErrorCode::Internal, "internal", e.to_string())
+                            }
+                        })?;
+                    match fired.outcome {
+                        FireOutcome::Started(run) | FireOutcome::Queued(run) => {
+                            Ok(Some(Value::Map(vec![("run".into(), run.as_str().into())])))
+                        }
+                        FireOutcome::Blocked(reason) => Err(error(
+                            ErrorCode::ActionFailed,
+                            "blocked",
+                            format!("the flow didn't start: {reason:?}"),
+                        )),
+                    }
+                }
+                (TargetKind::Flow, "cancelRuns") => {
+                    let _: CancelRuns = params(json)?;
+                    if !app.flows().contains_key(&id) {
                         return Err(error(
                             ErrorCode::NotFound,
                             "unknownFlow",
-                            format!("no flow {}", p.flow),
+                            format!("no flow {id}"),
                         ));
                     }
-                    let cancelled = app.runtime().cancel_flow(&p.flow);
+                    let cancelled = app.runtime().cancel_flow(&id);
                     Ok(Some(Value::Map(vec![(
                         "cancelled".into(),
                         (cancelled as u64).into(),
                     )])))
                 }
-                "setEnabled" => {
+                (TargetKind::Flow, "setEnabled") => {
                     let p: SetEnabled = params(json)?;
-                    let Some(mut flow) = app.flows().get(&p.flow).cloned() else {
+                    let Some(mut flow) = app.flows().get(&id).cloned() else {
                         return Err(error(
                             ErrorCode::NotFound,
                             "unknownFlow",
-                            format!("no flow {}", p.flow),
+                            format!("no flow {id}"),
                         ));
                     };
                     if flow.enabled != p.enabled {
@@ -217,18 +286,63 @@ impl CoreActions for AppCore {
                     }
                     Ok(None)
                 }
-                other => Err(error(
+                (kind, other) => Err(error(
                     ErrorCode::InvalidParams,
                     "unknownAction",
-                    format!("core has no action {other:?}"),
+                    format!("a {} has no action {other:?}", kind.as_str()),
                 )),
             }
         })
+    }
+
+    fn describe(&self, target: &Target) -> Option<TargetInfo> {
+        let app = self.0.upgrade()?;
+        app.describe_target(target)
     }
 
     fn handles(&self, conn: &str) -> bool {
         self.0
             .upgrade()
             .is_some_and(|app| app.custom_connection_ids().contains(conn))
+    }
+}
+
+impl App {
+    /// A surface, a component or a flow, if there's one by this ID, and the
+    /// template it's an instance of (plugin protocol spec §13.9). A
+    /// component is one, a shown item of one (`<id>[<key>]`), or a child
+    /// (`<id>/<slug>`).
+    pub(crate) fn describe_target(&self, target: &Target) -> Option<TargetInfo> {
+        match target.kind {
+            TargetKind::Connection => None,
+            TargetKind::Surface => self
+                .surface_entities()
+                .contains_key(&target.id)
+                .then(TargetInfo::default),
+            TargetKind::Flow => self.flows().get(&target.id).map(|f| TargetInfo {
+                template: f.template.clone(),
+            }),
+            TargetKind::Component => {
+                let components = crate::read(&self.components);
+                if let Some(c) = components.get(&target.id) {
+                    return Some(TargetInfo {
+                        template: c.template.clone(),
+                    });
+                }
+                components.values().find_map(|c| {
+                    c.parts
+                        .iter()
+                        .find(|p| p.id == target.id)
+                        .map(|p| Some(p.template.clone()))
+                        .or_else(|| {
+                            c.shown_items
+                                .iter()
+                                .find(|s| s.id == target.id)
+                                .map(|s| s.template.clone())
+                        })
+                        .map(|template| TargetInfo { template })
+                })
+            }
+        }
     }
 }

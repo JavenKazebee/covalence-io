@@ -43,7 +43,7 @@ impl Actions for NoActions {
         &self,
         req: ActionRequest,
     ) -> Pin<Box<dyn Future<Output = Result<ActionOutcome, CoreError>> + Send + '_>> {
-        Box::pin(async move { Err(CoreError::UnknownConnection(req.conn)) })
+        Box::pin(async move { Err(CoreError::UnknownConnection(req.target.id)) })
     }
 }
 

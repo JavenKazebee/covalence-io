@@ -551,7 +551,7 @@ async fn send_sinks(mut fired: mpsc::UnboundedReceiver<Fire>, graph: Weak<Graph>
         match actions {
             Some(actions) => {
                 tokio::spawn(async move {
-                    let what = format!("{}.{}", request.conn, request.action);
+                    let what = format!("{}.{}", request.target, request.action);
                     if let Err(e) = actions.request_action(request).await {
                         tracing::warn!(action = %what, "a sink's action failed: {e}");
                     }
@@ -822,6 +822,8 @@ struct Turn<'a> {
     /// Paths `set` sinks wrote, whose readers are due.
     sunk: Vec<StatePath>,
     fires: mpsc::UnboundedSender<Fire>,
+    /// What describes a sink's target that isn't a connection.
+    actions: Option<Arc<dyn Actions>>,
 }
 
 impl Settler for Graph {
@@ -854,6 +856,11 @@ impl Settler for Graph {
             quiet: true,
             sunk: Vec::new(),
             fires: self.fires.clone(),
+            actions: self
+                .actions
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
         };
         turn.run();
     }
@@ -1629,25 +1636,38 @@ impl Turn<'_> {
                             .and_then(|j| serde_json::from_value::<Target>(j).ok()),
                     };
                     let Some(target) = target else {
-                        tracing::warn!(cell = %id, "a sink's target gave no connection; nothing sent");
+                        tracing::warn!(cell = %id, "a sink's target gave nothing; nothing sent");
                         continue;
                     };
-                    // A target that follows state must be of the plugin its
-                    // constraint names, as `sys.connections` says (plugin
-                    // protocol spec §13.9).
-                    // Or an instance of the custom connection template it names
+                    // A target that follows state must be what its
+                    // constraint names (plugin protocol spec §13.9): a thing
+                    // of its kind, a connection of its plugin as
+                    // `sys.connections` says, or an instance of its template
                     // (composition spec §6.5).
                     let wanted = action.constraint.as_ref().and_then(|c| {
-                        ["plugin", "template"]
+                        ["plugin", "template", "kind"]
                             .into_iter()
                             .find_map(|field| Some((field, c.get(field)?.as_str()?.to_owned())))
                     });
                     if let Some((field, wanted)) = wanted {
-                        let at = crate::custom_connection::CustomConnection::sys_path(&target.conn)
-                            .key(field);
-                        let theirs = self.state.value(&at);
-                        if theirs.as_ref().and_then(Value::as_str) != Some(wanted.as_str()) {
-                            tracing::warn!(cell = %id, conn = %target.conn, "a sink's target isn't a {field} {wanted}'s; nothing sent");
+                        let theirs = match (field, target.as_conn()) {
+                            ("kind", _) => Some(target.kind.as_str().to_owned()),
+                            (_, Some(conn)) => {
+                                let at = crate::custom_connection::CustomConnection::sys_path(conn)
+                                    .key(field);
+                                self.state
+                                    .value(&at)
+                                    .and_then(|v| v.as_str().map(str::to_owned))
+                            }
+                            ("template", None) => self
+                                .actions
+                                .as_ref()
+                                .and_then(|a| a.describe(&target))
+                                .and_then(|info| info.template),
+                            _ => None,
+                        };
+                        if theirs.as_deref() != Some(wanted.as_str()) {
+                            tracing::warn!(cell = %id, target = %target, "a sink's target isn't a {field} {wanted}'s; nothing sent");
                             continue;
                         }
                     }
@@ -1665,13 +1685,13 @@ impl Turn<'_> {
                             }
                         }
                     }
-                    if failed || self.echoes(cause, &home, &target.conn, &action.action) {
+                    if failed || self.echoes(cause, &home, &target, &action.action) {
                         continue;
                     }
                     params.push((Value::from(action.param.as_str()), value.clone()));
-                    let mut request = ActionRequest::new(
+                    let mut request = ActionRequest::to(
                         dataflow_origin(),
-                        target.conn.clone(),
+                        target,
                         action.action.clone(),
                         Value::Map(params),
                     );
@@ -1691,9 +1711,9 @@ impl Turn<'_> {
     }
 
     /// Whether a change descends, through `cause`, from this cell's own
-    /// earlier action to `conn`'s `action` (dataflow §7): a mixer's volume
+    /// earlier action to `target`'s `action` (dataflow §7): a mixer's volume
     /// coming back after the fader that set it.
-    fn echoes(&self, cause: Option<Seq>, home: &StatePath, conn: &str, action: &str) -> bool {
+    fn echoes(&self, cause: Option<Seq>, home: &StatePath, target: &Target, action: &str) -> bool {
         let mut next = cause;
         for _ in 0..ECHO_DEPTH {
             let Some(seq) = next else { return false };
@@ -1702,7 +1722,7 @@ impl Turn<'_> {
             };
             if let Record::ActionRequested(r) = &entry.record
                 && is_dataflow(&entry.origin)
-                && r.conn == conn
+                && &r.target == target
                 && r.action == action
                 && let Some(Ok(Some(from))) = entry.cause.map(|c| self.journal.get(c))
                 && let Record::StatePatch(p) = &from.record

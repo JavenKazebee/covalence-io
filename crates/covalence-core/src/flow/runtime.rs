@@ -139,6 +139,8 @@ pub enum FireError {
     NoApiTrigger(FlowId),
     #[error("flow {0} has no action trigger")]
     NoActionTrigger(FlowId),
+    #[error("flow {0} has no call trigger")]
+    NoCallTrigger(FlowId),
     /// Inputs that don't fit the flow's `inputs` (spec §8.1).
     #[error("{}", .0.message)]
     BadInputs(RunError),
@@ -727,6 +729,60 @@ impl Runtime {
         Ok(self.inner.fire(&mut book, id, fire)?)
     }
 
+    /// Starts a run through a flow's `call` trigger, for its `run` action
+    /// (core actions spec §3.3), as `call` with `wait: false` does: `inputs`
+    /// bound and checked as `call`'s are, and a run that made the request
+    /// as its caller.
+    pub fn fire_call(
+        &self,
+        id: &str,
+        origin: Origin,
+        inputs: BTreeMap<String, serde_json::Value>,
+        cause: Seq,
+    ) -> Result<Fired, FireError> {
+        let flow = self
+            .inner
+            .book()
+            .flows
+            .get(id)
+            .map(|slot| slot.flow.clone())
+            .ok_or_else(|| FireError::UnknownFlow(id.to_owned()))?;
+        if !flow.enabled {
+            return Err(FireError::Disabled(id.to_owned()));
+        }
+        let trigger = flow
+            .triggers
+            .iter()
+            .position(|t| matches!(t, Trigger::Call {}))
+            .ok_or_else(|| FireError::NoCallTrigger(id.to_owned()))?;
+        let input = self
+            .inner
+            .bind_inputs(&flow, inputs, true)
+            .map_err(FireError::BadInputs)?;
+        let caller = match &origin {
+            Origin::Flow { flow, run, .. } => Value::Map(vec![
+                ("flow".into(), flow.as_str().into()),
+                ("run".into(), run.as_str().into()),
+            ]),
+            _ => Value::Nil,
+        };
+        let payload = Value::Map(vec![("caller".into(), caller)]);
+        let failed = self.inner.failed_condition(&flow, &payload);
+        let mut book = self.inner.book();
+        if !book.flows.contains_key(id) {
+            return Err(FireError::UnknownFlow(id.to_owned()));
+        }
+        let fire = Fire {
+            trigger,
+            cause: Some(cause),
+            origin,
+            payload,
+            input,
+            failed_condition: failed,
+        };
+        Ok(self.inner.fire(&mut book, id, fire)?)
+    }
+
     /// Starts a flow's run for its custom connection's action (composition spec
     /// §6.2): its `action` trigger, with the action's params bound to its
     /// inputs, caused by the custom connection's `action.requested`.
@@ -1148,10 +1204,7 @@ impl Inner {
                     ));
                 }
                 if let Some(t) = source {
-                    payload.push((
-                        "source".into(),
-                        Value::Map(vec![("conn".into(), t.conn.as_str().into())]),
-                    ));
+                    payload.push(("source".into(), json_to_value(&t.to_json())));
                 }
                 if let Some(chain) = instance {
                     let json = serde_json::to_value(chain).unwrap_or_default();
@@ -2919,13 +2972,12 @@ impl RunTask {
     async fn action(
         &mut self,
         step: &str,
-        target: &super::ConnRef,
+        target: &Target,
         action: &str,
         params: &BTreeMap<String, Source<serde_json::Value>>,
         step_started: Seq,
         timeout: Option<StdDuration>,
     ) -> Result<Done, RunError> {
-        let conn = &target.conn;
         // Parameters that follow state are evaluated now; an `undefined` one
         // is left out.
         let mut computed = serde_json::Map::new();
@@ -2942,7 +2994,14 @@ impl RunTask {
                 computed.insert(name.clone(), v);
             }
         }
-        if any_dynamic && let Some(schema) = self.inner.actions.params_schema(conn, action).await {
+        let schema = match target.as_conn() {
+            Some(conn) if any_dynamic => self.inner.actions.params_schema(conn, action).await,
+            // A kind's own actions are built in (core actions spec §3).
+            None if any_dynamic => core_conn::action_def(target.kind, action)
+                .map(|d| serde_json::to_value(&d.params).expect("a manifest encodes as JSON")),
+            _ => None,
+        };
+        if let Some(schema) = schema {
             let computed = serde_json::Value::Object(computed.clone());
             let problems = schema::check(&schema, &computed);
             if !problems.is_empty() {
@@ -2954,9 +3013,9 @@ impl RunTask {
             }
         }
 
-        let mut req = ActionRequest::new(
+        let mut req = ActionRequest::to(
             self.origin(Some(step)),
-            conn.clone(),
+            target.clone(),
             action.to_owned(),
             covalence_protocol::to_value(&computed).expect("JSON encodes as MessagePack"),
         );
@@ -3014,33 +3073,84 @@ impl RunTask {
         }
     }
 
-    /// An action step's target: its literal, or the connection its source
-    /// gives now, which must be one of the constraint's plugin (plugin protocol spec
-    /// §13.9). Anything else fails the step with `no_target` before a request is made.
+    /// An action step's target: its literal, or what its source gives now,
+    /// which must be what the constraint names (plugin protocol spec §13.9):
+    /// a thing of its kind, a connection of its plugin, or an instance of its
+    /// template. A surface, component or flow must exist. Anything else fails
+    /// the step with `no_target` before a request is made.
     fn resolve_target(
         &self,
-        target: &Source<super::ConnRef>,
+        target: &super::ActionTarget,
         constraint: Option<&super::TargetConstraint>,
-    ) -> Result<super::ConnRef, RunError> {
-        if let Source::Literal(t) = target {
-            return Ok(t.clone());
-        }
+    ) -> Result<Target, RunError> {
         let no_target = |why: String| RunError::new("no_target", why);
-        let value = match (self.eval_raw(target), target.fallback()) {
-            (Ok(Some(v)), _) => v,
-            (Err(e), _) if e.code == "cancelled" => return Err(e),
-            (_, Some(f)) => serde_json::to_value(f).expect("a target encodes as JSON"),
-            (Ok(None), None) => return Err(no_target("the target is undefined".into())),
-            (Err(e), None) => return Err(e),
+        let resolved = match target {
+            super::ActionTarget::Source(Source::Literal(t)) => t.clone(),
+            super::ActionTarget::Source(source) => {
+                let value = match (self.eval_raw(source), source.fallback()) {
+                    (Ok(Some(v)), _) => v,
+                    (Err(e), _) if e.code == "cancelled" => return Err(e),
+                    (_, Some(f)) => serde_json::to_value(f).expect("a target encodes as JSON"),
+                    (Ok(None), None) => return Err(no_target("the target is undefined".into())),
+                    (Err(e), None) => return Err(e),
+                };
+                Target::from_json(&value)
+                    .map_err(|e| no_target(format!("{value} isn't a target: {e}")))?
+            }
+            super::ActionTarget::Of { kind, id } => {
+                let value = match (self.eval_raw(id), id.fallback()) {
+                    (Ok(Some(v)), _) => v,
+                    (Err(e), _) if e.code == "cancelled" => return Err(e),
+                    (_, Some(f)) => serde_json::Value::String(f.clone()),
+                    (Ok(None), None) => {
+                        return Err(no_target(format!("the {} is undefined", kind.as_str())));
+                    }
+                    (Err(e), None) => return Err(e),
+                };
+                match value {
+                    serde_json::Value::String(id) => Target::new(*kind, id),
+                    other => {
+                        return Err(no_target(format!("{other} isn't a {}'s ID", kind.as_str())));
+                    }
+                }
+            }
         };
-        let named = serde_json::from_value::<Target>(value.clone())
-            .map_err(|_| {
-                no_target(format!(
-                    "{value} isn't a target: a connection ID or {{conn}}"
-                ))
-            })?
-            .conn;
+        let literal = target.literal().is_some();
+        let Some(conn) = resolved.as_conn() else {
+            // A surface, a component or a flow: one that exists.
+            let Some(info) = self.inner.actions.describe(&resolved) else {
+                return Err(no_target(format!("no {resolved}")));
+            };
+            if literal {
+                return Ok(resolved);
+            }
+            match constraint {
+                Some(super::TargetConstraint::Kind { kind }) if *kind == resolved.kind => {}
+                Some(super::TargetConstraint::Template { template })
+                    if info.template.as_ref() == Some(template) => {}
+                Some(super::TargetConstraint::Template { template }) => {
+                    return Err(no_target(format!(
+                        "{resolved} isn't an instance of {template}"
+                    )));
+                }
+                Some(_) => {
+                    return Err(no_target(format!(
+                        "{resolved} isn't what the constraint names"
+                    )));
+                }
+                None => {
+                    return Err(no_target(
+                        "a target that follows state needs a constraint".into(),
+                    ));
+                }
+            }
+            return Ok(resolved);
+        };
+        if literal {
+            return Ok(resolved);
+        }
         // In ID form, as state holds it; an alias, as an expression may write it.
+        let named = conn.clone();
         let conn = if named == core_conn::CORE {
             named
         } else {
@@ -3088,13 +3198,21 @@ impl RunTask {
                     )));
                 }
             }
+            Some(super::TargetConstraint::Kind { kind })
+                if *kind == crate::select::TargetKind::Connection => {}
+            Some(super::TargetConstraint::Kind { kind }) => {
+                return Err(no_target(format!(
+                    "connection {conn:?} isn't a {}",
+                    kind.as_str()
+                )));
+            }
             None => {
                 return Err(no_target(
                     "a target that follows state needs a constraint".into(),
                 ));
             }
         }
-        Ok(super::ConnRef { conn })
+        Ok(Target::conn(conn))
     }
 
     /// Sleeps, or returns `cancelled` when the run is cancelled.

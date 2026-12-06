@@ -556,7 +556,7 @@ impl covalence_core::engine::Actions for Recorder {
                         req.origin.clone(),
                         Record::ActionRequested(covalence_core::journal::ActionRequestedRecord {
                             call: "call".into(),
-                            conn: req.conn.clone(),
+                            target: req.target.clone(),
                             action: req.action.clone(),
                             params: req.params.clone(),
                             deadline: None,

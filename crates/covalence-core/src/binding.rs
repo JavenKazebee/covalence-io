@@ -688,13 +688,13 @@ impl Validation<'_> {
                     }
                 }
                 crate::dataflow::Sink::Action { action } => {
-                    if let Some(t) = action.target.literal()
-                        && !self.ctx.conns.contains(&t.conn)
+                    if let Some(conn) = action.target.literal().and_then(|t| t.as_conn())
+                        && !self.ctx.conns.contains(conn)
                     {
                         self.error(
                             at(&here, &[key("action"), key("target")]),
                             Code::UnknownConnection,
-                            format!("no connection {:?}", t.conn),
+                            format!("no connection {conn:?}"),
                         );
                     }
                     for (name, s) in &action.params {

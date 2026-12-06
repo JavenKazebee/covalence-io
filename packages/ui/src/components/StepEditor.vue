@@ -2,18 +2,22 @@
 import { computed, watch } from "vue";
 import { stepsBefore } from "../flows/expr";
 import {
+  BUILT_IN_KINDS,
   CORE,
-  coreItemOf,
   freshStepId,
   isDuration,
   newArmDraft,
+  ownForm,
   paramProblems,
+  pluginOf,
   problemsAt,
   valuesOf,
   type PathSegment,
   type ShownProblem,
   type StepContext,
   type StepDraft,
+  type TargetConstraint,
+  type TargetKey,
 } from "../flows/model";
 import { fieldsOf, initialValues } from "../forms/schema";
 import { newSource, type Expect, type Json } from "../sources/model";
@@ -49,12 +53,16 @@ const emit = defineEmits<{ move: [by: -1 | 1]; remove: []; reshape: [path: PathS
 const catalog = useCatalogStore();
 const surfaces = useSurfacesStore();
 const flows = useFlowsStore();
-const conn = computed(() => catalog.connections.find((c) => c.id === step.value.conn) ?? null);
-/** A target that follows state, typed by its constraint's plugin (plugin protocol §13.9). */
-const held = computed(() => step.value.targetSource !== null);
-const manifest = computed(() =>
-  held.value ? catalog.manifest(step.value.constraint) : conn.value === null ? null : catalog.manifest(conn.value.plugin),
+const conn = computed(() =>
+  step.value.targetKey === "conn" ? (catalog.connections.find((c) => c.id === step.value.conn) ?? null) : null,
 );
+/** A target that follows state, typed by its constraint (plugin protocol §13.9). */
+const held = computed(() => step.value.targetSource !== null);
+/** The actions' manifest: a surface's, component's or flow's own, a connection's plugin's, or a held one's constraint's. */
+const manifest = computed(() => {
+  const plugin = pluginOf(step.value) ?? (held.value ? undefined : conn.value?.plugin);
+  return plugin === undefined ? null : catalog.manifest(plugin);
+});
 const actions = computed(() => manifest.value?.actions ?? []);
 const action = computed(() => actions.value.find((a) => a.id === step.value.action) ?? null);
 const fields = computed(() => (action.value === null ? [] : fieldsOf(action.value.params)));
@@ -100,92 +108,94 @@ watch(
 );
 
 /** A new target or action starts from that action's defaults, and renames an ID still left as generated. */
-function retarget(connId: string, actionId: string) {
+function retarget(actionId: string) {
   const s = step.value;
   const generated = new RegExp(`^(step|${s.action || "step"})\\d+$`).test(s.id);
-  s.conn = connId;
   s.action = actionId;
   s.params = {};
   s.sources = {};
-  const plugin = s.targetSource !== null ? s.constraint : catalog.connections.find((c) => c.id === connId)?.plugin;
-  const def = plugin === undefined ? undefined : catalog.manifest(plugin)?.actions.find((a) => a.id === actionId);
-  s.values = def === undefined || connId === CORE ? {} : initialValues(fieldsOf(def.params));
-  if (connId === CORE) s.params = coreDefaults(actionId);
+  const def = manifest.value?.actions.find((a) => a.id === actionId);
+  s.values = def === undefined || ownForm(s) ? {} : initialValues(fieldsOf(def.params));
+  if (ownForm(s)) s.params = ownDefaults(actionId);
   if (generated && actionId !== "") s.id = freshStepId(actionId, [...props.ctx.all].filter((id) => id !== s.id));
 }
 
-/** The `<select>` value for "any connection of this plugin, held in a variable". */
-const HELD = "\u0000held:";
-/** Plugins with a connection, for a target held in a variable; not `core`, whose actions take what they act on as a parameter. */
-const heldPlugins = computed(() => {
-  const ids = [...new Set(catalog.connections.filter((c) => c.id !== CORE).map((c) => c.plugin))];
-  return ids.map((id) => ({ id, name: catalog.manifest(id)?.name ?? id }));
+/**
+ * The target `<select>`'s options, each `<key>\u0000<id>` for a fixed one,
+ * or `held\u0000<constraint as JSON>` for one that follows state.
+ */
+const SEP = "\u0000";
+const fixedValue = (key: TargetKey, id: string) => `${key}${SEP}${id}`;
+const heldValue = (key: TargetKey, c: TargetConstraint) => `held${SEP}${key}${SEP}${JSON.stringify(c)}`;
+const kindNames: Record<string, string> = { surface: "surface", component: "component", flow: "flow" };
+
+/** Connections that take actions: every one but `core`, which has none. */
+const targetConns = computed(() => catalog.connections.filter((c) => c.id !== CORE));
+
+/** Plugins with a connection; component templates; and the kinds, for a target held in a variable. */
+const heldOptions = computed(() => {
+  const plugins = [...new Set(catalog.connections.filter((c) => c.id !== CORE).map((c) => c.plugin))].map((id) => ({
+    value: heldValue("conn", { plugin: id }),
+    name: `The ${catalog.manifest(id)?.name ?? id} in a variable…`,
+  }));
+  const kinds = BUILT_IN_KINDS.map((k) => ({ value: heldValue(k, { kind: k }), name: `The ${kindNames[k]} in a variable…` }));
+  const templates = surfaces.components
+    .filter((c) => c.template === undefined && Object.keys(c.params ?? {}).length > 0)
+    .map((c) => ({ value: heldValue("component", { template: c.id }), name: `The ${c.name} in a variable…` }));
+  return [...plugins, ...kinds, ...templates];
 });
 
-function pickConn(value: string) {
+const targetValue = computed(() => {
   const s = step.value;
-  let plugin: string | undefined;
-  let connId = value;
-  if (value.startsWith(HELD)) {
-    plugin = value.slice(HELD.length);
-    connId = "";
-    s.targetSource ??= { ref: { root: "vars", path: ["target"] } };
-    s.constraint = plugin;
+  return s.targetSource === null
+    ? fixedValue(s.targetKey, s.conn)
+    : heldValue(s.targetKey, s.constraint ?? { kind: s.targetKey === "conn" ? "connection" : s.targetKey });
+});
+/** What's picked, when it isn't one of the options: a held target with a constraint the editor doesn't offer, or an unknown ID. */
+const targetUnlisted = computed(() => {
+  const v = targetValue.value;
+  const listed = [
+    ...catalog.connections.filter((c) => c.id !== CORE).map((c) => fixedValue("conn", c.id)),
+    ...surfaces.surfaces.map((x) => fixedValue("surface", x.id)),
+    ...surfaces.shown.map((x) => fixedValue("component", x.id)),
+    ...flows.flows.map((f) => fixedValue("flow", f.id)),
+    ...heldOptions.value.map((o) => o.value),
+  ];
+  return listed.includes(v) ? null : v;
+});
+const targetLabel = computed(() => {
+  const s = step.value;
+  if (s.targetSource !== null) return `The ${s.targetKey === "conn" ? "connection" : s.targetKey} in a variable`;
+  if (s.conn === "") return "Pick a target";
+  return s.targetKey === "conn" ? s.conn : `${s.targetKey} ${s.conn}`;
+});
+
+function pickTarget(value: string) {
+  const s = step.value;
+  const parts = value.split(SEP);
+  if (parts[0] === "held") {
+    const key = parts[1] as TargetKey;
+    s.targetKey = key;
+    s.conn = "";
+    s.targetSource ??= { ref: { root: "vars", path: [key === "conn" ? "target" : key === "surface" ? "deck" : key] } };
+    s.constraint = JSON.parse(parts.slice(2).join(SEP)) as TargetConstraint;
   } else {
-    plugin = catalog.connections.find((c) => c.id === value)?.plugin;
+    s.targetKey = parts[0] as TargetKey;
+    s.conn = parts.slice(1).join(SEP);
     s.targetSource = null;
-    s.constraint = "";
+    s.constraint = null;
   }
-  const list = plugin === undefined ? [] : (catalog.manifest(plugin)?.actions ?? []);
-  retarget(connId, list.some((a) => a.id === s.action) ? s.action : (list[0]?.id ?? ""));
+  const list = manifest.value?.actions ?? [];
+  retarget(list.some((a) => a.id === s.action) ? s.action : (list[0]?.id ?? ""));
 }
 
-// ---- core: a surface or a flow, by parameter, and its action's own form ----
-
-const isCore = computed(() => step.value.conn === CORE);
-/** `surface` or `flow`: the parameter that names what the action acts on (core actions §2). */
-const coreItem = computed(() => coreItemOf(step.value.action));
-/** The surfaces or flows the action can act on. */
-const coreItems = computed<{ id: string; name: string }[]>(() =>
-  coreItem.value === "flow"
-    ? flows.flows.map((f) => ({ id: f.id, name: f.name }))
-    : surfaces.surfaces.map((x) => ({ id: x.id, name: x.name })),
-);
-const STATE = "\u0000state";
-/** The picked surface or flow's ID, or "" when it follows state. */
-const coreItemId = computed(() => {
-  const item = coreItem.value;
-  if (item === null || item in step.value.sources) return "";
-  const v = step.value.params[item];
-  return typeof v === "string" ? v : "";
-});
-
-function setCoreItem(value: string) {
-  const s = step.value;
-  const item = coreItem.value;
-  if (item === null) return;
-  if (value === STATE) {
-    s.sources[item] = { ref: { root: "vars", path: [item === "flow" ? "flow" : "deck"] } };
-    delete s.params[item];
-  } else {
-    delete s.sources[item];
-    s.params[item] = value;
-  }
-}
-
-/** A fresh `core` action's params: the first surface or flow, show nothing, press the first key, enable. */
-function coreDefaults(action: string): Record<string, Json> {
-  const surface = surfaces.surfaces[0]?.id ?? "";
-  const flow = flows.flows[0]?.id ?? "";
+/** A fresh `navigate` shows the first shown component; a fresh `inject` presses the first key. */
+function ownDefaults(action: string): Record<string, Json> {
   switch (action) {
     case "navigate":
-      return { surface, component: surfaces.shown[0]?.id ?? null };
+      return { component: surfaces.shown[0]?.id ?? null };
     case "inject":
-      return { surface, control: "k0", input: "down" };
-    case "cancelRuns":
-      return { flow };
-    case "setEnabled":
-      return { flow, enabled: true };
+      return { control: "k0", input: "down" };
     default:
       return {};
   }
@@ -346,32 +356,63 @@ function toggleElse() {
     <template v-if="step.kind === 'action'">
       <div class="row">
         <div class="field">
-          <label :for="`${prefix}-conn`">Connection</label>
+          <label :for="`${prefix}-conn`">Target</label>
           <select
             :id="`${prefix}-conn`"
-            :value="held ? HELD + step.constraint : step.conn"
-            @change="pickConn(($event.target as HTMLSelectElement).value)"
+            :value="targetValue"
+            @change="pickTarget(($event.target as HTMLSelectElement).value)"
           >
             <option
-              v-if="held ? !heldPlugins.some((p) => p.id === step.constraint) : conn === null"
-              :value="held ? HELD + step.constraint : step.conn"
+              v-if="targetUnlisted !== null"
+              :value="targetUnlisted"
             >
-              {{ held ? `The ${step.constraint} in a variable` : step.conn || "Pick a connection" }}
+              {{ targetLabel }}
             </option>
-            <option
-              v-for="c in catalog.connections"
-              :key="c.id"
-              :value="c.id"
-            >
-              {{ c.alias }}
-            </option>
-            <option
-              v-for="p in heldPlugins"
-              :key="p.id"
-              :value="HELD + p.id"
-            >
-              The {{ p.name }} in a variable…
-            </option>
+            <optgroup label="Connections">
+              <option
+                v-for="c in targetConns"
+                :key="c.id"
+                :value="fixedValue('conn', c.id)"
+              >
+                {{ c.alias }}
+              </option>
+            </optgroup>
+            <optgroup label="Surfaces">
+              <option
+                v-for="x in surfaces.surfaces"
+                :key="x.id"
+                :value="fixedValue('surface', x.id)"
+              >
+                {{ x.name }}
+              </option>
+            </optgroup>
+            <optgroup label="Components">
+              <option
+                v-for="x in surfaces.shown"
+                :key="x.id"
+                :value="fixedValue('component', x.id)"
+              >
+                {{ x.name }}
+              </option>
+            </optgroup>
+            <optgroup label="Flows">
+              <option
+                v-for="f in flows.flows"
+                :key="f.id"
+                :value="fixedValue('flow', f.id)"
+              >
+                {{ f.name }}
+              </option>
+            </optgroup>
+            <optgroup label="In a variable">
+              <option
+                v-for="o in heldOptions"
+                :key="o.value"
+                :value="o.value"
+              >
+                {{ o.name }}
+              </option>
+            </optgroup>
           </select>
         </div>
         <div
@@ -387,7 +428,7 @@ function toggleElse() {
             :known="known"
             :all="ctx.all"
           />
-          <small class="hint">A connection of {{ manifest?.name ?? step.constraint }}, by ID.</small>
+          <small class="hint">{{ step.targetKey === "conn" ? `A connection of ${manifest?.name ?? "its plugin"}` : `A ${step.targetKey}` }}, by ID.</small>
         </div>
         <div class="field">
           <label :for="`${prefix}-action`">Action</label>
@@ -395,7 +436,7 @@ function toggleElse() {
             :id="`${prefix}-action`"
             :value="step.action"
             :disabled="manifest === null"
-            @change="retarget(step.conn, ($event.target as HTMLSelectElement).value)"
+            @change="retarget(($event.target as HTMLSelectElement).value)"
           >
             <option
               v-if="action === null"
@@ -414,50 +455,9 @@ function toggleElse() {
         </div>
       </div>
       <div
-        v-if="isCore && coreItem !== null"
+        v-if="ownForm(step)"
         class="row core"
       >
-        <div class="field">
-          <label :for="`${prefix}-item`">{{ coreItem === "flow" ? "Flow" : "Surface" }}</label>
-          <select
-            :id="`${prefix}-item`"
-            :value="coreItem in step.sources ? STATE : coreItemId"
-            @change="setCoreItem(($event.target as HTMLSelectElement).value)"
-          >
-            <option
-              v-if="!(coreItem in step.sources) && !coreItems.some((i) => i.id === coreItemId)"
-              :value="coreItemId"
-            >
-              {{ coreItemId || `Pick a ${coreItem}` }}
-            </option>
-            <option
-              v-for="item in coreItems"
-              :key="item.id"
-              :value="item.id"
-            >
-              {{ item.name }}
-            </option>
-            <option :value="STATE">
-              The one in a variable…
-            </option>
-          </select>
-        </div>
-        <div
-          v-if="coreItem in step.sources"
-          class="field"
-        >
-          <label>Held in</label>
-          <SourceInput
-            v-model="step.sources[coreItem]!"
-            :label="coreItem === 'flow' ? 'Flow' : 'Surface'"
-            :forms="['ref', 'expr']"
-            :problems="at('params', coreItem)"
-            :known="known"
-            :all="ctx.all"
-          />
-          <small class="hint">A {{ coreItem }}'s ID.</small>
-        </div>
-
         <template v-if="step.action === 'navigate'">
           <div class="field">
             <label :for="`${prefix}-component`">To page</label>
@@ -527,21 +527,14 @@ function toggleElse() {
             >
           </div>
         </template>
-        <template v-else-if="step.action === 'setEnabled'">
-          <label class="check"><input
-            type="checkbox"
-            :checked="step.params.enabled === true"
-            @change="step.params.enabled = ($event.target as HTMLInputElement).checked"
-          > Enabled</label>
-        </template>
         <small
-          v-for="(p, j) in [...at('target'), ...at('params')]"
+          v-for="(p, j) in at('params')"
           :key="j"
           :class="p.warning ? 'warn' : 'error'"
         >{{ p.message }}</small>
       </div>
       <SchemaForm
-        v-if="action !== null && !isCore"
+        v-if="action !== null && !ownForm(step)"
         v-model="step.values"
         v-model:sources="step.sources"
         :fields="fields"
@@ -558,7 +551,7 @@ function toggleElse() {
         v-else-if="step.conn !== '' && manifest === null"
         class="muted"
       >
-        This connection's plugin hasn't loaded, so its params can't be edited. Saving keeps them:
+        This target's actions haven't loaded, so its params can't be edited. Saving keeps them:
         <code>{{ JSON.stringify(step.params) }}</code>
       </p>
     </template>

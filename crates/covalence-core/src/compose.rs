@@ -420,7 +420,7 @@ pub fn expand(
         ItemsFrom::Targets(selector) => selector
             .resolve(targets, Some(&mut eval))?
             .into_iter()
-            .map(|t| serde_json::json!({ "conn": t.conn }))
+            .map(|t| t.to_json())
             .collect(),
     };
     let mut reads = eval.reads;

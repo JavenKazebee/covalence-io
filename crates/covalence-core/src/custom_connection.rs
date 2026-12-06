@@ -767,7 +767,9 @@ pub fn validate(c: &CustomConnection, ctx: &Context<'_>) -> Report {
         }
         if let crate::flow::EventSource::Target { target } = &event.from {
             let mut own = false;
-            target.each_id(&mut Vec::new(), &mut |_, t| own |= t.conn == c.id);
+            target.each_id(&mut Vec::new(), &mut |_, t| {
+                own |= t.as_conn() == Some(&c.id)
+            });
             if own {
                 errors.push(Problem::new(
                     join(&at, "from"),
@@ -904,13 +906,13 @@ fn state_problems(
             )),
             Sink::Action { action } => {
                 let here = join(&here, "action");
-                if let Some(target) = action.target.literal()
-                    && !ctx.conns.contains(&target.conn)
+                if let Some(conn) = action.target.literal().and_then(|t| t.as_conn())
+                    && !ctx.conns.contains(conn)
                 {
                     errors.push(Problem::new(
                         join(&here, "target"),
                         Code::UnknownConnection,
-                        format!("no connection {:?}", target.conn),
+                        format!("no connection {conn:?}"),
                     ));
                 }
                 sources(

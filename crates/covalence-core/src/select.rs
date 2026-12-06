@@ -7,7 +7,7 @@
 //! | Domain | ID | Forms | Resolves to |
 //! |---|---|---|---|
 //! | [`Controls`] | a control ID | `region`, `near`, `has` | control IDs, by `at`, row-major |
-//! | [`Targets`] | a [`Target`] | `plugin`, `template` | targets, by connection ID |
+//! | [`Targets`] | a [`Target`] | `plugin`, `template` | connections, by ID |
 //! | [`Paths`] | a [`Ref`] | `match` | a match against a path, with captures |
 //!
 //! Controls and targets resolve within a universe the caller gives (a
@@ -516,16 +516,107 @@ fn order_key(c: &ControlView, i: usize) -> (bool, u32, u32, usize) {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Targets;
 
-/// A connection (plugin protocol spec §13.9), by ID: `"vh"`, or `{conn: "vh"}` as a step
-/// stores it.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// The kinds of thing an action targets (plugin protocol spec §13.9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TargetKind {
+    /// A plugin's connection or a custom connection.
+    Connection,
+    Component,
+    Surface,
+    Flow,
+}
+
+impl TargetKind {
+    pub const ALL: [TargetKind; 4] = [
+        TargetKind::Connection,
+        TargetKind::Component,
+        TargetKind::Surface,
+        TargetKind::Flow,
+    ];
+
+    /// `connection`, `component`, `surface` or `flow`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TargetKind::Connection => "connection",
+            TargetKind::Component => "component",
+            TargetKind::Surface => "surface",
+            TargetKind::Flow => "flow",
+        }
+    }
+
+    /// The key a target of this kind is written under: `{conn}`, `{component}`…
+    pub fn key(self) -> &'static str {
+        match self {
+            TargetKind::Connection => "conn",
+            other => other.as_str(),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<TargetKind> {
+        TargetKind::ALL.into_iter().find(|k| k.key() == key)
+    }
+}
+
+/// A target (plugin protocol spec §13.9): one thing of any kind, by ID, as
+/// `{conn: "vh"}`, `{component: <id>}`, `{surface: <id>}` or `{flow: <id>}`.
+/// A bare string is a connection ID, as state holds one. What's within it
+/// (a router's output, a child's list) is the action's parameter.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Target {
-    pub conn: ConnId,
+    pub kind: TargetKind,
+    pub id: String,
 }
 
 impl Target {
     pub fn conn(conn: impl Into<ConnId>) -> Self {
-        Target { conn: conn.into() }
+        Target::new(TargetKind::Connection, conn)
+    }
+
+    pub fn new(kind: TargetKind, id: impl Into<String>) -> Self {
+        Target {
+            kind,
+            id: id.into(),
+        }
+    }
+
+    /// Its connection's ID, if it's a connection.
+    pub fn as_conn(&self) -> Option<&ConnId> {
+        (self.kind == TargetKind::Connection).then_some(&self.id)
+    }
+
+    /// Reads one from JSON: a connection ID, or an object with one kind's key.
+    pub fn from_json(json: &Json) -> Result<Target, String> {
+        const SHAPE: &str =
+            "a target is a connection ID, or one of {conn}, {component}, {surface} and {flow}";
+        match json {
+            Json::String(conn) => Ok(Target::conn(conn.as_str())),
+            Json::Object(map) if map.len() == 1 => {
+                let (k, v) = map.iter().next().expect("one entry");
+                let kind = TargetKind::from_key(k)
+                    .ok_or_else(|| format!("{k:?} isn't part of a target: {SHAPE}"))?;
+                match v {
+                    Json::String(id) => Ok(Target::new(kind, id.as_str())),
+                    _ => Err(format!("a target's {k:?} is an ID")),
+                }
+            }
+            _ => Err(SHAPE.into()),
+        }
+    }
+
+    pub fn to_json(&self) -> Json {
+        let mut map = Map::new();
+        map.insert(self.kind.key().into(), Json::String(self.id.clone()));
+        Json::Object(map)
+    }
+}
+
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.kind {
+            TargetKind::Connection => f.write_str(&self.id),
+            kind => write!(f, "{} {}", kind.as_str(), self.id),
+        }
     }
 }
 
@@ -534,27 +625,35 @@ impl<'de> Deserialize<'de> for Target {
         // `deny_unknown_fields` can't be combined with `untagged`, so the
         // object form is checked by hand.
         let json = Json::deserialize(deserializer)?;
-        match &json {
-            Json::String(conn) => Ok(Target::conn(conn.as_str())),
-            Json::Object(map) => {
-                if let Some(extra) = map.keys().find(|k| *k != "conn") {
-                    return Err(D::Error::custom(format!(
-                        "{extra:?} isn't part of a target, which is a connection: {{conn}}"
-                    )));
-                }
-                match map.get("conn") {
-                    Some(Json::String(conn)) => Ok(Target::conn(conn.as_str())),
-                    _ => Err(D::Error::custom("a target is a connection ID or {conn}")),
-                }
-            }
-            _ => Err(D::Error::custom("a target is a connection ID or {conn}")),
+        Target::from_json(&json).map_err(D::Error::custom)
+    }
+}
+
+/// A connection is stored as its ID, as selectors and sinks write it; any
+/// other kind as `{<key>: id}` (plugin protocol spec §13.9).
+impl Serialize for Target {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.kind {
+            TargetKind::Connection => self.id.serialize(serializer),
+            _ => target_map::serialize(self, serializer),
         }
     }
 }
 
-impl Serialize for Target {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.conn.serialize(serializer)
+/// A target always as `{<key>: id}`, as a step and the journal store it.
+pub mod target_map {
+    use super::Target;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(t: &Target, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry(t.kind.key(), &t.id)?;
+        map.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Target, D::Error> {
+        Target::deserialize(deserializer)
     }
 }
 
@@ -591,7 +690,7 @@ impl Selector<Targets> {
     ) -> Result<Vec<Target>, ExprError> {
         let mut sorted: Vec<&TargetView> = conns.iter().collect();
         sorted.sort_by(|a, b| a.conn.cmp(&b.conn));
-        let index_of = |t: &Target| sorted.iter().position(|c| c.conn == t.conn);
+        let index_of = |t: &Target| sorted.iter().position(|c| Some(&c.conn) == t.as_conn());
         let from_expr = |v: &Json| serde_json::from_value::<Target>(v.clone()).ok();
         let form = |f: &TargetForm| -> BTreeSet<usize> {
             (0..sorted.len())
@@ -989,13 +1088,19 @@ impl Selector<Controls> {
 impl Selector<Targets> {
     pub fn problems(&self, known: &dyn Fn(&ConnId) -> bool) -> Vec<(Path, Issue)> {
         let mut out = Vec::new();
-        self.each_id(&mut Vec::new(), &mut |at, t| {
-            if !known(&t.conn) {
-                out.push((
-                    at.clone(),
-                    Issue::Unknown(format!("no connection {:?}", t.conn)),
-                ));
-            }
+        self.each_id(&mut Vec::new(), &mut |at, t| match t.as_conn() {
+            Some(conn) if !known(conn) => out.push((
+                at.clone(),
+                Issue::Unknown(format!("no connection {conn:?}")),
+            )),
+            Some(_) => {}
+            None => out.push((
+                at.clone(),
+                Issue::Bad(format!(
+                    "only connections are picked here, not a {}",
+                    t.kind.as_str()
+                )),
+            )),
         });
         out
     }

@@ -35,9 +35,9 @@ Each phase leaves the project working, and the specs' **(M11)** markers come off
 
 **Every kind is a target**
 
-- [ ] A step `navigate` on `{surface: {ref: vars.deck}}` with the constraint `{kind: "surface"}` changes the page on whichever deck the variable holds; `run` and `cancelRuns` on `{flow}` and `scroll` on `{component}` work; `core` has no actions, and the old `core.navigate` is `unknownAction`.
-- [ ] `{template: <Camera strip>}` picks component instances as it picks custom connection instances; a step on a component, surface or flow is typed against that kind's actions in the editor and on save.
-- [ ] Simulate mode still navigates decks and cancels runs, and suppresses `setBrightness`.
+- [x] A step `navigate` on `{surface: {ref: vars.deck}}` with the constraint `{kind: "surface"}` changes the page on whichever deck the variable holds; `run` and `cancelRuns` on `{flow}` and `scroll` on `{component}` work; `core` has no actions, and the old `core.navigate` is `unknownAction`.
+- [x] `{template: <Camera strip>}` picks component instances as it picks custom connection instances; a step on a component, surface or flow is typed against that kind's actions in the editor and on save. The kinds' manifests are served in `GET /plugins`, and the editor's Target picker lists connections, surfaces, shown components, flows, and plugins, kinds and templates for a target in a variable. Events from components, surfaces and flows, and their state in `target(t)`, are still to come.
+- [x] Simulate mode still navigates decks and cancels runs, and suppresses `setBrightness`.
 
 **Components have state, events and actions**
 

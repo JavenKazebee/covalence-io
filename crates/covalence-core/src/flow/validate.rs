@@ -14,7 +14,7 @@ use crate::compose;
 use crate::expr::{At, Evaluator};
 use crate::journal::ControlEvent;
 use crate::param::ParamDef;
-use crate::select::{Controls, Issue, Pattern, Selector, Targets};
+use crate::select::{Controls, Issue, Pattern, Selector, Target, TargetKind, Targets};
 use crate::source::{Part, Ref, ScopeName, Source};
 use crate::state::ConnId;
 use crate::surface::{self, ComponentId};
@@ -231,7 +231,9 @@ macro_rules! path {
 /// The connections a target selector names by ID.
 fn target_ids(target: &Selector<Targets>) -> Vec<ConnId> {
     let mut out = Vec::new();
-    target.each_id(&mut Vec::new(), &mut |_, t| out.push(t.conn.clone()));
+    target.each_id(&mut Vec::new(), &mut |_, t| {
+        out.extend(t.as_conn().cloned())
+    });
     out
 }
 
@@ -883,29 +885,33 @@ impl<'a> Validation<'a> {
         self.report.warnings.push(Problem::new(path, code, message));
     }
 
-    /// A `core` action's literal `surface` or `flow` parameters name ones that
-    /// exist (core actions spec §2). Ones that follow state are checked when the step runs.
-    fn core_items(
-        &mut self,
-        action: &str,
-        params: &BTreeMap<String, Source<Value>>,
-        at: &[PathSegment],
-    ) {
-        for (name, item) in core_conn::items_of(action) {
-            let Some(Value::String(id)) = params.get(&name).and_then(|p| p.literal()) else {
-                continue;
-            };
-            let known = match item {
-                core_conn::Item::Surface => self.ctx.surfaces.contains(id.as_str()),
-                core_conn::Item::Flow => self.ctx.flows.contains_key(id.as_str()),
-            };
-            if !known {
-                self.error(
-                    join(at, &[key("params"), key(&name)]),
-                    Code::UnknownTarget,
-                    format!("no {} {id:?}", item.as_str()),
-                );
+    /// Whether a surface, a component or a flow is there by this ID. A
+    /// component's shown item (`<id>[<key>]`) or child (`<id>/<slug>`) is
+    /// checked by its shown component's ID; what's within it, when the step
+    /// runs (plugin protocol spec §13.9).
+    fn exists(&self, target: &Target) -> bool {
+        match target.kind {
+            TargetKind::Connection => self.ctx.conns.contains_key(&target.id),
+            TargetKind::Surface => self.ctx.surfaces.contains(target.id.as_str()),
+            TargetKind::Flow => self.ctx.flows.contains_key(&target.id),
+            TargetKind::Component => {
+                let base = target.id.split(['/', '[']).next().unwrap_or_default();
+                self.ctx.components.contains_key(base)
             }
+        }
+    }
+
+    /// The kind a template is of, by its ID: a custom connection's, a
+    /// component's or a flow's (composition spec §6.5).
+    fn template_kind(&self, template: &str) -> Option<TargetKind> {
+        if self.ctx.custom_connections.contains_key(template) {
+            Some(TargetKind::Connection)
+        } else if self.ctx.components.contains_key(template) {
+            Some(TargetKind::Component)
+        } else if self.ctx.flows.contains_key(template) {
+            Some(TargetKind::Flow)
+        } else {
+            None
         }
     }
 
@@ -951,7 +957,7 @@ impl<'a> Validation<'a> {
                 // Names are checked against each connection named by ID.
                 let mut named = Vec::new();
                 target.each_id(&mut join(at, &[key("target")]), &mut |p, t| {
-                    named.push((p.clone(), t.conn.clone()));
+                    named.extend(t.as_conn().map(|c| (p.clone(), c.clone())));
                 });
                 for (p, conn) in named {
                     if !self.ctx.conns.contains_key(&conn) {
@@ -1239,35 +1245,109 @@ impl<'a> Validation<'a> {
                     self.source(join(here, &[key("params"), key(name)]), param);
                 }
                 let manifest: &Manifest = match target.literal() {
-                    Some(t) if t.conn == core_conn::CORE => {
-                        self.core_items(action, params, here);
-                        core_conn::manifest()
+                    // A surface, a component or a flow takes its own
+                    // actions (core actions spec §3).
+                    Some(t) if t.as_conn().is_none() => {
+                        if !self.exists(t) {
+                            self.error(
+                                join(&at("target"), &[key(t.kind.key())]),
+                                Code::UnknownTarget,
+                                format!("no {t}"),
+                            );
+                            return;
+                        }
+                        core_conn::kind_manifest(t.kind).expect("a kind's actions")
                     }
                     Some(t) => {
-                        self.acted_on.insert(t.conn.clone());
-                        let Some(manifest) = self.manifest_of(&t.conn, at("target")) else {
-                            return;
-                        };
-                        manifest
+                        let conn = t.as_conn().expect("a connection");
+                        if conn != core_conn::CORE {
+                            self.acted_on.insert(conn.clone());
+                        }
+                        if conn == core_conn::CORE {
+                            core_conn::manifest()
+                        } else {
+                            let Some(manifest) = self.manifest_of(conn, at("target")) else {
+                                return;
+                            };
+                            manifest
+                        }
                     }
                     // It follows state: typed by its constraint (plugin protocol spec §13.9).
                     None => {
-                        self.source(at("target"), target);
+                        match target {
+                            super::ActionTarget::Source(s) => self.source(at("target"), s),
+                            super::ActionTarget::Of { kind, id } => {
+                                self.source(join(&at("target"), &[key(kind.key())]), id)
+                            }
+                        }
                         let Some(c) = constraint else {
                             self.error(
                                 at("constraint"),
                                 Code::Invalid,
-                                "a target that follows state needs a constraint: {plugin} or {template}".into(),
+                                "a target that follows state needs a constraint: {plugin}, {template} or {kind}".into(),
                             );
                             return;
                         };
+                        // What the constraint says it is, and what the
+                        // target's form says, must agree.
+                        let of = match c {
+                            super::TargetConstraint::Plugin { .. } => Some(TargetKind::Connection),
+                            super::TargetConstraint::Kind { kind } => Some(*kind),
+                            super::TargetConstraint::Template { template } => {
+                                let kind = self.template_kind(template);
+                                if kind.is_none() {
+                                    self.error(
+                                        join(&at("constraint"), &[key("template")]),
+                                        Code::UnknownTarget,
+                                        format!("no template {template:?}"),
+                                    );
+                                    return;
+                                }
+                                kind
+                            }
+                        };
+                        if let (Some(form), Some(of)) = (target.kind(), of)
+                            && form != of
+                        {
+                            self.error(
+                                at("constraint"),
+                                Code::Invalid,
+                                format!(
+                                    "the target is a {}, and the constraint names a {}",
+                                    form.as_str(),
+                                    of.as_str()
+                                ),
+                            );
+                            return;
+                        }
                         let manifest = match c {
                             super::TargetConstraint::Plugin { plugin } => {
                                 self.manifest_of_plugin(plugin, at("constraint"))
                             }
-                            // Typed by the template's actions (composition spec §6.5).
+                            super::TargetConstraint::Kind {
+                                kind: TargetKind::Connection,
+                            } => {
+                                self.error(
+                                    join(&at("constraint"), &[key("kind")]),
+                                    Code::Invalid,
+                                    "a connection that follows state is constrained by its plugin or its template, which say what actions it has".into(),
+                                );
+                                None
+                            }
+                            super::TargetConstraint::Kind { kind } => {
+                                core_conn::kind_manifest(*kind)
+                            }
+                            // Typed by the template's actions (composition
+                            // spec §6.5): a custom connection's declared
+                            // ones, or a component's or flow's kind's.
                             super::TargetConstraint::Template { template } => {
-                                self.manifest_of(template, at("constraint"))
+                                match self.template_kind(template) {
+                                    Some(TargetKind::Connection) => {
+                                        self.manifest_of(template, at("constraint"))
+                                    }
+                                    Some(kind) => core_conn::kind_manifest(kind),
+                                    None => None,
+                                }
                             }
                         };
                         let Some(manifest) = manifest else {
@@ -1277,7 +1357,12 @@ impl<'a> Validation<'a> {
                     }
                 };
                 let Some(def) = manifest.actions.iter().find(|a| &a.id == action) else {
-                    let message = format!("plugin {} has no action {action:?}", manifest.id);
+                    let message = match target.kind() {
+                        Some(kind) if kind != TargetKind::Connection => {
+                            format!("a {} has no action {action:?}", kind.as_str())
+                        }
+                        _ => format!("plugin {} has no action {action:?}", manifest.id),
+                    };
                     self.error(at("action"), Code::UnknownAction, message);
                     return;
                 };

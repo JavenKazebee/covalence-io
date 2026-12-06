@@ -37,7 +37,7 @@ impl Actions for Accept {
                         req.origin,
                         Record::ActionRequested(ActionRequestedRecord {
                             call: "c".into(),
-                            conn: req.conn,
+                            target: req.target,
                             action: req.action,
                             params: req.params,
                             deadline: None,

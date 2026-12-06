@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  CORE,
   freshStepId,
   newStepDraft,
   type PathSegment,
@@ -44,14 +45,22 @@ function add(kind: StepKind) {
     steps.value.push(newStepDraft(kind, freshStepId(kind === "waitUntil" ? "until" : kind, taken)));
     return;
   }
-  // Start from the last action's target, the usual next step.
+  // Start from the last action's target, the usual next step; else the
+  // first connection that takes actions.
   const last = [...steps.value].reverse().find((s) => s.kind === "action");
-  const conn = last?.conn ?? catalog.connections[0]?.id ?? "";
-  const plugin = catalog.connections.find((c) => c.id === conn)?.plugin;
-  const action = last?.action ?? (plugin === undefined ? undefined : catalog.manifest(plugin)?.actions[0]?.id) ?? "";
-  const step = newStepDraft("action", freshStepId(action || "step", taken));
-  step.conn = conn;
-  step.action = action;
+  const step = newStepDraft("action", "step");
+  if (last !== undefined) {
+    step.targetKey = last.targetKey;
+    step.conn = last.conn;
+    step.targetSource = last.targetSource === null ? null : JSON.parse(JSON.stringify(last.targetSource));
+    step.constraint = last.constraint === null ? null : { ...last.constraint };
+    step.action = last.action;
+  } else {
+    const first = catalog.connections.find((c) => c.id !== CORE);
+    step.conn = first?.id ?? "";
+    step.action = (first === undefined ? undefined : catalog.manifest(first.plugin)?.actions[0]?.id) ?? "";
+  }
+  step.id = freshStepId(step.action || "step", taken);
   steps.value.push(step);
 }
 

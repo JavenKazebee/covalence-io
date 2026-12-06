@@ -231,7 +231,7 @@ fn target_forms_by_connection_id() {
             .resolve(&conns(), None)
             .unwrap()
             .into_iter()
-            .map(|t| t.conn)
+            .map(|t| t.id)
             .collect()
     };
     assert_eq!(resolve(json!("B")), ["B"]);

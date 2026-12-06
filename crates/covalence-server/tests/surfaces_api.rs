@@ -907,11 +907,12 @@ async fn run_flow(server: &Server, flow: &Value) -> Value {
         .await
 }
 
-/// Flows navigate the deck and press its keys with `core`
-/// actions, on a fixed target and on one held in `vars`, in simulate mode;
-/// and cancel and disable another flow.
+/// core actions spec §2, §3: flows navigate the deck and press its keys
+/// with the surface's own actions, on a fixed target and on one held in
+/// `vars`, in simulate mode; run, cancel and disable another flow with its
+/// own; and `core` has no actions left.
 #[tokio::test(flavor = "multi_thread")]
-async fn flows_drive_the_deck_and_other_flows_through_core() {
+async fn flows_drive_the_deck_and_other_flows_as_targets() {
     let server = Server::start();
     let addr = server.listen().await;
     // Rehearsal: device actions would be suppressed; core's are internal.
@@ -957,16 +958,18 @@ async fn flows_drive_the_deck_and_other_flows_through_core() {
             "body": [
                 { "id": "pick", "kind": "set", "path": "vars.deck", "value": format!("'{}'", id(&deck)) },
                 {
-                    "id": "nav", "kind": "action", "target": { "conn": "core" }, "action": "navigate",
-                    "params": { "surface": { "ref": { "root": "vars", "path": ["deck"] } }, "component": id(&audio) },
+                    "id": "nav", "kind": "action",
+                    "target": { "surface": { "ref": { "root": "vars", "path": ["deck"] } } },
+                    "constraint": { "kind": "surface" },
+                    "action": "navigate", "params": { "component": id(&audio) },
                 },
                 {
-                    "id": "down", "kind": "action", "target": { "conn": "core" },
-                    "action": "inject", "params": { "surface": id(&deck), "control": "k3", "input": "down" },
+                    "id": "down", "kind": "action", "target": { "surface": id(&deck) },
+                    "action": "inject", "params": { "control": "k3", "input": "down" },
                 },
                 {
-                    "id": "up", "kind": "action", "target": { "conn": "core" },
-                    "action": "inject", "params": { "surface": id(&deck), "control": "k3", "input": "up" },
+                    "id": "up", "kind": "action", "target": { "surface": id(&deck) },
+                    "action": "inject", "params": { "control": "k3", "input": "up" },
                 },
             ],
         }),
@@ -984,8 +987,8 @@ async fn flows_drive_the_deck_and_other_flows_through_core() {
         })
         .await;
 
-    // Each core action is journaled requested → dispatched → result, even
-    // in simulate mode.
+    // Each of the surface's actions is journaled requested → dispatched →
+    // result, even in simulate mode, with the surface as its target.
     let journal = server.get("/journal?from=1&limit=2000").await;
     let entries = journal.as_array().unwrap();
     let kinds_of = |call: &str| -> Vec<&str> {
@@ -997,11 +1000,11 @@ async fn flows_drive_the_deck_and_other_flows_through_core() {
     };
     let requested: Vec<&Value> = entries
         .iter()
-        .filter(|e| e["kind"] == "action.requested" && e["data"]["conn"] == "core")
+        .filter(|e| e["kind"] == "action.requested" && e["data"]["surface"] == id(&deck))
         .collect();
     assert_eq!(requested.len(), 3);
     for r in &requested {
-        assert_eq!(r["data"]["params"]["surface"], id(&deck));
+        assert!(r["data"].get("conn").is_none(), "{r}");
         assert_eq!(
             kinds_of(r["data"]["call"].as_str().unwrap()),
             ["action.requested", "action.dispatched", "action.result"]
@@ -1054,8 +1057,8 @@ async fn flows_drive_the_deck_and_other_flows_through_core() {
             "name": "Stop it", "enabled": true, "concurrency": "ignore",
             "triggers": [{ "kind": "api" }],
             "body": [
-                { "id": "cancel", "kind": "action", "target": { "conn": "core" }, "action": "cancelRuns", "params": { "flow": id(&victim) } },
-                { "id": "off", "kind": "action", "target": { "conn": "core" }, "action": "setEnabled", "params": { "flow": id(&victim), "enabled": false } },
+                { "id": "cancel", "kind": "action", "target": { "flow": id(&victim) }, "action": "cancelRuns" },
+                { "id": "off", "kind": "action", "target": { "flow": id(&victim) }, "action": "setEnabled", "params": { "enabled": false } },
             ],
         }),
     )
@@ -1067,25 +1070,106 @@ async fn flows_drive_the_deck_and_other_flows_through_core() {
     let stored = server.get(&format!("/flows/{}", id(&victim))).await;
     assert_eq!(stored["enabled"], false, "{stored}");
 
-    // A surface that doesn't exist is caught on save.
-    let (status, body) = server
-        .post(
-            "/flows",
-            json!({
-                "name": "Bad", "enabled": true, "concurrency": "ignore",
-                "triggers": [{ "kind": "api" }],
-                "body": [{ "id": "nav", "kind": "action", "target": { "conn": "core" }, "action": "navigate", "params": { "surface": "nope", "component": null } }],
-            }),
-        )
+    // `run` starts a flow through its call trigger and answers at once.
+    let callee = create(
+        &server,
+        "/flows",
+        "flow",
+        json!({
+            "name": "Callee", "enabled": true, "concurrency": "parallel",
+            "triggers": [{ "kind": "call" }],
+            "inputs": { "who": { "type": "string" } },
+            "body": [{ "id": "note", "kind": "set", "path": "vars.called", "value": "input.who" }],
+        }),
+    )
+    .await;
+    let caller = create(
+        &server,
+        "/flows",
+        "flow",
+        json!({
+            "name": "Caller", "enabled": true, "concurrency": "ignore",
+            "triggers": [{ "kind": "api" }],
+            "body": [{
+                "id": "go", "kind": "action", "target": { "flow": id(&callee) },
+                "action": "run", "params": { "inputs": { "who": "caller" } },
+            }],
+        }),
+    )
+    .await;
+    let info = run_flow(&server, &caller).await;
+    assert_eq!(info["status"], "ok", "{info}");
+    let journal = server.get("/journal?from=1&limit=2000").await;
+    let ran = journal
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|e| e["kind"] == "action.result")
+        .unwrap();
+    assert!(ran["data"]["result"]["run"].is_string(), "{ran}");
+    server
+        .eventually(WAIT, "the callee's run", || async {
+            (server.value("vars.called").await == Some(json!("caller"))).then_some(())
+        })
         .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(
-        codes(&body),
-        [(
-            json!(["body", 0, "params", "surface"]),
-            "unknownTarget".to_owned()
-        )]
-    );
+
+    // A surface's brightness reaches the device, so a rehearsal suppresses it.
+    let dim = create(
+        &server,
+        "/flows",
+        "flow",
+        json!({
+            "name": "Dim", "enabled": true, "concurrency": "ignore",
+            "triggers": [{ "kind": "api" }],
+            "body": [{
+                "id": "dim", "kind": "action", "target": { "surface": id(&deck) },
+                "action": "setBrightness", "params": { "level": 0.5 },
+            }],
+        }),
+    )
+    .await;
+    let info = run_flow(&server, &dim).await;
+    assert_eq!(info["status"], "failed", "{info}");
+    assert_eq!(info["error"]["code"], "suppressed", "{info}");
+
+    // On save: a surface that doesn't exist, an action a surface doesn't
+    // have, and `core`, which has no actions now.
+    for (target, action, params, at, code) in [
+        (
+            json!({ "surface": "nope" }),
+            "navigate",
+            json!({ "component": null }),
+            json!(["body", 0, "target", "surface"]),
+            "unknownTarget",
+        ),
+        (
+            json!({ "surface": id(&deck) }),
+            "scroll",
+            json!({}),
+            json!(["body", 0, "action"]),
+            "unknownAction",
+        ),
+        (
+            json!({ "conn": "core" }),
+            "navigate",
+            json!({ "surface": id(&deck), "component": null }),
+            json!(["body", 0, "action"]),
+            "unknownAction",
+        ),
+    ] {
+        let (status, body) = server
+            .post(
+                "/flows",
+                json!({
+                    "name": "Bad", "enabled": true, "concurrency": "ignore",
+                    "triggers": [{ "kind": "api" }],
+                    "body": [{ "id": "nav", "kind": "action", "target": target, "action": action, "params": params }],
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(codes(&body), [(at, code.to_owned())], "{body}");
+    }
     server.stop().await;
 }
 
@@ -1211,12 +1295,12 @@ async fn a_component_owns_its_flows() {
             "triggers": [{ "kind": "api" }],
             "body": [
                 {
-                    "id": "down", "kind": "action", "target": { "conn": "core" },
-                    "action": "inject", "params": { "surface": id(&deck), "control": "k3", "input": "down" },
+                    "id": "down", "kind": "action", "target": { "surface": id(&deck) },
+                    "action": "inject", "params": { "control": "k3", "input": "down" },
                 },
                 {
-                    "id": "up", "kind": "action", "target": { "conn": "core" },
-                    "action": "inject", "params": { "surface": id(&deck), "control": "k3", "input": "up" },
+                    "id": "up", "kind": "action", "target": { "surface": id(&deck) },
+                    "action": "inject", "params": { "control": "k3", "input": "up" },
                 },
             ],
         }),
@@ -1285,6 +1369,126 @@ async fn a_component_owns_its_flows() {
             server.value("component.audio.flows.owned.running").await
         })
         .await;
+}
+
+/// plugin protocol spec §13.9, flows spec §2.1: a component template
+/// constrains a target that follows state to its instances, as a custom
+/// connection template does; the step is typed against a component's
+/// actions on save, and when it runs anything else is `no_target`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_component_template_constrains_a_target_to_its_instances() {
+    let server = Server::start();
+    let template = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Camera page", "controls": keys(15),
+            "params": { "camera": { "type": "string", "required": true } },
+        }),
+    )
+    .await;
+    let cam_b = create(
+        &server,
+        "/components",
+        "component",
+        json!({ "name": "Cam B", "template": id(&template), "params": { "camera": "Cam B" }, "show": {} }),
+    )
+    .await;
+    let other = create(&server, "/components", "component", deck_page("Audio")).await;
+    let step = |target: Value, constraint: Value, action: &str| {
+        json!({
+            "name": "Scroll it", "enabled": true, "concurrency": "ignore",
+            "triggers": [{ "kind": "api" }],
+            "body": [{
+                "id": "s", "kind": "action", "target": target, "constraint": constraint,
+                "action": action, "params": { "child": "isos", "by": 1 },
+            }],
+        })
+    };
+    let page = json!({ "ref": { "root": "vars", "path": ["page"] } });
+    let by_template = json!({ "template": id(&template) });
+
+    // Typed against a component's actions, and the constraint must fit.
+    for (body, at, code) in [
+        (
+            step(
+                json!({ "component": page }),
+                by_template.clone(),
+                "navigate",
+            ),
+            json!(["body", 0, "action"]),
+            "unknownAction",
+        ),
+        (
+            step(json!({ "surface": page }), by_template.clone(), "scroll"),
+            json!(["body", 0, "constraint"]),
+            "invalid",
+        ),
+        (
+            step(
+                json!({ "component": page }),
+                json!({ "template": "nope" }),
+                "scroll",
+            ),
+            json!(["body", 0, "constraint", "template"]),
+            "unknownTarget",
+        ),
+        (
+            step(json!({ "component": "nope" }), json!(null), "scroll"),
+            json!(["body", 0, "target", "component"]),
+            "unknownTarget",
+        ),
+    ] {
+        let mut body = body;
+        if body["body"][0]["constraint"].is_null() {
+            body["body"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("constraint");
+        }
+        let (status, saved) = server.post("/flows", body.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {saved}");
+        assert_eq!(codes(&saved), [(at, code.to_owned())], "{body}: {saved}");
+    }
+    let flow = create(
+        &server,
+        "/flows",
+        "flow",
+        step(json!({ "component": page }), by_template, "scroll"),
+    )
+    .await;
+
+    // An instance gets the action, which has no list to scroll; the
+    // template itself and another component are no target.
+    let set_page = |page: String| {
+        let server = &server;
+        async move {
+            let set = create(
+                server,
+                "/flows",
+                "flow",
+                json!({
+                    "name": format!("Pick {page}"), "enabled": true, "concurrency": "ignore",
+                    "triggers": [{ "kind": "api" }],
+                    "body": [{ "id": "s", "kind": "set", "path": "vars.page", "value": format!("'{page}'") }],
+                }),
+            )
+            .await;
+            assert_eq!(run_flow(server, &set).await["status"], "ok");
+        }
+    };
+    for (page, code) in [
+        (id(&cam_b), "unknownChild"),
+        (id(&template), "no_target"),
+        (id(&other), "no_target"),
+    ] {
+        set_page(page.to_owned()).await;
+        let info = run_flow(&server, &flow).await;
+        assert_eq!(info["status"], "failed", "{page}: {info}");
+        assert_eq!(info["error"]["code"], code, "{page}: {info}");
+    }
+    server.stop().await;
 }
 
 /// composition spec §1, §7.3: a component template with a `camera` param,
@@ -1629,12 +1833,12 @@ async fn a_templates_owned_flow_runs_per_instance() {
             "triggers": [{ "kind": "api" }],
             "body": [
                 {
-                    "id": "down", "kind": "action", "target": { "conn": "core" },
-                    "action": "inject", "params": { "surface": id(&deck), "control": "k3", "input": "down" },
+                    "id": "down", "kind": "action", "target": { "surface": id(&deck) },
+                    "action": "inject", "params": { "control": "k3", "input": "down" },
                 },
                 {
-                    "id": "up", "kind": "action", "target": { "conn": "core" },
-                    "action": "inject", "params": { "surface": id(&deck), "control": "k3", "input": "up" },
+                    "id": "up", "kind": "action", "target": { "surface": id(&deck) },
+                    "action": "inject", "params": { "control": "k3", "input": "up" },
                 },
             ],
         }),
@@ -2330,8 +2534,8 @@ async fn a_child_with_for_each_puts_a_key_per_item() {
         json!({
             "name": "Scroll", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
             "body": [{
-                "id": "s", "kind": "action", "target": { "conn": "core" }, "action": "scroll",
-                "params": { "component": id(&page), "child": "cams", "by": 5 },
+                "id": "s", "kind": "action", "target": { "component": id(&page) }, "action": "scroll",
+                "params": { "child": "cams", "by": 5 },
             }],
         }),
     )
@@ -2526,8 +2730,8 @@ async fn a_shown_instance_with_for_each_is_a_page_per_item() {
         json!({
             "name": "Go to A", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
             "body": [{
-                "id": "nav", "kind": "action", "target": { "conn": "core" }, "action": "navigate",
-                "params": { "surface": id(&deck), "component": id(&pages), "item": "Cam A" },
+                "id": "nav", "kind": "action", "target": { "surface": id(&deck) }, "action": "navigate",
+                "params": { "component": id(&pages), "item": "Cam A" },
             }],
         }),
     )

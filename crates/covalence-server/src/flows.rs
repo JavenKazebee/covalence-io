@@ -62,7 +62,8 @@ async fn run(
             FireError::UnknownFlow(_) => entity::not_found::<Flow>(&id),
             e @ (FireError::Disabled(_)
             | FireError::NoApiTrigger(_)
-            | FireError::NoActionTrigger(_)) => ApiError::new(StatusCode::CONFLICT, e.to_string()),
+            | FireError::NoActionTrigger(_)
+            | FireError::NoCallTrigger(_)) => ApiError::new(StatusCode::CONFLICT, e.to_string()),
             FireError::BadInputs(e) => ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e.message),
             FireError::Journal(e) => ApiError::internal(e),
         })?;

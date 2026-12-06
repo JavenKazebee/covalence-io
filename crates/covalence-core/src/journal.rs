@@ -288,7 +288,10 @@ impl EventRecord {
 pub struct ActionRequestedRecord {
     /// ULID; the idempotency key.
     pub call: String,
-    pub conn: ConnId,
+    /// `conn`, `component`, `surface` or `flow`, beside the call's other
+    /// fields (plugin protocol spec §13.9).
+    #[serde(flatten, with = "crate::select::target_map")]
+    pub target: crate::select::Target,
     pub action: String,
     pub params: Value,
     /// Milliseconds.
@@ -824,7 +827,7 @@ mod tests {
     fn requested(call: &str) -> Record {
         Record::ActionRequested(ActionRequestedRecord {
             call: call.into(),
-            conn: "c1".into(),
+            target: crate::select::Target::conn("c1"),
             action: "route".into(),
             params: Value::Map(vec![
                 ("output".into(), 1.into()),

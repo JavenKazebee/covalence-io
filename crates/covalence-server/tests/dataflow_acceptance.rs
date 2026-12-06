@@ -493,8 +493,8 @@ async fn an_encoder_pages_a_deck_through_navigate() {
     for component in [&cams, &audio, &lights] {
         server.bind(id(component), json!({ "control": "e0",
                 "helpers": { "page": { "value": { "use": "select", "items": pages }, "scope": "surface",
-                    "to": [{ "action": { "target": "core", "action": "navigate", "param": "component",
-                                         "params": { "surface": id(&surface) } } }] } },
+                    "to": [{ "action": { "target": { "surface": id(&surface) }, "action": "navigate",
+                                         "param": "component" } }] } },
             }),
         )
         .await;

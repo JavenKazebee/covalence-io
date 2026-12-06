@@ -14,9 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::compose::ForEach;
 use crate::param::ParamDef;
-use crate::select::{Controls, Paths, Selector, Targets};
+use crate::select::{Controls, Paths, Selector, Target, TargetKind, Targets};
 use crate::source::Source;
-use crate::state::ConnId;
 use crate::surface::ComponentId;
 
 pub mod runtime;
@@ -435,27 +434,90 @@ pub enum Edge {
     Change,
 }
 
-/// A target: a connection, and nothing within it (plugin protocol spec §13.9). Which
-/// device, output or surface behind the connection is the action's parameter.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ConnRef {
-    pub conn: ConnId,
+/// An action step's target (plugin protocol spec §13.9): a literal
+/// [`Target`]; a source giving one (a target, or a connection's ID or
+/// alias); or one kind's key over a source giving its ID, as
+/// `{surface: {ref: vars.deck}}` is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ActionTarget {
+    Source(Source<Target>),
+    Of {
+        kind: TargetKind,
+        id: Source<String>,
+    },
 }
 
-impl ConnRef {
-    pub fn conn(conn: impl Into<ConnId>) -> Self {
-        ConnRef { conn: conn.into() }
+impl ActionTarget {
+    pub fn literal(&self) -> Option<&Target> {
+        match self {
+            ActionTarget::Source(s) => s.literal(),
+            ActionTarget::Of { .. } => None,
+        }
+    }
+
+    /// The kind it can only be, when its form says.
+    pub fn kind(&self) -> Option<TargetKind> {
+        match self {
+            ActionTarget::Source(s) => s.literal().map(|t| t.kind),
+            ActionTarget::Of { kind, .. } => Some(*kind),
+        }
     }
 }
 
-/// What a target that follows state must be (plugin protocol spec §13.9): a connection
-/// of this plugin, or an instance of this custom connection template (composition spec §6.5).
+impl From<Target> for ActionTarget {
+    fn from(t: Target) -> Self {
+        ActionTarget::Source(Source::Literal(t))
+    }
+}
+
+impl Serialize for ActionTarget {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            // A step stores a connection as `{conn: id}`, not a bare ID.
+            ActionTarget::Source(Source::Literal(t)) => {
+                crate::select::target_map::serialize(t, serializer)
+            }
+            ActionTarget::Source(s) => s.serialize(serializer),
+            ActionTarget::Of { kind, id } => {
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(kind.key(), id)?;
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ActionTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let json = serde_json::Value::deserialize(deserializer)?;
+        if let serde_json::Value::Object(map) = &json
+            && map.len() == 1
+        {
+            let (k, v) = map.iter().next().expect("one entry");
+            if let Some(kind) = TargetKind::from_key(k)
+                && v.is_object()
+            {
+                let id = Source::from_json(v.clone()).map_err(D::Error::custom)?;
+                return Ok(ActionTarget::Of { kind, id });
+            }
+        }
+        Source::from_json(json)
+            .map(ActionTarget::Source)
+            .map_err(D::Error::custom)
+    }
+}
+
+/// What a target that follows state must be (plugin protocol spec §13.9):
+/// a connection of a plugin, an instance of a template (composition spec
+/// §6.5), or a thing of one kind.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum TargetConstraint {
     Plugin { plugin: String },
     Template { template: String },
+    Kind { kind: TargetKind },
 }
 
 /// One step of a flow's body. On the wire the common fields and the
@@ -481,9 +543,8 @@ impl Step {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StepKind {
     Action {
-        /// A literal target, or one that follows state with a `constraint`;
-        /// those run on `core` only.
-        target: Source<ConnRef>,
+        /// A literal target, or one that follows state with a `constraint`.
+        target: ActionTarget,
         constraint: Option<TargetConstraint>,
         /// The action's ID in the plugin manifest, e.g. `route`.
         action: String,
@@ -605,7 +666,7 @@ enum WireStep {
         timeout: Option<Duration>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on_error: Option<OnError>,
-        target: Source<ConnRef>,
+        target: ActionTarget,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         constraint: Option<TargetConstraint>,
         action: String,

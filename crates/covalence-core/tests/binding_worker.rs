@@ -476,7 +476,7 @@ impl Actions for Timed {
         req: ActionRequest,
     ) -> Pin<Box<dyn Future<Output = Result<ActionOutcome, CoreError>> + Send + '_>> {
         let _ = self.0.send(std::time::Instant::now());
-        Box::pin(async move { Err(CoreError::UnknownConnection(req.conn)) })
+        Box::pin(async move { Err(CoreError::UnknownConnection(req.target.id)) })
     }
 }
 

@@ -108,22 +108,23 @@ type Duration = string;  // "500ms", "2s", "1m30s"
 ```ts
 type Target =                        // plugin protocol §13.9; what's within it is a parameter
   | { conn: string }                 // a connection, a custom connection, or an item of one
-  | { component: string }            // (M11)
-  | { surface: string }              // (M11)
-  | { flow: string };                // (M11)
+  | { component: string }            // a component, a shown item or a child
+  | { surface: string }
+  | { flow: string };
 
 // An action step's target is a Source (dataflow §1): a literal Target is fixed;
-// a ref or an expression is dynamic, and then `constraint` is required.
+// a ref or an expression is dynamic, and then `constraint` is required. A
+// kind's key over a source, `{surface: {ref: …}}`, is dynamic too, of that kind.
 type TargetConstraint =
   | { plugin: string }                // a plugin's connections
-  | { template: string }              // every instance of a template (composition §6.5): a custom connection's, (M11) a component's or a flow's
-  | { kind: "connection" | "component" | "surface" | "flow" };   // (M11)
+  | { template: string }              // every instance of a template (composition §6.5): a custom connection's, a component's or a flow's
+  | { kind: "connection" | "component" | "surface" | "flow" };
 ```
 
 - **A target that follows state is resolved when the step runs.** Its value is a connection ID or `{conn}`, as state holds it, or an alias, as an expression may write it. It has to be a connection of the constraint's plugin; anything else, or `undefined`, fails the step with `no_target` and nothing is requested. On save, the action and its literal parameters are checked against the plugin's manifest, from any of its connections that has loaded; with none loaded, that's an `unchecked` warning. A literal target with a constraint ignores the constraint.
-- **(M11) A target of any kind resolves the same way.** A value of `{component}`, `{surface}` or `{flow}`, in ID form, is checked against a `{kind}` or `{template}` constraint, and the step is checked on save against that kind's actions (core actions §3) or the template's declared ones.
+- **A target of any kind resolves the same way.** A value of `{component}`, `{surface}` or `{flow}`, in ID form, or an ID under a kind's key, must name one that's there and fit a `{kind}` or `{template}` constraint, or the step fails with `no_target`. On save the step is checked against that kind's actions (core actions §3), or for a template, its kind's or a custom connection's declared ones; a literal that names nothing is `unknownTarget`, and a constraint of another kind than the target's form is `invalid`.
 - **(M6) Parameters are `Source`s,** one per top-level parameter: a literal, `{ref}`, `{expr}` or a stateless transform. This generalises M4's `{expr}` parameters (§8.3), which are already in this shape.
-- **(M6) Covalence's own actions** (navigate a surface, inject input, cancel a flow's runs) are actions with no step kinds of their own ([core actions](core-actions.md)): **(M11)** each on the surface, component or flow it acts on; until then, on the `core` connection, naming it in a parameter.
+- **(M6) Covalence's own actions** (navigate a surface, inject input, cancel a flow's runs) are actions with no step kinds of their own ([core actions](core-actions.md)), each on the surface, component or flow it acts on.
 
 ### 2.2 Blocks
 

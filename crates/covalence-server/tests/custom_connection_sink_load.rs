@@ -249,7 +249,7 @@ async fn a_velocity_sink_drives_a_custom_connection_action_within_the_budget() {
                     s.derived += 1;
                 }
                 match &entry.record {
-                    Record::ActionRequested(r) if r.conn.as_str() == cam => s.sends += 1,
+                    Record::ActionRequested(r) if r.target.id.as_str() == cam => s.sends += 1,
                     Record::RunStarted(r) => {
                         s.started
                             .insert(r.run.clone(), (entry.mono, Instant::now()));

@@ -232,13 +232,13 @@ pub fn validate(var: &Variable, ctx: &Context<'_>) -> Report {
             }
             Sink::Action { action } => {
                 let at = join(&at, &[key("action")]);
-                if let Some(target) = action.target.literal()
-                    && !ctx.conns.contains(&target.conn)
+                if let Some(conn) = action.target.literal().and_then(|t| t.as_conn())
+                    && !ctx.conns.contains(conn)
                 {
                     error(
                         join(&at, &[key("target")]),
                         Code::UnknownConnection,
-                        format!("no connection {:?}", target.conn),
+                        format!("no connection {conn:?}"),
                     );
                 }
                 if action.action.trim().is_empty() {
