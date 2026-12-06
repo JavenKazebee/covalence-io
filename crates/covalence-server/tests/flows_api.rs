@@ -845,42 +845,58 @@ async fn target_reads_a_connection_named_in_state() {
     server.stop().await;
 }
 
+/// A one-action flow `owner` owns that passes `route` on to the router in
+/// `params.hub`, on the instance's output (composition spec §11.17).
+async fn route_on(server: &Server, owner: &str) -> String {
+    server
+        .pass_on(
+            owner,
+            "Route",
+            json!({ "input": { "type": "integer", "required": true } }),
+            json!({
+                "target": { "ref": { "scope": "params", "path": ["hub"] } },
+                "constraint": { "plugin": "io.covalence.videohub" },
+                "action": "route",
+                "params": { "output": { "expr": "params.output" }, "input": { "expr": "input.input" } },
+            }),
+        )
+        .await
+}
+
+/// A `route` action that runs `flow`.
+fn route_action(flow: &str) -> Value {
+    json!({
+        "params": { "type": "object", "properties": { "input": { "type": "integer" } }, "required": ["input"] },
+        "flow": flow,
+    })
+}
+
 /// composition spec §6: a composite "Monitor" template over a Videohub
 /// output, and an instance of it. Its state follows the router, it's
-/// connected while the router is, its `route` forwards to the router with
+/// connected while the router is, its `route` passes on to the router with
 /// the instance's output, `why` walks from the router's action back to the
 /// composite's, and a step constrained to the template accepts the instance
 /// and refuses the bare router.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_composite_forwards_to_the_device_it_is_built_from() {
+async fn a_composite_passes_actions_on_to_the_device_it_is_built_from() {
     let server = Server::start();
     let vh = videohub(&server, "vh").await;
-    let (status, body) = server
-        .post(
-            "/composites",
-            json!({
-                "name": "Monitor", "alias": "monitor",
-                "params": {
-                    "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true },
-                    "output": { "type": "integer", "required": true },
-                },
-                "state": { "source": { "expr": "target(params.hub).outputs[params.output].source" } },
-                "actions": {
-                    "route": {
-                        "params": { "type": "object", "properties": { "input": { "type": "integer" } }, "required": ["input"] },
-                        "forward": {
-                            "target": { "ref": { "scope": "params", "path": ["hub"] } },
-                            "constraint": { "plugin": "io.covalence.videohub" },
-                            "action": "route",
-                            "params": { "output": { "expr": "params.output" }, "input": { "expr": "input.input" } },
-                        },
-                    },
-                },
-            }),
-        )
-        .await;
+    let mut monitor = json!({
+        "name": "Monitor", "alias": "monitor",
+        "params": {
+            "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true },
+            "output": { "type": "integer", "required": true },
+        },
+        "state": { "source": { "expr": "target(params.hub).outputs[params.output].source" } },
+    });
+    let (status, body) = server.post("/composites", monitor.clone()).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    monitor["actions"] = json!({ "route": route_action(&route_on(&server, &template).await) });
+    let (status, body) = server
+        .put(&format!("/composites/{template}"), monitor.clone())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = server
         .post(
             "/composites",
@@ -916,8 +932,9 @@ async fn a_composite_forwards_to_the_device_it_is_built_from() {
         "{listed}"
     );
 
-    // Its action forwards to the router, held in a variable and constrained
-    // to the template; the bare router doesn't pass the constraint.
+    // Its action passes on to the router, through a target held in a
+    // variable and constrained to the template; the bare router doesn't pass
+    // the constraint.
     let flow = create(
         &server,
         json!({
@@ -962,10 +979,16 @@ async fn a_composite_forwards_to_the_device_it_is_built_from() {
         mon.as_str(),
         "{to_router}"
     );
-    let cause = to_router["cause"].as_u64().unwrap();
-    let to_mon = entries.iter().find(|e| e["seq"] == cause).unwrap();
-    assert_eq!(to_mon["kind"], "action.requested");
-    assert_eq!(to_mon["data"]["conn"], mon.as_str());
+    let why = server
+        .get(&format!("/journal/{}/why", to_router["seq"]))
+        .await;
+    assert!(
+        why.as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "action.requested" && e["data"]["conn"] == mon.as_str()),
+        "{why}"
+    );
 
     let bare = create(
         &server,
@@ -988,24 +1011,28 @@ async fn a_composite_forwards_to_the_device_it_is_built_from() {
     assert_eq!(info["status"], "failed", "{info}");
     assert!(info.to_string().contains("no_target"), "{info}");
 
-    // Saving checks it: an alias that's taken, an action that forwards to
-    // itself, and a template with instances stays.
+    // Saving checks it: an alias that's taken, an action that `forward`s
+    // rather than running a flow (composition spec §11.17), a change that
+    // breaks the instance, and a template with instances stays.
     let (status, body) = server
         .post("/composites", json!({ "name": "Dup", "alias": "vh" }))
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let mut forwards = monitor.clone();
+    forwards["actions"]["route"] = json!({
+        "params": { "type": "object" },
+        "forward": { "target": { "ref": { "scope": "params", "path": ["hub"] } }, "action": "route" },
+    });
     let (status, body) = server
-        .put(
-            &format!("/composites/{template}"),
-            json!({
-                "name": "Monitor", "alias": "monitor",
-                "params": { "output": { "type": "integer", "default": 1 } },
-                "actions": { "loop": { "params": { "type": "object" }, "forward": { "target": { "conn": template }, "action": "loop" } } },
-            }),
-        )
+        .put(&format!("/composites/{template}"), forwards)
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert!(body.to_string().contains("its own composite"), "{body}");
+    assert_eq!(body["errors"][0]["code"], "invalid", "{body}");
+    assert!(body.to_string().contains("forward"), "{body}");
+    let mut breaks = monitor.clone();
+    breaks["params"]["iso"] = json!({ "type": "integer", "required": true });
+    let (status, body) = server.put(&format!("/composites/{template}"), breaks).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(
         body.to_string().contains("Mon A"),
         "the change breaks the instance: {body}"
@@ -1014,6 +1041,70 @@ async fn a_composite_forwards_to_the_device_it_is_built_from() {
         server.delete(&format!("/composites/{template}")).await,
         StatusCode::CONFLICT
     );
+    server.stop().await;
+}
+
+/// composition spec §6.2: in simulate mode the gate suppresses a live
+/// device's action. A composite action that passes on to it fails its run
+/// with `suppressed`, and the composite action itself succeeds with no
+/// result, so the flow that called it carries on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_suppressed_step_leaves_the_composite_action_ok() {
+    let server = Server::start();
+    let (status, conn) = server
+        .post(
+            "/connections",
+            json!({ "plugin": "io.covalence.videohub", "alias": "vh", "mode": "live",
+                    "config": { "host": "127.0.0.1", "port": 1 } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{conn}");
+    let vh = conn["id"].as_str().unwrap().to_owned();
+    server.app.core().set_simulate(true);
+    let mut monitor = json!({
+        "name": "Monitor", "alias": "monitor",
+        "params": {
+            "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true },
+            "output": { "type": "integer", "default": 1 },
+        },
+    });
+    let (status, body) = server.post("/composites", monitor.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    let pass = route_on(&server, &template).await;
+    monitor["actions"] = json!({ "route": route_action(&pass) });
+    let (status, body) = server
+        .put(&format!("/composites/{template}"), monitor)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = server
+        .post(
+            "/composites",
+            json!({ "name": "Mon A", "alias": "monA", "template": template, "params": { "hub": { "conn": vh } } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let mon = body["composite"]["id"].as_str().unwrap().to_owned();
+
+    let take = create(
+        &server,
+        json!({
+            "name": "Take", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
+            "body": [
+                { "id": "take", "kind": "action", "target": { "conn": mon }, "action": "route", "params": { "input": 5 } },
+                { "id": "after", "kind": "set", "path": "vars.after", "value": "true" },
+            ],
+        }),
+    )
+    .await;
+    let run = start(&server, &take).await;
+    let info = finished(&server, &run).await;
+    assert_eq!(info["status"], "ok", "{info}");
+    assert_eq!(server.value("vars.after").await, Some(json!(true)));
+    let runs = server.get(&format!("/runs?flow={pass}@{mon}")).await;
+    let passed = &runs.as_array().unwrap()[0];
+    assert_eq!(passed["status"], "failed", "{runs}");
+    assert_eq!(passed["error"]["code"], "suppressed", "{runs}");
     server.stop().await;
 }
 
@@ -1260,15 +1351,7 @@ async fn a_composite_with_for_each_is_a_connection_per_item() {
     let mut with_actions = monitor.clone();
     with_actions["actions"] = json!({
         "hold": { "params": { "type": "object" }, "flow": hold["id"] },
-        "route": {
-            "params": { "type": "object", "properties": { "input": { "type": "integer" } }, "required": ["input"] },
-            "forward": {
-                "target": { "ref": { "scope": "params", "path": ["hub"] } },
-                "constraint": { "plugin": "io.covalence.videohub" },
-                "action": "route",
-                "params": { "output": { "expr": "params.output" }, "input": { "expr": "input.input" } },
-            },
-        },
+        "route": route_action(&route_on(&server, &template).await),
     });
     let (status, body) = server
         .put(&format!("/composites/{template}"), with_actions)
@@ -1498,7 +1581,7 @@ async fn a_composite_over_targets_is_one_per_connection() {
     server.stop().await;
 }
 
-/// composition spec §6.6: two composites whose actions forward to each
+/// composition spec §6.6: two composites whose actions pass on to each
 /// other are stopped by the loop guard, and actions nest at most 16 deep.
 #[tokio::test(flavor = "multi_thread")]
 async fn composite_actions_that_loop_or_nest_too_deep_are_stopped() {
@@ -1506,29 +1589,51 @@ async fn composite_actions_that_loop_or_nest_too_deep_are_stopped() {
     let vh = videohub(&server, "vh").await;
     let composite =
         |name: &str, actions: Value| json!({ "name": name, "alias": name, "actions": actions });
-    let forward = |action: &str, to: &str, then: &str| json!({ action: { "params": { "type": "object" }, "forward": { "target": { "conn": to }, "action": then } } });
     let made = |body: Value| body["composite"]["id"].as_str().unwrap().to_owned();
+    // A composite `name` whose `action` passes on to `then` on `to`.
+    let passing = async |name: &str, action: &str, to: &str, then: &str, params: Value| {
+        let (status, body) = server.post("/composites", composite(name, json!({}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let id = made(body);
+        let flow = server
+            .pass_on(
+                &id,
+                name,
+                json!({}),
+                json!({ "target": { "conn": to }, "action": then, "params": params }),
+            )
+            .await;
+        let actions = json!({ action: { "params": { "type": "object" }, "flow": flow } });
+        let (status, body) = server
+            .put(&format!("/composites/{id}"), composite(name, actions))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        (id, flow)
+    };
 
-    // ping → pong → ping.
+    // ping → pong → ping. `ping` runs nothing until `pong` is there to pass on to.
     let (status, body) = server
         .post("/composites", composite("pinger", json!({})))
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let a = made(body);
-    let (status, body) = server
-        .post(
-            "/composites",
-            composite("ponger", forward("pong", &a, "ping")),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let b = made(body);
-    let (status, body) = server
-        .put(
-            &format!("/composites/{a}"),
-            composite("pinger", forward("ping", &b, "pong")),
-        )
-        .await;
+    let mut ping = json!({
+        "name": "pinger", "enabled": true, "concurrency": "queue", "owner": a,
+        "triggers": [{ "kind": "action" }], "body": [],
+    });
+    let ping_id = create(&server, ping.clone()).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pinger = composite(
+        "pinger",
+        json!({ "ping": { "params": { "type": "object" }, "flow": ping_id } }),
+    );
+    let (status, body) = server.put(&format!("/composites/{a}"), pinger).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (b, _) = passing("ponger", "pong", &a, "ping", json!({})).await;
+    ping["body"] = json!([{ "id": "pass", "kind": "action", "target": { "conn": b }, "action": "pong", "params": {} }]);
+    let (status, body) = server.put(&format!("/flows/{ping_id}"), ping).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let run_one = |name: &str, conn: &str, action: &str| {
         json!({
@@ -1542,19 +1647,18 @@ async fn composite_actions_that_loop_or_nest_too_deep_are_stopped() {
     assert_eq!(info["status"], "failed", "{info}");
     assert_eq!(info["error"]["code"], "loop", "{info}");
 
-    // A chain of 17 composites, each forwarding to the next, the last to the router.
+    // A chain of 17 composites, each passing on to the next, the last to the router.
     let mut next = (vh.clone(), "route".to_owned());
     let mut first = String::new();
     for i in (0..17).rev() {
-        let mut actions = forward("go", &next.0, &next.1);
-        if next.1 == "route" {
-            actions["go"]["forward"]["params"] = json!({ "output": 1, "input": 3 });
-        }
-        let (status, body) = server
-            .post("/composites", composite(&format!("link{i}"), actions))
-            .await;
-        assert_eq!(status, StatusCode::CREATED, "{body}");
-        first = made(body);
+        let params = if next.1 == "route" {
+            json!({ "output": 1, "input": 3 })
+        } else {
+            json!({})
+        };
+        first = passing(&format!("link{i}"), "go", &next.0, &next.1, params)
+            .await
+            .0;
         next = (first.clone(), "go".to_owned());
     }
     let deep = create(&server, run_one("Deep", &first, "go")).await;

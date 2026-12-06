@@ -17,7 +17,6 @@ Users build bigger things out of smaller ones, and reuse them by giving them par
 
 **Markers.** Everything here is **(M9)** ([M9](../milestones/m9-composition.md)) and built, unless marked **(Later)**, except: lists inside a shown instance's items, owned flow instances, a plugin component's inline owned flows, and batches as one op with one undo, which wait for the project op log ([state spec §2.3](state-and-event-log.md)).
 
-**(M10)** marks a change [M10](../milestones/m10-fewer-shapes.md) makes, which isn't built yet. Until it lands, composite actions can still `forward`.
 
 ---
 
@@ -252,7 +251,8 @@ interface CompositeEvent {
   - It's a flow with `owner` the composite template and an `action` trigger (flows §1.1), which only a composite's flow may have. Each property of the action's `params` is one of its inputs, each input it requires is a required param, and each property of `result` is one of its outputs; a flow with another owner or no `action` trigger is `badAction` too.
   - It runs once per instance that runs, and for the template if it runs by itself, as `<flow>@<instance>` (§2), with its status at `<alias>.flows.<slug>`. A composite has no controls, so `{controls}` in its flows is `notInScope`.
   - The run's outputs are the action's result; a run that fails is the action's error, with the run's code; one that's cancelled is `cancelled`.
-- **(M10) Passing an action on is a one-action flow.** An action that only passes on to another target, as `recallPreset` does to the PTZ, is an owned flow with an `action` trigger, one `action` step and, when the action declares a `result`, a `stop` that hands back the step's result. The editor edits it as one action, as the key editor edits a press (§7.2), and links to the flow editor for anything more. Its step is checked like any `action` step, with `params` (the composite's) and `input` (the action's params) in scope. If the gate suppresses the step, the run finishes with no outputs and the composite action succeeds with no result. It replaces `forward`, which did the same without a run (§11.17).
+- **Passing an action on is a one-action flow.** An action that only passes on to another target, as `recallPreset` does to the PTZ, is an owned flow with an `action` trigger, one `action` step and, when the action declares a `result`, a `stop` that hands back the step's result. The composite editor edits it as one action, as the key editor edits a press (§7.2): saving it makes or updates the flow, with `inputs` and `outputs` from the action's `params` and `result`, and names it in the action. Picking a flow with more steps links to the flow editor. Its step is checked like any `action` step, with `params` (the composite's) and `input` (the action's params) in scope. A composite saved with `forward` is `invalid` (§11.17).
+- **A step the gate suppresses** (simulate mode, a lock) fails the run with `suppressed`, as in any flow, and the composite action succeeds with no result: it did what the gate let it, as `forward` did.
 - **Every action is typed like a connection's:** a step on a composite, or constrained to its template, is checked against the action's `params` as against a plugin's manifest.
 - **Composite actions are `internal`** (core actions §4). The actions they cause go through the gate themselves, so simulate mode still stops the real device.
 
@@ -567,7 +567,7 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *A cap from the turn budget:* stopping where the budget runs out would make the same project build a different number of items on a Pi and on a Mac.
 
 ### 11.4 Composite connections
-- **Decided:** a composite is a connection (plugin `core.composite`) defined in the project, with params, state as cells, actions that each run a flow it owns (**(M10)**; `forward` before, §11.17), and re-emitted events (§6). A composite template is the contract that a constraint names (§6.5). Nothing downstream knows it's composite. Causation runs through it, so `why` reaches the real device, and its actions are `internal` while the actions they cause are gated themselves.
+- **Decided:** a composite is a connection (plugin `core.composite`) defined in the project, with params, state as cells, actions that each run a flow it owns (§11.17), and re-emitted events (§6). A composite template is the contract that a constraint names (§6.5). Nothing downstream knows it's composite. Causation runs through it, so `why` reaches the real device, and its actions are `internal` while the actions they cause are gated themselves.
 - **Why:** a "camera" on a show is several devices: PTZ from one connection, tally from the switcher, record state from a recorder, an iris from a CCU. A composite makes "Camera A" one target. Its template gives every camera the same shape, so one component or flow works with all of them, and devices from different plugins are bridged in the template, where users can see and change it, without writing a plugin. A composite's state is only as fresh as what it reads.
 - **Rejected:**
   - *Aggregator plugins:* hand-written per combination, and the journal sees only the aggregator.
@@ -676,10 +676,11 @@ Why composition works this way, and what was rejected. Keep these notes when the
 - **Rejected:**
   - *Making the project an explicit owner:* every free-standing flow would carry an owner that says nothing, and `{controls}` and `params` would still need the real owner to mean anything.
 
-### 11.17 What a composite action does is a flow (M10)
+### 11.17 What a composite action does is a flow
 - **Decided:** every composite action runs a flow its composite owns (§6.2). One that only passes on to another target is a one-action flow, edited as one action, as a key's press is (§11.14).
 - **Why:** `forward` was a one-step flow with its own shape, validation and editor, and no run, so `why` on a forwarded action had one hop fewer than on a flow action, and turning "recall the preset" into "recall, wait, open the iris" meant rewriting it. Keys already chose a flow for one action. With one shape there's one editor, and every composite action has a run, a status and a concurrency mode, so checks, branches per make, waits and retries are steps added to a flow that's already there.
 - **Cost:** a run per call, journaled as `run.started`, a step and `run.finished`. A sink driving a composite action at its default 20 ms rate limit makes 50 runs a second. Measured end to end (`composite_sink_load` in covalence-server), each run takes about 4 ms, runs keep up over 10 minutes, and a key still redraws in about 4 ms. The real cost is the store: a run adds about 6 stored rows to each call, so the sink writes about 700 rows a second where `forward` wrote 440, until inputs are batched (state spec §2.4).
 - **Rejected:**
   - *Keeping `forward` beside flows:* two ways to say what an action does, chosen by how many steps it has today.
   - *A flow with no journaled run for one-action flows:* a flow that journals differently by its length, which is the second shape again.
+  - *A suppressed step failing the composite action:* it would fail where `forward` succeeded, so a flow that calls the composite would stop at a step the gate only meant to hold back.

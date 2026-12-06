@@ -9,8 +9,7 @@
 //! what reached the store.
 //!
 //! Run it in release, for as long as `COVALENCE_LOAD_SECS` says (20 by
-//! default; 600 for the full ten minutes), and with `COVALENCE_LOAD_FORWARD=1`
-//! for `forward` in place of the flow, to compare:
+//! default; 600 for the full ten minutes):
 //! `COVALENCE_LOAD_SECS=600 cargo test --release -p covalence-server --test composite_sink_load -- --ignored --nocapture`.
 //! Needs `deno` on the PATH.
 
@@ -111,16 +110,6 @@ async fn a_velocity_sink_drives_a_composite_action_within_the_budget() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(20);
-    // `forward` instead of a run, to compare (composition spec §11.17).
-    let forward = std::env::var("COVALENCE_LOAD_FORWARD").is_ok_and(|v| v == "1");
-    println!(
-        "camA.zoom by {}",
-        if forward {
-            "forward"
-        } else {
-            "a one-action flow"
-        }
-    );
     let server = Server::start_with(&[SHOW]);
     let addr = server.listen().await;
     let ptz = show(&server, "ptz").await;
@@ -155,16 +144,7 @@ async fn a_velocity_sink_drives_a_composite_action_within_the_budget() {
     .await;
     let mut with_zoom = camera.clone();
     let params = json!({ "type": "object", "properties": { "speed": { "type": "number" } }, "required": ["speed"] });
-    with_zoom["actions"] = if forward {
-        json!({ "zoom": { "params": params, "forward": {
-            "target": { "ref": { "scope": "params", "path": ["ptz"] } },
-            "constraint": { "plugin": SHOWSIM },
-            "action": "setVolume",
-            "params": { "level": { "expr": "Math.min(1, Math.abs(input.speed) / 1000)" } },
-        } } })
-    } else {
-        json!({ "zoom": { "params": params, "flow": id(&zoom) } })
-    };
+    with_zoom["actions"] = json!({ "zoom": { "params": params, "flow": id(&zoom) } });
     let (status, body) = server
         .put(&format!("/composites/{}", id(&camera)), with_zoom)
         .await;
@@ -392,7 +372,7 @@ async fn a_velocity_sink_drives_a_composite_action_within_the_budget() {
     );
 
     assert!(s.sends > 0 && s.started.is_empty(), "runs kept up");
-    assert!(forward || s.runs.len() as u64 == s.sends, "a run per send");
+    assert!(s.runs.len() as u64 == s.sends, "a run per send");
     assert_eq!(s.failed, 0);
     if !cfg!(debug_assertions) {
         assert!(median < BUDGET, "median {median:?} over {BUDGET:?}");

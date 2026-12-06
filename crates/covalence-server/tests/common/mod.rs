@@ -217,3 +217,26 @@ impl Server {
             .unwrap()
     }
 }
+
+/// Composites' actions (composition spec §6.2).
+impl Server {
+    /// A flow `owner` owns that passes one of its actions on: an `action`
+    /// trigger, `inputs` for the action's params, and one `action` step,
+    /// `step`, with the ID `pass` (composition spec §11.17). Returns its ID.
+    #[allow(dead_code)]
+    pub async fn pass_on(&self, owner: &str, name: &str, inputs: Value, mut step: Value) -> String {
+        step["id"] = "pass".into();
+        step["kind"] = "action".into();
+        let (status, body) = self
+            .post(
+                "/flows",
+                serde_json::json!({
+                    "name": name, "enabled": true, "concurrency": "queue", "owner": owner,
+                    "triggers": [{ "kind": "action" }], "inputs": inputs, "body": [step],
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{name}: {body}");
+        body["flow"]["id"].as_str().unwrap().to_owned()
+    }
+}
