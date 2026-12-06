@@ -88,7 +88,7 @@ pub fn manifest() -> &'static Manifest {
 /// One `core` action, dispatched by the gate.
 #[derive(Clone, Debug)]
 pub struct CoreCall {
-    /// `core`, or a composite connection (composition spec §6).
+    /// `core`, or a custom connection (composition spec §6).
     pub conn: String,
     /// The call's ID, as `action.requested` has it.
     pub call: String,
@@ -104,12 +104,12 @@ pub struct CoreCall {
 pub type CoreResult = Result<Option<Value>, ProtocolError>;
 
 /// Carries out `core` actions: the server, which owns surfaces and flows,
-/// and the composite connections it keeps (composition spec §6).
+/// and the custom connections it keeps (composition spec §6).
 pub trait CoreActions: Send + Sync + 'static {
     fn invoke(&self, call: CoreCall) -> Pin<Box<dyn Future<Output = CoreResult> + Send + '_>>;
 
     /// Whether `conn` is a connection it carries out, beside `core`: a
-    /// composite. Its actions are `internal`.
+    /// custom connection. Its actions are `internal`.
     fn handles(&self, conn: &str) -> bool {
         let _ = conn;
         false

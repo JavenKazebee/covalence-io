@@ -176,12 +176,12 @@ const owner = computed(() => {
   if (id === undefined) return null;
   const component = surfaces.component(id);
   if (component !== undefined) return { name: component.name, href: entityHref("component", id) };
-  return { name: compose.compositeName(id), href: entityHref("composite", id) };
+  return { name: compose.customConnectionName(id), href: entityHref("customConnection", id) };
 });
 const uses = computed(() =>
   draft.value === null || draft.value.id === ""
     ? []
-    : usesOf(draft.value.id, { flows: [...flows.flows, ...flows.instances], components: surfaces.components, composites: compose.composites }),
+    : usesOf(draft.value.id, { flows: [...flows.flows, ...flows.instances], components: surfaces.components, customConnections: compose.customConnections }),
 );
 function newInstance() {
   if (draft.value === null) return;
@@ -332,7 +332,7 @@ async function remove() {
             <span><strong>Call</strong> <span class="muted">· a <code>call</code> step in another flow</span></span>
           </template>
           <template v-else-if="trigger.kind === 'action'">
-            <span><strong>Action</strong> <span class="muted">· one of its composite's actions runs it</span></span>
+            <span><strong>Action</strong> <span class="muted">· one of its custom connection's actions runs it</span></span>
           </template>
           <template v-else-if="trigger.kind === 'state'">
             <strong>State</strong>

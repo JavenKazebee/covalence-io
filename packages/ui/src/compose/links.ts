@@ -5,5 +5,5 @@ import type { TemplateKind } from "./model";
 export function entityHref(kind: TemplateKind, id: string): string {
   if (kind === "flow") return hrefOf({ tab: "flows", flow: id });
   if (kind === "component") return hrefOf({ tab: "surfaces", component: id });
-  return hrefOf({ tab: "composites", composite: id });
+  return hrefOf({ tab: "custom-connections", customConnection: id });
 }

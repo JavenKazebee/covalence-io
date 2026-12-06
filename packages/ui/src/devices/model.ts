@@ -1,7 +1,7 @@
 // Devices and their traffic (plugin protocol §7, plugin protocol spec §13.6), as the UI shows them.
 
 import type { Connection, DeviceEntry, JsonSchema, TrafficEntry } from "../api";
-import { COMPOSITE_PLUGIN } from "../composites/model";
+import { CUSTOM_CONNECTION_PLUGIN } from "../custom-connections/model";
 
 /**
  * The config property that names a connection's device: the first top-level
@@ -32,11 +32,11 @@ export function freeAlias(plugin: string, taken: Iterable<string>): string {
 }
 
 /**
- * Whether `DELETE /connections` takes it: not `core`, and not a composite,
- * which is deleted as a composite (plugin protocol spec §13.11).
+ * Whether `DELETE /connections` takes it: not `core`, and not a custom connection,
+ * which is deleted as a custom connection (plugin protocol spec §13.11).
  */
 export function deletable(conn: Connection): boolean {
-  return conn.builtIn !== true && conn.plugin !== COMPOSITE_PLUGIN;
+  return conn.builtIn !== true && conn.plugin !== CUSTOM_CONNECTION_PLUGIN;
 }
 
 /** What to ask before deleting a connection. */

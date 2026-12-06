@@ -5,7 +5,7 @@ import type { AnyFlow, Evaluated, FireResult, Flow, Problem, RunInfo, Saved } fr
 import type { HostStatus, JournalEntry } from "./live/protocol";
 import type { Component, ComponentProblem, ControlDef, SavedComponent, SavedSurface, Surface } from "./surfaces/model";
 import type { CellProblem, SavedVariable, Variable } from "./variables/model";
-import type { Composite, SavedComposite } from "./composites/model";
+import type { CustomConnection, SavedCustomConnection } from "./custom-connections/model";
 import type { BenchResult, BenchStep, ProjectTransform } from "./transforms/model";
 import type { Json } from "./sources/model";
 
@@ -80,9 +80,9 @@ export interface Connection {
   builtIn?: boolean;
   /** Its plugin opens its own sockets, so its traffic can't be inspected. */
   directNetwork?: boolean;
-  /** A composite instance's template (composition spec §6). */
+  /** A custom connection instance's template (composition spec §6). */
   template?: string;
-  /** One item of a `forEach` composite (composition spec §6.4). */
+  /** One item of a `forEach` custom connection (composition spec §6.4). */
   item?: { instance: string; key: unknown };
 }
 
@@ -268,14 +268,14 @@ export const api = {
       "POST",
       `/components/${encodeURIComponent(id)}/children/${encodeURIComponent(slug)}/detach`,
     ),
-  detachComposite: (id: string) =>
-    call<{ composites: Composite[]; flows: Flow[] }>("POST", `/composites/${encodeURIComponent(id)}/detach`),
-  composites: () => call<Composite[]>("GET", "/composites"),
-  saveComposite: (c: Composite) =>
+  detachCustomConnection: (id: string) =>
+    call<{ customConnections: CustomConnection[]; flows: Flow[] }>("POST", `/custom-connections/${encodeURIComponent(id)}/detach`),
+  customConnections: () => call<CustomConnection[]>("GET", "/custom-connections"),
+  saveCustomConnection: (c: CustomConnection) =>
     c.id === ""
-      ? call<SavedComposite>("POST", "/composites", c)
-      : call<SavedComposite>("PUT", `/composites/${encodeURIComponent(c.id)}`, c),
-  deleteComposite: (id: string) => call<null>("DELETE", `/composites/${encodeURIComponent(id)}`),
+      ? call<SavedCustomConnection>("POST", "/custom-connections", c)
+      : call<SavedCustomConnection>("PUT", `/custom-connections/${encodeURIComponent(c.id)}`, c),
+  deleteCustomConnection: (id: string) => call<null>("DELETE", `/custom-connections/${encodeURIComponent(id)}`),
   transforms: () => call<ProjectTransform[]>("GET", "/transforms"),
   saveTransform: (t: ProjectTransform) =>
     t.id === ""

@@ -1,6 +1,6 @@
 # Milestone 11: One interface
 
-- **Status:** Planned
+- **Status:** In progress
 
 Every kind of thing in a project (a plugin's connection, a custom connection, a component, a surface, a flow) offers the same ports: values in, state out, actions in, events out, things inside, and templates where the kind is reusable ([overview: one interface for every kind](../specs/overview.md#one-interface-for-every-kind-m11), and its [decision](../specs/overview.md#one-interface-for-every-kind-m11-1)). The kinds stay separate where they live differently; what changes is that anything can read, target, contain or reuse anything else by the same rules. Nobody runs Covalence yet, so stored shapes are replaced outright, with no migration.
 
@@ -8,7 +8,7 @@ Every kind of thing in a project (a plugin's connection, a custom connection, a 
 - **Every kind is a target** ([plugin protocol §13.9](../specs/plugin-protocol.md#139-dynamic-targets)). Surfaces, components and flows take their own actions, which `core` took by parameter until now ([core actions](../specs/core-actions.md)).
 - **Components have state, events and actions** in the shapes a custom connection has ([composition §7.5](../specs/composition.md#75-a-components-own-state-events-and-actions-m11)).
 - **Things inside recurse in every kind:** custom connections contain custom connections as parts ([composition §6.8](../specs/composition.md#68-parts-m11)), and a surface can be made of surfaces ([surfaces §1](../specs/surfaces.md#1-entities)).
-- **Composites are renamed custom connections** ([composition §11.20](../specs/composition.md#1120-composites-are-called-custom-connections-m11)). The specs already use the new names, with the old ones noted where they're still built.
+- **Composites are renamed custom connections** ([composition §11.20](../specs/composition.md#1120-composites-are-called-custom-connections)). The specs already use the new names, with the old ones noted where they're still built.
 
 A single node type was considered for the whole design, and rejected ([overview: Foundations](../specs/overview.md#one-interface-for-every-kind-m11-1)).
 
@@ -27,7 +27,7 @@ Each phase leaves the project working, and the specs' **(M11)** markers come off
 
 **The rename**
 
-- [ ] The UI says "custom connection" ("New connection → from a plugin / custom"), the entity is `custom_connection` at `/custom-connections` with plugin `core.custom`, and its types are `CustomConnection`, `DeclaredAction` and `DeclaredEvent`. A project saved with `composite` doesn't load.
+- [x] The UI says "custom connection" ("New connection → from a plugin / custom"), the entity is `custom_connection` at `/custom-connections` with plugin `core.custom`, and its types are `CustomConnection`, `DeclaredAction` and `DeclaredEvent`. What's saved as `composite` isn't loaded: those rows are ignored, not refused.
 
 **One shape for every declared value**
 

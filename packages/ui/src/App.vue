@@ -6,7 +6,7 @@ import { useCatalogStore } from "./stores/catalog";
 import { useFlowsStore } from "./stores/flows";
 import { useLiveStore } from "./stores/live";
 import ActionsView from "./views/ActionsView.vue";
-import CompositesView from "./views/CompositesView.vue";
+import CustomConnectionsView from "./views/CustomConnectionsView.vue";
 import ConnectionsView from "./views/ConnectionsView.vue";
 import FlowsView from "./views/FlowsView.vue";
 import JournalView from "./views/JournalView.vue";
@@ -27,7 +27,7 @@ const compose = useComposeStore();
 
 const titles: Record<Tab, string> = {
   connections: "Connections",
-  composites: "Composites",
+  "custom-connections": "Custom connections",
   state: "State",
   actions: "Actions",
   surfaces: "Surfaces",
@@ -39,7 +39,7 @@ const titles: Record<Tab, string> = {
 
 // The header shows host status from the start, before any screen subscribes.
 useLiveClient();
-// Flow, surface, component and composite names are for the journal and other tabs too.
+// Flow, surface, component and custom connection names are for the journal and other tabs too.
 onMounted(() => void Promise.all([catalog.refresh(), flows.refresh(), surfaces.refresh(), compose.refresh()]));
 // Manifests appear once the host has loaded the plugins.
 watch(
@@ -68,9 +68,9 @@ watch(
       v-if="route.tab === 'connections'"
       :traffic-of="route.conn"
     />
-    <CompositesView
-      v-else-if="route.tab === 'composites'"
-      :composite="route.composite"
+    <CustomConnectionsView
+      v-else-if="route.tab === 'custom-connections'"
+      :custom-connection="route.customConnection"
     />
     <TransformsView
       v-else-if="route.tab === 'transforms'"

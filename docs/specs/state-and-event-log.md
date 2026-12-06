@@ -195,7 +195,7 @@ Ordering is defined **only** by `seq` within a log. `ts` is for display.
 
 ### 2.3 Project op log
 
-Entities: `connection`, `custom_connection` (**(M11)**; `composite` now, listed with the connections as plugin `core.custom`), `surface` (**(M11)** including surfaces made of others, [surfaces §1](surfaces.md#1-entities)), `component` (with its bindings and children; it replaces M8's `layer` and `control_binding`, which replaced M5's `page` and `value_mapping`, [composition §7.4](composition.md#74-what-components-replace)), `flow`, `variable` (**(M8)** declared, [dataflow §6](dataflow.md)), `transform` ([dataflow §4.4](dataflow.md)). Custom connections, components and flows can be templates or instances of them ([composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)), `asset`, `user`, `role_assignment`, `setting`, `restore_point`.
+Entities: `connection`, `custom_connection` (listed with the connections as plugin `core.custom`), `surface` (**(M11)** including surfaces made of others, [surfaces §1](surfaces.md#1-entities)), `component` (with its bindings and children; it replaces M8's `layer` and `control_binding`, which replaced M5's `page` and `value_mapping`, [composition §7.4](composition.md#74-what-components-replace)), `flow`, `variable` (**(M8)** declared, [dataflow §6](dataflow.md)), `transform` ([dataflow §4.4](dataflow.md)). Custom connections, components and flows can be templates or instances of them ([composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)), `asset`, `user`, `role_assignment`, `setting`, `restore_point`.
 
 ```ts
 interface ProjectOp extends Entry {

@@ -313,7 +313,7 @@ pub enum Trigger {
     Api {},
     /// A `call` step in another flow (spec §2.1): any flow may call one that has this.
     Call {},
-    /// An action of the composite that owns it (composition spec §6.2):
+    /// An action of the custom connection that owns it (composition spec §6.2):
     /// the action's params are its `input`, and its outputs the result.
     Action {},
     /// Events named `event` from the nodes `from` picks (dataflow §3.1).
@@ -450,7 +450,7 @@ impl ConnRef {
 }
 
 /// What a target that follows state must be (plugin protocol spec §13.9): a connection
-/// of this plugin, or an instance of this composite template (composition spec §6.5).
+/// of this plugin, or an instance of this custom connection template (composition spec §6.5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum TargetConstraint {

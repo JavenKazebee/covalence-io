@@ -7,8 +7,8 @@
 //! templates bridge devices, not the devices. Needs `deno` on the PATH.
 //!
 //! Items covered by narrower tests are named there: `{template}`
-//! constraints and selectors (`flows_api`: composites), a `forEach`
-//! composite (`flows_api`), a template's owned flow per shown instance, a
+//! constraints and selectors (`flows_api`: custom connections), a `forEach`
+//! custom connection (`flows_api`), a template's owned flow per shown instance, a
 //! component param, a child with `forEach`, a plugin's component and
 //! transform, a project transform as a helper and Detach (`surfaces_api`),
 //! and a step on "the <plugin> in a variable" (`flows_api`). The key
@@ -129,7 +129,7 @@ async fn journal(server: &Server) -> Vec<Value> {
         .clone()
 }
 
-/// The "Camera" composite template, its owned flows, and the devices its
+/// The "Camera" custom connection template, its owned flows, and the devices its
 /// instances are made of.
 struct Rig {
     vh: String,
@@ -171,7 +171,13 @@ async fn rig(server: &Server) -> Rig {
     let vh = ptz(server, "vh").await;
     let sw = show(server, "sw").await;
     let rec = show(server, "rec").await;
-    let camera = create(server, "/composites", "composite", camera_body(None)).await;
+    let camera = create(
+        server,
+        "/custom-connections",
+        "custom_connection",
+        camera_body(None),
+    )
+    .await;
     let camera = id(&camera).to_owned();
     let take_live = create(
         server,
@@ -212,7 +218,7 @@ async fn rig(server: &Server) -> Rig {
         .await;
     let (status, body) = server
         .put(
-            &format!("/composites/{camera}"),
+            &format!("/custom-connections/{camera}"),
             camera_body(Some((&recall, &take_live))),
         )
         .await;
@@ -239,8 +245,8 @@ async fn camera(
 ) -> String {
     let cam = create(
         server,
-        "/composites",
-        "composite",
+        "/custom-connections",
+        "custom_connection",
         json!({
             "name": name, "alias": alias, "template": rig.camera,
             "params": {
@@ -338,7 +344,7 @@ async fn camera_a_is_one_target_over_three_devices() {
     assert_eq!(runs.as_array().unwrap().len(), 1, "{runs}");
 
     // `why` on the head's result walks back through the owned flow's run
-    // to the composite's request.
+    // to the custom connection's request.
     let entries = journal(&server).await;
     let result = entries
         .iter()
@@ -382,7 +388,7 @@ async fn a_template_edit_reaches_every_camera() {
     let mut body = camera_body(Some((&rig.recall, &rig.take_live)));
     body["state"]["tally"]["preview"] = json!({ "expr": "params.input == 2" });
     let (status, saved) = server
-        .put(&format!("/composites/{}", rig.camera), body.clone())
+        .put(&format!("/custom-connections/{}", rig.camera), body.clone())
         .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     for (alias, preview) in [("camA", false), ("camB", true), ("camC", false)] {
@@ -392,14 +398,16 @@ async fn a_template_edit_reaches_every_camera() {
     // One that breaks their params is refused, naming them.
     body["params"]["iso"] = json!({ "type": "integer", "required": true });
     let (status, refused) = server
-        .put(&format!("/composites/{}", rig.camera), body)
+        .put(&format!("/custom-connections/{}", rig.camera), body)
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
     assert!(refused.to_string().contains("badInstance"), "{refused}");
     for name in names {
         assert!(refused.to_string().contains(name), "{name}: {refused}");
     }
-    let still = server.get(&format!("/composites/{}", rig.camera)).await;
+    let still = server
+        .get(&format!("/custom-connections/{}", rig.camera))
+        .await;
     assert!(still["params"].get("iso").is_none(), "{still}");
 }
 
@@ -734,8 +742,8 @@ async fn one_camera_template_over_two_makes_of_ptz() {
     let other = show(&server, "ptz2").await;
     let template = create(
         &server,
-        "/composites",
-        "composite",
+        "/custom-connections",
+        "custom_connection",
         json!({ "name": "Camera", "alias": "camera", "params": { "ptz": { "kind": "target", "required": true } } }),
     )
     .await;
@@ -766,21 +774,23 @@ async fn one_camera_template_over_two_makes_of_ptz() {
         }),
     )
     .await;
-    let mut body = server.get(&format!("/composites/{}", id(&template))).await;
+    let mut body = server
+        .get(&format!("/custom-connections/{}", id(&template)))
+        .await;
     body["actions"] = json!({ "recallPreset": {
         "params": { "type": "object", "properties": { "preset": { "type": "integer" } }, "required": ["preset"] },
         "flow": id(&recall),
     } });
     let (status, saved) = server
-        .put(&format!("/composites/{}", id(&template)), body)
+        .put(&format!("/custom-connections/{}", id(&template)), body)
         .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     let mut cams = Vec::new();
     for (name, alias, conn) in [("Cam A", "camA", &vh), ("Cam B", "camB", &other)] {
         let cam = create(
             &server,
-            "/composites",
-            "composite",
+            "/custom-connections",
+            "custom_connection",
             json!({ "name": name, "alias": alias, "template": id(&template), "params": { "ptz": { "conn": conn } } }),
         )
         .await;

@@ -1,4 +1,4 @@
-//! Detach for components and composites (composition spec §5): an instance
+//! Detach for components and custom connections (composition spec §5): an instance
 //! becomes a plain entity with its template's body copied in, its params
 //! left as they were bound, and no link back. A `forEach` instance becomes
 //! one plain entity per current item, the item written in. A child becomes
@@ -17,7 +17,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use covalence_core::component::{Component, TemplateRef};
 use covalence_core::compose;
-use covalence_core::composite::Composite;
+use covalence_core::custom_connection::CustomConnection;
 use covalence_core::flow::{self, Flow};
 use serde_json::{Value as JsonValue, json};
 
@@ -32,7 +32,10 @@ pub(crate) fn routes() -> Router<Arc<App>> {
             "/components/{id}/children/{slug}/detach",
             post(detach_child),
         )
-        .route("/composites/{id}/detach", post(detach_composite))
+        .route(
+            "/custom-connections/{id}/detach",
+            post(detach_custom_connection),
+        )
 }
 
 /// Copies of the flows `template` owns, each owned by `owner` instead, with
@@ -194,40 +197,40 @@ async fn detach_child(
     Ok(Json(json!({ "component": copy, "flows": owned })))
 }
 
-/// `POST /composites/{id}/detach`: `{composites, flows}`, what it became.
-/// A `forEach` instance's items become composites with aliases of their
+/// `POST /custom-connections/{id}/detach`: `{customConnections, flows}`, what it became.
+/// A `forEach` instance's items become custom connections with aliases of their
 /// own, `<alias>_<key>`.
-async fn detach_composite(
+async fn detach_custom_connection(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<JsonValue>> {
     let _saving = app.saving.lock().unwrap_or_else(|e| e.into_inner());
-    let composites = read(&app.composites).clone();
-    let instance = composites
+    let custom_connections = read(&app.custom_connections).clone();
+    let instance = custom_connections
         .get(&id)
-        .ok_or_else(|| entity::not_found::<Composite>(&id))?;
+        .ok_or_else(|| entity::not_found::<CustomConnection>(&id))?;
     let Some(template) = instance
         .template
         .as_ref()
-        .and_then(|t| composites.get(t))
+        .and_then(|t| custom_connections.get(t))
         .cloned()
     else {
-        return Err(not_an_instance("composite", &instance.name));
+        return Err(not_an_instance("custom_connection", &instance.name));
     };
-    let plain = |item: Option<&compose::Item>| Composite {
+    let plain = |item: Option<&compose::Item>| CustomConnection {
         template: None,
         for_each: None,
         items: Vec::new(),
         item: None,
         param_bindings: BTreeMap::new(),
         params: compose::detached_params(&template.params, &instance.param_bindings, item),
-        ..instance.filled(&composites)
+        ..instance.filled(&custom_connections)
     };
     let mut aliases: BTreeSet<String> = app
         .conns()
         .values()
         .map(|c| c.alias.clone())
-        .chain(composites.values().map(|c| c.alias.clone()))
+        .chain(custom_connections.values().map(|c| c.alias.clone()))
         .collect();
     let mut made = Vec::new();
     match &instance.for_each {
@@ -252,7 +255,7 @@ async fn detach_composite(
                 c.alias = alias;
                 made.push(c);
             }
-            app.delete_locked::<Composite>(&id)
+            app.delete_locked::<CustomConnection>(&id)
                 .map_err(ApiError::internal)?;
         }
     }
@@ -266,5 +269,5 @@ async fn detach_composite(
     for f in &owned {
         app.put(f.clone()).map_err(ApiError::internal)?;
     }
-    Ok(Json(json!({ "composites": made, "flows": owned })))
+    Ok(Json(json!({ "customConnections": made, "flows": owned })))
 }

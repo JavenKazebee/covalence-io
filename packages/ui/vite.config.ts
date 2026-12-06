@@ -21,7 +21,7 @@ const api = [
   "/cells",
   "/devices",
   "/batch",
-  "/composites",
+  "/custom-connections",
   "/transforms",
 ];
 

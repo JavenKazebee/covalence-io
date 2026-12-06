@@ -93,7 +93,7 @@ describe("usesOf", () => {
         { id: "c1", name: "Page", children: { a: { template: "T", controls: { key: "k0" } } as never } },
         { id: "c2", name: "Strip", params: { rec: { kind: "component", default: "T" } } },
       ],
-      composites: [{ id: "T", name: "Self", template: undefined }],
+      customConnections: [{ id: "T", name: "Self", template: undefined }],
     });
     expect(uses.map((u) => u.text)).toEqual([
       "Instance Route A",

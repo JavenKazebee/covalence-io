@@ -1,19 +1,19 @@
-//! Composite connections over HTTP, and their life in the running core
+//! Custom connections over HTTP, and their life in the running core
 //! (composition spec §6).
 //!
-//! `/composites` has every entity type's five routes. A composite's alias
+//! `/custom-connections` has every entity type's five routes. A custom connection's alias
 //! is a state root like a connection's: its params and state are cells
 //! under it, and `connected` is a cell at `sys.connections.<id>`. Its
-//! actions come to [`App::invoke_composite`] from the core, which journals
-//! and gates them as `internal`, and each runs a flow the composite owns.
+//! actions come to [`App::invoke_custom_connection`] from the core, which journals
+//! and gates them as `internal`, and each runs a flow the custom connection owns.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::RwLock;
 
 use covalence_core::compose;
-use covalence_core::composite::{self, Composite};
 use covalence_core::core_conn::{CoreCall, CoreResult, error};
+use covalence_core::custom_connection::{self, CustomConnection};
 use covalence_core::expr::{self, Scope};
 use covalence_core::flow::{self, Report};
 use covalence_core::source::Eval;
@@ -23,14 +23,14 @@ use serde_json::Value as JsonValue;
 use crate::entity::EntityKind;
 use crate::{App, SaveError, read};
 
-impl EntityKind for Composite {
-    const TYPE: &'static str = composite::ENTITY;
-    const NAME: &'static str = "composite";
-    const PATH: &'static str = "/composites";
+impl EntityKind for CustomConnection {
+    const TYPE: &'static str = custom_connection::ENTITY;
+    const NAME: &'static str = "custom_connection";
+    const PATH: &'static str = "/custom-connections";
     type Context = ();
 
-    fn parse(json: &JsonValue) -> Result<Composite, Vec<flow::Problem>> {
-        Composite::parse(json)
+    fn parse(json: &JsonValue) -> Result<CustomConnection, Vec<flow::Problem>> {
+        CustomConnection::parse(json)
     }
 
     fn id(&self) -> &str {
@@ -41,8 +41,8 @@ impl EntityKind for Composite {
         &mut self.id
     }
 
-    fn all(app: &App) -> &RwLock<BTreeMap<String, Composite>> {
-        &app.composites
+    fn all(app: &App) -> &RwLock<BTreeMap<String, CustomConnection>> {
+        &app.custom_connections
     }
 
     fn context(_: &App) -> impl Future<Output = ()> + Send {
@@ -51,27 +51,27 @@ impl EntityKind for Composite {
 
     /// Composition spec §6, with an alias no other connection has.
     fn check(&mut self, app: &App, _: &()) -> Report {
-        let composites = read(&app.composites).clone();
+        let custom_connections = read(&app.custom_connections).clone();
         // A `forEach` instance keeps its items until they're listed again.
-        if let Some(old) = composites.get(&self.id) {
+        if let Some(old) = custom_connections.get(&self.id) {
             self.items = old.items.clone();
         }
-        *self = self.filled(&composites);
+        *self = self.filled(&custom_connections);
         let taken: BTreeSet<String> = app
             .conns()
             .values()
             .map(|c| c.alias.clone())
             .chain(
-                composites
+                custom_connections
                     .values()
                     .filter(|c| c.id != self.id)
                     .map(|c| c.alias.clone()),
             )
             .collect();
-        composite::validate(
+        custom_connection::validate(
             self,
-            &composite::Context {
-                composites: &composites,
+            &custom_connection::Context {
+                custom_connections: &custom_connections,
                 conns: &app.conns().keys().cloned().collect(),
                 taken_aliases: &taken,
                 valid_alias: &crate::is_valid_alias,
@@ -84,21 +84,21 @@ impl EntityKind for Composite {
     /// Its cells, its alias and what `sys.connections` says of it; its
     /// instances take a template's new body.
     fn apply(&self, app: &App) -> Result<(), SaveError> {
-        let mut all = read(&app.composites).clone();
+        let mut all = read(&app.custom_connections).clone();
         all.insert(self.id.clone(), self.clone());
-        let instances: Vec<Composite> = all
+        let instances: Vec<CustomConnection> = all
             .values()
             .filter(|c| c.template.as_deref() == Some(self.id.as_str()))
             .map(|c| c.filled(&all))
             .collect();
-        app.run_composite(self);
+        app.run_custom_connection(self);
         for c in instances {
-            app.run_composite(&c);
-            crate::write(&app.composites).insert(c.id.clone(), c);
+            app.run_custom_connection(&c);
+            crate::write(&app.custom_connections).insert(c.id.clone(), c);
         }
-        crate::write(&app.composites).insert(self.id.clone(), self.clone());
+        crate::write(&app.custom_connections).insert(self.id.clone(), self.clone());
         app.sync_aliases();
-        app.place_composite_flows(
+        app.place_custom_connection_flows(
             &[self.id.as_str()]
                 .into_iter()
                 .chain(self.template.as_deref())
@@ -122,21 +122,21 @@ impl EntityKind for Composite {
             app.dataflow
                 .replace(&compose::param_prefix(conn, None), Vec::new(), None);
             app.dataflow
-                .replace(&Composite::cell_prefix(conn), Vec::new(), None);
+                .replace(&CustomConnection::cell_prefix(conn), Vec::new(), None);
             app.forget_conn_state(conn);
         }
         crate::write(&app.connection_ids_of).remove(id);
         app.sync_aliases();
         // An instance's runs of its template's flows end with it.
-        let owners: BTreeSet<String> = read(&app.composites).keys().cloned().collect();
-        app.place_composite_flows(&owners.iter().map(String::as_str).collect());
+        let owners: BTreeSet<String> = read(&app.custom_connections).keys().cloned().collect();
+        app.place_custom_connection_flows(&owners.iter().map(String::as_str).collect());
         Ok(())
     }
 
     /// A template with instances stays until they're deleted (composition
     /// spec §5).
     fn deletable(app: &App, id: &str) -> Result<(), String> {
-        let instances: Vec<String> = read(&app.composites)
+        let instances: Vec<String> = read(&app.custom_connections)
             .values()
             .filter(|c| c.template.as_deref() == Some(id))
             .map(|c| format!("{:?}", c.name))
@@ -154,18 +154,24 @@ impl EntityKind for Composite {
 }
 
 impl App {
-    /// Places again the flows the composites in `owners` own (composition spec §6.2).
-    pub(crate) fn place_composite_flows(&self, owners: &BTreeSet<&str>) {
+    /// Places again the flows the custom connections in `owners` own (composition spec §6.2).
+    pub(crate) fn place_custom_connection_flows(&self, owners: &BTreeSet<&str>) {
         let flows = read(&self.flows).clone();
         let components = read(&self.components).clone();
-        let composites = read(&self.composites).clone();
-        crate::flows::place_owned(&self.runtime, owners, &flows, &components, &composites);
+        let custom_connections = read(&self.custom_connections).clone();
+        crate::flows::place_owned(
+            &self.runtime,
+            owners,
+            &flows,
+            &components,
+            &custom_connections,
+        );
     }
 
-    /// Makes the running core match one composite: the params' and state's
+    /// Makes the running core match one custom connection: the params' and state's
     /// cells of each connection it is, itself or its items, and none for
     /// the ones it was and isn't (composition spec §6.4).
-    pub(crate) fn run_composite(&self, c: &Composite) {
+    pub(crate) fn run_custom_connection(&self, c: &CustomConnection) {
         let now = c.connections();
         let ids: Vec<String> = now.iter().map(|c| c.id.clone()).collect();
         let before = crate::write(&self.connection_ids_of)
@@ -175,7 +181,7 @@ impl App {
             self.dataflow
                 .replace(&compose::param_prefix(gone, None), Vec::new(), None);
             self.dataflow
-                .replace(&Composite::cell_prefix(gone), Vec::new(), None);
+                .replace(&CustomConnection::cell_prefix(gone), Vec::new(), None);
             self.forget_conn_state(gone);
         }
         for conn in &now {
@@ -183,31 +189,34 @@ impl App {
             self.dataflow
                 .replace(&compose::param_prefix(&conn.id, None), params, None);
             self.dataflow
-                .replace(&Composite::cell_prefix(&conn.id), cells, None);
+                .replace(&CustomConnection::cell_prefix(&conn.id), cells, None);
         }
     }
 
-    /// Every composite connection that runs, items of `forEach` instances
+    /// Every custom connection that runs, items of `forEach` instances
     /// included, by ID.
-    pub(crate) fn composite_conns(&self) -> BTreeMap<String, Composite> {
-        read(&self.composites)
+    pub(crate) fn custom_connection_conns(&self) -> BTreeMap<String, CustomConnection> {
+        read(&self.custom_connections)
             .values()
-            .flat_map(Composite::connections)
+            .flat_map(CustomConnection::connections)
             .map(|c| (c.id.clone(), c))
             .collect()
     }
 
-    /// Carries out one of a composite's actions (composition spec §6.2) by
+    /// Carries out one of a custom connection's actions (composition spec §6.2) by
     /// running the flow it owns for it.
-    pub(crate) async fn invoke_composite(&self, call: CoreCall) -> CoreResult {
-        let c = self.composite_conns().remove(&call.conn).ok_or_else(|| {
-            error(
-                ErrorCode::NotConnected,
-                "unknownConnection",
-                format!("no composite {}", call.conn),
-            )
-        })?;
-        self.guard_composite_call(&call)?;
+    pub(crate) async fn invoke_custom_connection(&self, call: CoreCall) -> CoreResult {
+        let c = self
+            .custom_connection_conns()
+            .remove(&call.conn)
+            .ok_or_else(|| {
+                error(
+                    ErrorCode::NotConnected,
+                    "unknownConnection",
+                    format!("no custom connection {}", call.conn),
+                )
+            })?;
+        self.guard_custom_connection_call(&call)?;
         let Some(action) = c.actions.get(&call.action) else {
             return Err(error(
                 ErrorCode::InvalidParams,
@@ -216,22 +225,22 @@ impl App {
             ));
         };
         let flow = action.flow.clone();
-        self.run_composite_flow(&c, &call, &flow).await
+        self.run_custom_connection_flow(&c, &call, &flow).await
     }
 
-    /// The loop guard for composite actions (composition spec §6.6, flows
+    /// The loop guard for custom connection actions (composition spec §6.6, flows
     /// spec §8.6): an action whose request descends, through `cause`, from
-    /// a request for the same action on the same composite is `loop`, and
-    /// one made inside more than [`compose::MAX_DEPTH`] composite actions is
+    /// a request for the same action on the same custom connection is `loop`, and
+    /// one made inside more than [`compose::MAX_DEPTH`] custom connection actions is
     /// `tooDeep`. A loop through an owned flow is the runtime's to block.
-    fn guard_composite_call(
+    fn guard_custom_connection_call(
         &self,
         call: &CoreCall,
     ) -> Result<(), covalence_protocol::ProtocolError> {
         use covalence_core::journal::Record;
         const LONGEST: usize = 4096;
         let journal = &self.core.shared().journal;
-        let composites = self.composite_ids();
+        let custom_connections = self.custom_connection_ids();
         let mut next = journal
             .get(call.requested)
             .ok()
@@ -244,7 +253,7 @@ impl App {
                 break;
             };
             if let Record::ActionRequested(r) = &entry.record
-                && composites.contains(&r.conn)
+                && custom_connections.contains(&r.conn)
             {
                 if r.conn == call.conn && r.action == call.action {
                     return Err(error(
@@ -259,7 +268,7 @@ impl App {
                         ErrorCode::ActionFailed,
                         "tooDeep",
                         format!(
-                            "{:?} on {} is made inside more than {} composite actions",
+                            "{:?} on {} is made inside more than {} custom connection actions",
                             call.action,
                             call.conn,
                             compose::MAX_DEPTH
@@ -273,12 +282,17 @@ impl App {
     }
 
     /// An action that runs an owned flow (composition spec §6.2): a run of
-    /// the composite's slot of it, with `input` the action's params and
-    /// `trigger` `{kind: "action", conn, call}`, caused by the composite's
+    /// the custom connection's slot of it, with `input` the action's params and
+    /// `trigger` `{kind: "action", conn, call}`, caused by the custom connection's
     /// request. Its outputs are the result, and a failed run the error.
-    async fn run_composite_flow(&self, c: &Composite, call: &CoreCall, flow: &str) -> CoreResult {
+    async fn run_custom_connection_flow(
+        &self,
+        c: &CustomConnection,
+        call: &CoreCall,
+        flow: &str,
+    ) -> CoreResult {
         use covalence_core::flow::runtime::{FireOutcome, Owner, RunPhase, owned_slot};
-        let slot = owned_slot(flow, &Owner::composite(c));
+        let slot = owned_slot(flow, &Owner::custom_connection(c));
         let inputs: BTreeMap<String, JsonValue> = match expr::to_json(&call.params) {
             JsonValue::Object(map) => map.into_iter().collect(),
             _ => BTreeMap::new(),
@@ -334,37 +348,37 @@ impl App {
         }
     }
 
-    /// Every alias, connections' and composites', to its ID.
+    /// Every alias, connections' and custom connections', to its ID.
     pub(crate) fn aliases(&self) -> BTreeMap<String, String> {
         let mut aliases = crate::alias_map(&self.conns());
-        for c in read(&self.composites).values().filter(|c| c.runs()) {
+        for c in read(&self.custom_connections).values().filter(|c| c.runs()) {
             aliases.insert(c.alias.clone(), c.id.clone());
         }
         aliases
     }
 
-    /// Composites that run, as target selectors see them.
-    pub(crate) fn composite_views(&self) -> Vec<covalence_core::select::TargetView> {
-        self.composite_conns()
+    /// Custom connections that run, as target selectors see them.
+    pub(crate) fn custom_connection_views(&self) -> Vec<covalence_core::select::TargetView> {
+        self.custom_connection_conns()
             .into_values()
             .map(|c| covalence_core::select::TargetView {
                 conn: c.id.clone(),
-                plugin: composite::PLUGIN.into(),
+                plugin: custom_connection::PLUGIN.into(),
                 template: c.template.clone(),
             })
             .collect()
     }
 
-    /// Composites that run, as connections' IDs.
-    pub(crate) fn composite_ids(&self) -> BTreeSet<String> {
-        self.composite_conns().into_keys().collect()
+    /// Custom connections that run, as connections' IDs.
+    pub(crate) fn custom_connection_ids(&self) -> BTreeSet<String> {
+        self.custom_connection_conns().into_keys().collect()
     }
 }
 
-/// Re-emits composites' events (composition spec §6.3): each event its
+/// Re-emits custom connections' events (composition spec §6.3): each event its
 /// `from` picks, of a name it lists and passing its `filter`, is journaled
-/// again at the composite's alias, `<alias>:<id>`, with `cause` → the event
-/// and the composite's instance. A composite never hears its own events.
+/// again at the custom connection's alias, `<alias>:<id>`, with `cause` → the event
+/// and the custom connection's instance. A custom connection never hears its own events.
 pub(crate) fn spawn_events(app: &std::sync::Arc<App>) {
     let weak = std::sync::Arc::downgrade(app);
     let mut feed = app.core.shared().journal.subscribe();
@@ -374,7 +388,7 @@ pub(crate) fn spawn_events(app: &std::sync::Arc<App>) {
                 Ok(entry) => entry,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                     tracing::warn!(
-                        "composites missed {n} journal entries; their events may be missing"
+                        "custom connections missed {n} journal entries; their events may be missing"
                     );
                     continue;
                 }
@@ -399,19 +413,19 @@ impl App {
     ) {
         use covalence_core::flow::runtime::{Seen, source_matches};
         use covalence_core::journal::{EventRecord, NewEntry, Origin, Record};
-        let composites: Vec<Composite> = self
-            .composite_conns()
+        let custom_connections: Vec<CustomConnection> = self
+            .custom_connection_conns()
             .into_values()
             .filter(|c| !c.events.is_empty() && event.conn.as_deref() != Some(c.id.as_str()))
             .collect();
-        if composites.is_empty() {
+        if custom_connections.is_empty() {
             return;
         }
         let aliases = self.aliases();
         let roots = self.state_roots();
         let view = event.conn.as_ref().and_then(|conn| {
             let mut views = crate::target_views(&self.conns());
-            views.extend(self.composite_views());
+            views.extend(self.custom_connection_views());
             views.into_iter().find(|v| &v.conn == conn)
         });
         let path = covalence_core::text_path::format(
@@ -420,7 +434,7 @@ impl App {
                 .map_or(event.path.conn.as_str(), String::as_str),
             &event.path.path,
         );
-        for c in composites {
+        for c in custom_connections {
             let named = c.named();
             for (id, e) in &c.events {
                 if !e.event.contains(&event.event) {
@@ -472,7 +486,7 @@ impl App {
                         Ok(v) if expr::truthy(v.as_ref()) => {}
                         Ok(_) => continue,
                         Err(err) => {
-                            tracing::warn!(composite = %c.alias, event = %id, "an event's filter failed: {err}");
+                            tracing::warn!(custom_connection = %c.alias, event = %id, "an event's filter failed: {err}");
                             continue;
                         }
                     }
@@ -483,7 +497,7 @@ impl App {
                     {
                         Ok(v) => v.map(|v| expr::json_to_value(&v)),
                         Err(err) => {
-                            tracing::warn!(composite = %c.alias, event = %id, "an event's payload failed: {err}");
+                            tracing::warn!(custom_connection = %c.alias, event = %id, "an event's payload failed: {err}");
                             continue;
                         }
                     },
@@ -497,7 +511,7 @@ impl App {
                     .cause(entry.seq)
                     .instance((!chain.is_empty()).then_some(chain));
                 if let Err(err) = self.core.shared().journal.append(new) {
-                    tracing::error!(composite = %c.alias, "cannot journal an event: {err}");
+                    tracing::error!(custom_connection = %c.alias, "cannot journal an event: {err}");
                 }
             }
         }

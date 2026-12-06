@@ -1,5 +1,5 @@
-// Composite connections (composition spec §6). Mirrors
-// `covalence_core::composite` by hand.
+// Custom connections (composition spec §6). Mirrors
+// `covalence_core::customConnection` by hand.
 
 import type { JsonSchema } from "../api";
 import {
@@ -17,7 +17,7 @@ import { looksLikeSource, type Json, type Source } from "../sources/model";
 /** A tree of sources: its state at `<alias>.<path>` (composition spec §6.1). */
 export type StateSources = { [segment: string]: Source | StateSources };
 
-export interface CompositeAction {
+export interface DeclaredAction {
   name?: string;
   /** A JSON Schema for the action's params. */
   params: JsonSchema;
@@ -30,7 +30,7 @@ export interface CompositeAction {
   flow: string;
 }
 
-export interface CompositeEvent {
+export interface DeclaredEvent {
   name?: string;
   from: EventSource;
   event: string | string[];
@@ -39,7 +39,7 @@ export interface CompositeEvent {
   payload?: Source;
 }
 
-export interface Composite {
+export interface CustomConnection {
   /** Empty in a create request. */
   id: string;
   name: string;
@@ -51,18 +51,18 @@ export interface Composite {
   params?: Record<string, ParamDef | Source>;
   state?: StateSources;
   connected?: Source;
-  actions?: Record<string, CompositeAction>;
-  events?: Record<string, CompositeEvent>;
+  actions?: Record<string, DeclaredAction>;
+  events?: Record<string, DeclaredEvent>;
   forEach?: ForEach;
 }
 
-export interface SavedComposite {
-  composite: Composite;
+export interface SavedCustomConnection {
+  customConnection: CustomConnection;
   warnings: Problem[];
 }
 
-/** The plugin composites are listed under with the connections. */
-export const COMPOSITE_PLUGIN = "core.composite";
+/** The plugin custom connections are listed under with the connections. */
+export const CUSTOM_CONNECTION_PLUGIN = "core.custom";
 
 /** One leaf of a state tree: its path below the alias, and its source. */
 export interface StateLeaf {
@@ -118,7 +118,7 @@ export function freshId(stem: string, taken: Iterable<string>): string {
 }
 
 /** The names of an action's params, from its schema. */
-export function actionParamNames(action: CompositeAction): string[] {
+export function actionParamNames(action: DeclaredAction): string[] {
   return Object.keys(action.params?.properties ?? {});
 }
 
@@ -147,12 +147,12 @@ export interface EventDraft {
   payload: Source | null;
 }
 
-export interface CompositeDraft {
+export interface CustomConnectionDraft {
   id: string;
   name: string;
   alias: string;
   enabled: boolean;
-  /** Empty for a template or a plain composite. */
+  /** Empty for a template or a plain custom connection. */
   template: string;
   /** An instance's bindings. */
   bindings: Record<string, Source>;
@@ -185,7 +185,7 @@ export function newEventDraft(id: string): EventDraft {
 
 export const newStateLeaf = (path: string): StateLeaf & { key: number } => ({ key: nextKey++, path, source: { expr: "" } });
 
-export function newCompositeDraft(): CompositeDraft {
+export function newCustomConnectionDraft(): CustomConnectionDraft {
   return {
     id: "",
     name: "",
@@ -201,10 +201,10 @@ export function newCompositeDraft(): CompositeDraft {
   };
 }
 
-export const isCompositeInstance = (c: Composite) => c.template !== undefined;
+export const isCustomConnectionInstance = (c: CustomConnection) => c.template !== undefined;
 
-export function compositeToDraft(c: Composite): CompositeDraft {
-  const instance = isCompositeInstance(c);
+export function customConnectionToDraft(c: CustomConnection): CustomConnectionDraft {
+  const instance = isCustomConnectionInstance(c);
   return {
     id: c.id,
     name: c.name,
@@ -234,18 +234,18 @@ export function compositeToDraft(c: Composite): CompositeDraft {
   };
 }
 
-export type CompositeResult = { ok: true; composite: Composite } | { ok: false; errors: Record<string, string> };
+export type CustomConnectionResult = { ok: true; customConnection: CustomConnection } | { ok: false; errors: Record<string, string> };
 
-/** The composite to send. JSON schemas are parsed here, so a typo shows by its field. */
-export function compositeFromDraft(d: CompositeDraft, instance: boolean): CompositeResult {
+/** The custom connection to send. JSON schemas are parsed here, so a typo shows by its field. */
+export function customConnectionFromDraft(d: CustomConnectionDraft, instance: boolean): CustomConnectionResult {
   const errors: Record<string, string> = {};
-  const c: Composite = { id: d.id, name: d.name.trim(), alias: d.alias.trim() };
+  const c: CustomConnection = { id: d.id, name: d.name.trim(), alias: d.alias.trim() };
   if (!d.enabled) c.enabled = false;
   if (instance) {
     c.template = d.template;
     if (Object.keys(d.bindings).length > 0) c.params = copy(d.bindings);
     if (d.forEach !== undefined) c.forEach = copy(d.forEach);
-    return { ok: true, composite: c };
+    return { ok: true, customConnection: c };
   }
   if (Object.keys(d.params).length > 0) c.params = copy(d.params);
   for (const leaf of d.state) {
@@ -255,7 +255,7 @@ export function compositeFromDraft(d: CompositeDraft, instance: boolean): Compos
   const state = stateTree(d.state);
   if (Object.keys(state).length > 0) c.state = state;
   if (d.connected !== null) c.connected = copy(d.connected);
-  const actions: Record<string, CompositeAction> = {};
+  const actions: Record<string, DeclaredAction> = {};
   for (const a of d.actions) {
     const parse = (field: string, t: string): JsonSchema | undefined => {
       if (t.trim() === "") return undefined;
@@ -268,37 +268,37 @@ export function compositeFromDraft(d: CompositeDraft, instance: boolean): Compos
     };
     // Not sent until it has a flow: the editor keeps it while one is made.
     if (a.flow === "") continue;
-    const out: CompositeAction = { params: parse("params", a.params) ?? { type: "object" }, flow: a.flow };
+    const out: DeclaredAction = { params: parse("params", a.params) ?? { type: "object" }, flow: a.flow };
     if (a.name.trim() !== "") out.name = a.name.trim();
     const result = parse("result", a.result);
     if (result !== undefined) out.result = result;
     actions[a.id.trim()] = out;
   }
   if (Object.keys(actions).length > 0) c.actions = actions;
-  const events: Record<string, CompositeEvent> = {};
+  const events: Record<string, DeclaredEvent> = {};
   for (const e of d.events) {
-    const out: CompositeEvent = { from: copy(e.trigger.from), event: copy(e.trigger.event) };
+    const out: DeclaredEvent = { from: copy(e.trigger.from), event: copy(e.trigger.event) };
     if (e.name.trim() !== "") out.name = e.name.trim();
     if (e.trigger.filter !== undefined && e.trigger.filter.trim() !== "") out.filter = e.trigger.filter;
     if (e.payload !== null) out.payload = copy(e.payload);
     events[e.id.trim()] = out;
   }
   if (d.events.length > 0) c.events = events;
-  return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, composite: c };
+  return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, customConnection: c };
 }
 
 // ---- Actions that pass on ----
 
 /**
- * Whether a flow only passes one of its composite's actions on (composition
+ * Whether a flow only passes one of its custom connection's actions on (composition
  * spec §6.2, §11.17): an `action` trigger, no conditions or params, one
  * `action` step, and at most a `stop` that hands back its result. The
- * composite editor edits such a flow as one action.
+ * custom connection editor edits such a flow as one action.
  */
-export function isPassOn(flow: Flow, composite: string): boolean {
+export function isPassOn(flow: Flow, customConnection: string): boolean {
   const [first, second, ...more] = flow.body;
   return (
-    flow.owner === composite &&
+    flow.owner === customConnection &&
     flow.triggers.length === 1 &&
     flow.triggers[0]!.kind === "action" &&
     (flow.conditions ?? []).length === 0 &&
@@ -309,10 +309,10 @@ export function isPassOn(flow: Flow, composite: string): boolean {
   );
 }
 
-/** A new flow `composite` owns that passes one action on. */
-export function newPassOnDraft(composite: string, name: string): FlowDraft {
+/** A new flow `customConnection` owns that passes one action on. */
+export function newPassOnDraft(customConnection: string, name: string): FlowDraft {
   const draft = newFlowDraft();
-  draft.owner = composite;
+  draft.owner = customConnection;
   draft.name = name;
   draft.triggers = [{ kind: "action" }];
   draft.concurrency = "queue";

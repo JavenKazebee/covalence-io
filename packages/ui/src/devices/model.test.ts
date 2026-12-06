@@ -66,9 +66,9 @@ describe("deletable", () => {
     ...over,
   });
 
-  it("takes plugins' connections, not core or composites", () => {
+  it("takes plugins' connections, not core or custom connections", () => {
     expect(deletable(conn({}))).toBe(true);
     expect(deletable(conn({ id: "core", alias: "core", plugin: "core", builtIn: true }))).toBe(false);
-    expect(deletable(conn({ plugin: "core.composite" }))).toBe(false);
+    expect(deletable(conn({ plugin: "core.custom" }))).toBe(false);
   });
 });

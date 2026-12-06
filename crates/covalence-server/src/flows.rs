@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use covalence_core::component::Component;
-use covalence_core::composite::Composite;
+use covalence_core::custom_connection::CustomConnection;
 use covalence_core::flow::runtime::{
     CancelError, FireError, FireOutcome, Owner, Placement, RunInfo, Runtime,
 };
@@ -267,18 +267,17 @@ pub(crate) fn place(
     flow: &Flow,
     flows: &BTreeMap<String, Flow>,
     components: &BTreeMap<ComponentId, Component>,
-    composites: &BTreeMap<String, Composite>,
+    custom_connections: &BTreeMap<String, CustomConnection>,
 ) {
     let template = flow.template.as_ref().and_then(|t| flows.get(t));
     let placement = match &flow.owner {
-        // An owned flow whose component or composite is gone doesn't run.
-        Some(owner) => match (components.get(owner), composites.get(owner)) {
+        // An owned flow whose component or custom connection is gone doesn't run.
+        Some(owner) => match (components.get(owner), custom_connections.get(owner)) {
             (Some(c), _) => {
                 Placement::of(flow, template).map(|p| p.owned_by(owners(c, components)))
             }
-            (None, Some(c)) => {
-                Placement::of(flow, template).map(|p| p.owned_by(composite_owners(c, composites)))
-            }
+            (None, Some(c)) => Placement::of(flow, template)
+                .map(|p| p.owned_by(custom_connection_owners(c, custom_connections))),
             (None, None) => None,
         },
         None => Placement::of(flow, template),
@@ -324,21 +323,24 @@ fn owners(component: &Component, components: &BTreeMap<ComponentId, Component>) 
         .collect()
 }
 
-/// Who runs a flow composite `c` owns (composition spec §6.2): itself if it
+/// Who runs a flow custom connection `c` owns (composition spec §6.2): itself if it
 /// runs by itself, and each instance of it that runs.
-fn composite_owners(c: &Composite, composites: &BTreeMap<String, Composite>) -> Vec<Owner> {
+fn custom_connection_owners(
+    c: &CustomConnection,
+    custom_connections: &BTreeMap<String, CustomConnection>,
+) -> Vec<Owner> {
     // A `forEach` instance runs them as its items (composition spec §6.4).
     c.connections()
         .iter()
         .chain(
-            composites
+            custom_connections
                 .values()
                 .filter(|i| i.template.as_deref() == Some(c.id.as_str()))
-                .flat_map(Composite::connections)
+                .flat_map(CustomConnection::connections)
                 .collect::<Vec<_>>()
                 .iter(),
         )
-        .map(Owner::composite)
+        .map(Owner::custom_connection)
         .collect()
 }
 
@@ -349,13 +351,13 @@ pub(crate) fn place_owned(
     owners: &BTreeSet<&str>,
     flows: &BTreeMap<String, Flow>,
     components: &BTreeMap<ComponentId, Component>,
-    composites: &BTreeMap<String, Composite>,
+    custom_connections: &BTreeMap<String, CustomConnection>,
 ) {
     for flow in flows
         .values()
         .filter(|f| f.owner.as_deref().is_some_and(|o| owners.contains(o)))
     {
-        place(runtime, flow, flows, components, composites);
+        place(runtime, flow, flows, components, custom_connections);
     }
 }
 
@@ -396,11 +398,11 @@ impl EntityKind for Flow {
             .values()
             .map(|c| (c.id.clone(), manifests[&c.plugin].clone()))
             .collect();
-        // A composite's actions, typed like a connection's (composition spec §6.5).
+        // A custom connection's actions, typed like a connection's (composition spec §6.5).
         // Its items too, each a connection (composition spec §6.4).
-        let items = app.composite_conns().into_values();
+        let items = app.custom_connection_conns().into_values();
         for c in app
-            .entities::<covalence_core::composite::Composite>()
+            .entities::<covalence_core::custom_connection::CustomConnection>()
             .into_values()
             .chain(items)
         {
@@ -440,7 +442,8 @@ impl EntityKind for Flow {
                 conns: &by_conn,
                 taken_slugs: &taken,
                 components: &components,
-                composites: &app.entities::<covalence_core::composite::Composite>(),
+                custom_connections: &app
+                    .entities::<covalence_core::custom_connection::CustomConnection>(),
                 surfaces: &surfaces,
                 flows: &by_id,
                 evaluator: app.evaluator.as_ref(),
@@ -449,7 +452,7 @@ impl EntityKind for Flow {
         )
     }
 
-    /// An owned flow goes with its component or composite (composition
+    /// An owned flow goes with its component or custom connection (composition
     /// spec §2). IDs are unique across both, so it names its owner as either.
     fn refs(&self) -> Vec<entity::Ref> {
         self.owner
@@ -457,7 +460,7 @@ impl EntityKind for Flow {
             .flat_map(|owner| {
                 [
                     covalence_core::component::ENTITY,
-                    covalence_core::composite::ENTITY,
+                    covalence_core::custom_connection::ENTITY,
                 ]
                 .map(|kind| entity::Ref::new(kind, owner, "owner", entity::OnDelete::Cascade))
             })
@@ -467,8 +470,8 @@ impl EntityKind for Flow {
     fn apply(&self, app: &App) -> Result<(), SaveError> {
         let flows = read(&app.flows).clone();
         let components = read(&app.components).clone();
-        let composites = read(&app.composites).clone();
-        place(&app.runtime, self, &flows, &components, &composites);
+        let custom_connections = read(&app.custom_connections).clone();
+        place(&app.runtime, self, &flows, &components, &custom_connections);
         // A template's instances run its new steps and params.
         if !self.is_instance() {
             for instance in flows

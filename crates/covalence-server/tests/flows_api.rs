@@ -871,14 +871,14 @@ fn route_action(flow: &str) -> Value {
     })
 }
 
-/// composition spec §6: a composite "Monitor" template over a Videohub
+/// composition spec §6: a custom connection "Monitor" template over a Videohub
 /// output, and an instance of it. Its state follows the router, it's
 /// connected while the router is, its `route` passes on to the router with
 /// the instance's output, `why` walks from the router's action back to the
-/// composite's, and a step constrained to the template accepts the instance
+/// custom connection's, and a step constrained to the template accepts the instance
 /// and refuses the bare router.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_composite_passes_actions_on_to_the_device_it_is_built_from() {
+async fn a_custom_connection_passes_actions_on_to_the_device_it_is_built_from() {
     let server = Server::start();
     let vh = videohub(&server, "vh").await;
     let mut monitor = json!({
@@ -889,17 +889,17 @@ async fn a_composite_passes_actions_on_to_the_device_it_is_built_from() {
         },
         "state": { "source": { "expr": "target(params.hub).outputs[params.output].source" } },
     });
-    let (status, body) = server.post("/composites", monitor.clone()).await;
+    let (status, body) = server.post("/custom-connections", monitor.clone()).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    let template = body["custom_connection"]["id"].as_str().unwrap().to_owned();
     monitor["actions"] = json!({ "route": route_action(&route_on(&server, &template).await) });
     let (status, body) = server
-        .put(&format!("/composites/{template}"), monitor.clone())
+        .put(&format!("/custom-connections/{template}"), monitor.clone())
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = server
         .post(
-            "/composites",
+            "/custom-connections",
             json!({
                 "name": "Mon A", "alias": "monA", "template": template,
                 "params": { "hub": { "conn": vh }, "output": 2 },
@@ -907,7 +907,7 @@ async fn a_composite_passes_actions_on_to_the_device_it_is_built_from() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mon = body["composite"]["id"].as_str().unwrap().to_owned();
+    let mon = body["custom_connection"]["id"].as_str().unwrap().to_owned();
 
     // Its state follows the router, and it's connected while the router is.
     let source = server.value("vh.outputs[2].source").await;
@@ -928,7 +928,7 @@ async fn a_composite_passes_actions_on_to_the_device_it_is_built_from() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|c| c["id"] == mon.as_str() && c["plugin"] == "core.composite"),
+            .any(|c| c["id"] == mon.as_str() && c["plugin"] == "core.custom"),
         "{listed}"
     );
 
@@ -1015,7 +1015,10 @@ async fn a_composite_passes_actions_on_to_the_device_it_is_built_from() {
     // rather than running a flow (composition spec §11.17), a change that
     // breaks the instance, and a template with instances stays.
     let (status, body) = server
-        .post("/composites", json!({ "name": "Dup", "alias": "vh" }))
+        .post(
+            "/custom-connections",
+            json!({ "name": "Dup", "alias": "vh" }),
+        )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     let mut forwards = monitor.clone();
@@ -1024,32 +1027,36 @@ async fn a_composite_passes_actions_on_to_the_device_it_is_built_from() {
         "forward": { "target": { "ref": { "scope": "params", "path": ["hub"] } }, "action": "route" },
     });
     let (status, body) = server
-        .put(&format!("/composites/{template}"), forwards)
+        .put(&format!("/custom-connections/{template}"), forwards)
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["errors"][0]["code"], "invalid", "{body}");
     assert!(body.to_string().contains("forward"), "{body}");
     let mut breaks = monitor.clone();
     breaks["params"]["iso"] = json!({ "type": "integer", "required": true });
-    let (status, body) = server.put(&format!("/composites/{template}"), breaks).await;
+    let (status, body) = server
+        .put(&format!("/custom-connections/{template}"), breaks)
+        .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(
         body.to_string().contains("Mon A"),
         "the change breaks the instance: {body}"
     );
     assert_eq!(
-        server.delete(&format!("/composites/{template}")).await,
+        server
+            .delete(&format!("/custom-connections/{template}"))
+            .await,
         StatusCode::CONFLICT
     );
     server.stop().await;
 }
 
 /// composition spec §6.2: in simulate mode the gate suppresses a live
-/// device's action. A composite action that passes on to it fails its run
-/// with `suppressed`, and the composite action itself succeeds with no
+/// device's action. A custom connection action that passes on to it fails its run
+/// with `suppressed`, and the custom connection action itself succeeds with no
 /// result, so the flow that called it carries on.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_suppressed_step_leaves_the_composite_action_ok() {
+async fn a_suppressed_step_leaves_the_custom_connection_action_ok() {
     let server = Server::start();
     let (status, conn) = server
         .post(
@@ -1068,23 +1075,23 @@ async fn a_suppressed_step_leaves_the_composite_action_ok() {
             "output": { "type": "integer", "default": 1 },
         },
     });
-    let (status, body) = server.post("/composites", monitor.clone()).await;
+    let (status, body) = server.post("/custom-connections", monitor.clone()).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    let template = body["custom_connection"]["id"].as_str().unwrap().to_owned();
     let pass = route_on(&server, &template).await;
     monitor["actions"] = json!({ "route": route_action(&pass) });
     let (status, body) = server
-        .put(&format!("/composites/{template}"), monitor)
+        .put(&format!("/custom-connections/{template}"), monitor)
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = server
         .post(
-            "/composites",
+            "/custom-connections",
             json!({ "name": "Mon A", "alias": "monA", "template": template, "params": { "hub": { "conn": vh } } }),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mon = body["composite"]["id"].as_str().unwrap().to_owned();
+    let mon = body["custom_connection"]["id"].as_str().unwrap().to_owned();
 
     let take = create(
         &server,
@@ -1108,13 +1115,13 @@ async fn a_suppressed_step_leaves_the_composite_action_ok() {
     server.stop().await;
 }
 
-/// composition spec §6.2: a composite action that runs a flow the composite
+/// composition spec §6.2: a custom connection action that runs a flow the custom connection
 /// owns, per instance with that instance's params, the action's params as
 /// `input` and the flow's outputs as the result; `why` walks from the
-/// router's action through the run to the composite's action. A flow that
+/// router's action through the run to the custom connection's action. A flow that
 /// can't carry the action out is `badAction`.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_composite_action_runs_a_flow_it_owns() {
+async fn a_custom_connection_action_runs_a_flow_it_owns() {
     let server = Server::start();
     let vh = videohub(&server, "vh").await;
     let monitor = json!({
@@ -1124,9 +1131,9 @@ async fn a_composite_action_runs_a_flow_it_owns() {
             "output": { "type": "integer", "required": true },
         },
     });
-    let (status, body) = server.post("/composites", monitor.clone()).await;
+    let (status, body) = server.post("/custom-connections", monitor.clone()).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    let template = body["custom_connection"]["id"].as_str().unwrap().to_owned();
     let take = create(
         &server,
         json!({
@@ -1157,7 +1164,9 @@ async fn a_composite_action_runs_a_flow_it_owns() {
         "result": { "type": "object", "properties": { "routed": { "type": "string" } } },
         "flow": take_id,
     } });
-    let (status, body) = server.put(&format!("/composites/{template}"), bad).await;
+    let (status, body) = server
+        .put(&format!("/custom-connections/{template}"), bad)
+        .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body.to_string().contains("badAction"), "{body}");
 
@@ -1167,16 +1176,18 @@ async fn a_composite_action_runs_a_flow_it_owns() {
         "result": { "type": "object", "properties": { "routed": { "type": "string" } } },
         "flow": take_id,
     } });
-    let (status, body) = server.put(&format!("/composites/{template}"), good).await;
+    let (status, body) = server
+        .put(&format!("/custom-connections/{template}"), good)
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = server
         .post(
-            "/composites",
+            "/custom-connections",
             json!({ "name": "Mon B", "alias": "monB", "template": template, "params": { "hub": { "conn": vh }, "output": 3 } }),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mon = body["composite"]["id"].as_str().unwrap().to_owned();
+    let mon = body["custom_connection"]["id"].as_str().unwrap().to_owned();
 
     // A flow invokes the instance's action, and gets the run's outputs.
     let go = create(
@@ -1205,7 +1216,7 @@ async fn a_composite_action_runs_a_flow_it_owns() {
         .await;
 
     // The run is the instance's, and the router's request is caused by it,
-    // which the composite's request caused.
+    // which the custom connection's request caused.
     let journal = server.get("/journal?from=1&limit=3000").await;
     let entries = journal.as_array().unwrap();
     let by_seq = |seq: u64| entries.iter().find(|e| e["seq"] == seq).unwrap();
@@ -1238,17 +1249,17 @@ async fn a_composite_action_runs_a_flow_it_owns() {
     server.stop().await;
 }
 
-/// composition spec §6.3, §6.5: a composite re-emits the router's
+/// composition spec §6.3, §6.5: a custom connection re-emits the router's
 /// `routeChanged` as its own `changed` when it's its output, with the new
 /// input as payload and `cause` → the router's event, and one trigger on
 /// `{target: {template}}` hears every instance.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_composite_reemits_events_and_a_template_source_hears_every_instance() {
+async fn a_custom_connection_reemits_events_and_a_template_source_hears_every_instance() {
     let server = Server::start();
     let vh = videohub(&server, "vh").await;
     let (status, body) = server
         .post(
-            "/composites",
+            "/custom-connections",
             json!({
                 "name": "Monitor", "alias": "monitor",
                 "params": {
@@ -1265,17 +1276,17 @@ async fn a_composite_reemits_events_and_a_template_source_hears_every_instance()
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    let template = body["custom_connection"]["id"].as_str().unwrap().to_owned();
     let mut ids = Vec::new();
     for (alias, output) in [("monA", 2), ("monB", 3)] {
         let (status, body) = server
             .post(
-                "/composites",
+                "/custom-connections",
                 json!({ "name": alias, "alias": alias, "template": template, "params": { "hub": { "conn": vh }, "output": output } }),
             )
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
-        ids.push(body["composite"]["id"].as_str().unwrap().to_owned());
+        ids.push(body["custom_connection"]["id"].as_str().unwrap().to_owned());
     }
     create(
         &server,
@@ -1318,14 +1329,14 @@ async fn a_composite_reemits_events_and_a_template_source_hears_every_instance()
     server.stop().await;
 }
 
-/// composition spec §6.4: a "Monitors" composite instance with `forEach`
+/// composition spec §6.4: a "Monitors" custom connection instance with `forEach`
 /// over a list in `vars`. Each item is a connection at
 /// `mons.items[<key>]`, accepted by `{template}`, with its own state and
 /// actions. Adding an item adds a connection, journaled `instance.added`;
 /// removing one ends it, and its owned flow's active run is cancelled with
 /// `removed`.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_composite_with_for_each_is_a_connection_per_item() {
+async fn a_custom_connection_with_for_each_is_a_connection_per_item() {
     let server = Server::start();
     let vh = videohub(&server, "vh").await;
     let monitor = json!({
@@ -1336,9 +1347,9 @@ async fn a_composite_with_for_each_is_a_connection_per_item() {
         },
         "state": { "source": { "expr": "target(params.hub).outputs[params.output].source" } },
     });
-    let (status, body) = server.post("/composites", monitor.clone()).await;
+    let (status, body) = server.post("/custom-connections", monitor.clone()).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    let template = body["custom_connection"]["id"].as_str().unwrap().to_owned();
     let hold = create(
         &server,
         json!({
@@ -1354,7 +1365,7 @@ async fn a_composite_with_for_each_is_a_connection_per_item() {
         "route": route_action(&route_on(&server, &template).await),
     });
     let (status, body) = server
-        .put(&format!("/composites/{template}"), with_actions)
+        .put(&format!("/custom-connections/{template}"), with_actions)
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let set = |list: Value| {
@@ -1373,7 +1384,7 @@ async fn a_composite_with_for_each_is_a_connection_per_item() {
     assert_eq!(finished(&server, &run).await["status"], "ok");
     let (status, body) = server
         .post(
-            "/composites",
+            "/custom-connections",
             json!({
                 "name": "Monitors", "alias": "mons", "template": template,
                 "forEach": { "items": { "ref": { "root": "vars", "path": ["monitors"] } }, "key": "item.name" },
@@ -1382,7 +1393,7 @@ async fn a_composite_with_for_each_is_a_connection_per_item() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mons = body["composite"]["id"].as_str().unwrap().to_owned();
+    let mons = body["custom_connection"]["id"].as_str().unwrap().to_owned();
     let item = |key: &str| format!("{mons}[\"{key}\"]");
 
     // Each item has its state under the instance's, and is a connection.
@@ -1501,16 +1512,16 @@ async fn a_composite_with_for_each_is_a_connection_per_item() {
     server.stop().await;
 }
 
-/// composition spec §6.4: a composite with `forEach` over targets is a
+/// composition spec §6.4: a custom connection with `forEach` over targets is a
 /// connection per plugin connection the selector picks, keyed by its ID,
-/// and one more when a connection is added. It never picks composites.
+/// and one more when a connection is added. It never picks custom connections.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_composite_over_targets_is_one_per_connection() {
+async fn a_custom_connection_over_targets_is_one_per_connection() {
     let server = Server::start();
     let vh1 = videohub(&server, "vh1").await;
     let (status, body) = server
         .post(
-            "/composites",
+            "/custom-connections",
             json!({
                 "name": "Monitor", "alias": "monitor",
                 "params": {
@@ -1522,7 +1533,7 @@ async fn a_composite_over_targets_is_one_per_connection() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    let template = body["custom_connection"]["id"].as_str().unwrap().to_owned();
     let every = |alias: &str, targets: Value| {
         json!({
             "name": alias, "alias": alias, "template": template,
@@ -1532,12 +1543,12 @@ async fn a_composite_over_targets_is_one_per_connection() {
     };
     let (status, body) = server
         .post(
-            "/composites",
+            "/custom-connections",
             every("hubs", json!({ "plugin": "io.covalence.videohub" })),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let hubs = body["composite"]["id"].as_str().unwrap().to_owned();
+    let hubs = body["custom_connection"]["id"].as_str().unwrap().to_owned();
     let follows = |alias: &'static str, conn: String| {
         let server = &server;
         async move {
@@ -1563,36 +1574,40 @@ async fn a_composite_over_targets_is_one_per_connection() {
         .unwrap_or_else(|| panic!("vh2's item isn't listed: {listed}"));
     assert_eq!(item["item"], json!({ "instance": hubs, "key": vh2 }));
 
-    // Composites don't contain composites.
+    // Custom connections don't contain custom connections.
     for targets in [
         json!({ "template": template }),
-        json!({ "plugin": "core.composite" }),
+        json!({ "plugin": "core.custom" }),
     ] {
-        let (status, body) = server.post("/composites", every("mons", targets)).await;
+        let (status, body) = server
+            .post("/custom-connections", every("mons", targets))
+            .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert_eq!(body["errors"][0]["code"], "unsupported", "{body}");
         assert_eq!(body["errors"][0]["path"], json!(["forEach", "targets"]));
     }
     let (status, body) = server
-        .post("/composites", every("mons", json!("nope")))
+        .post("/custom-connections", every("mons", json!("nope")))
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["errors"][0]["code"], "unknownConnection", "{body}");
     server.stop().await;
 }
 
-/// composition spec §6.6: two composites whose actions pass on to each
+/// composition spec §6.6: two custom connections whose actions pass on to each
 /// other are stopped by the loop guard, and actions nest at most 16 deep.
 #[tokio::test(flavor = "multi_thread")]
-async fn composite_actions_that_loop_or_nest_too_deep_are_stopped() {
+async fn custom_connection_actions_that_loop_or_nest_too_deep_are_stopped() {
     let server = Server::start();
     let vh = videohub(&server, "vh").await;
-    let composite =
+    let custom_connection =
         |name: &str, actions: Value| json!({ "name": name, "alias": name, "actions": actions });
-    let made = |body: Value| body["composite"]["id"].as_str().unwrap().to_owned();
-    // A composite `name` whose `action` passes on to `then` on `to`.
+    let made = |body: Value| body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    // A custom connection `name` whose `action` passes on to `then` on `to`.
     let passing = async |name: &str, action: &str, to: &str, then: &str, params: Value| {
-        let (status, body) = server.post("/composites", composite(name, json!({}))).await;
+        let (status, body) = server
+            .post("/custom-connections", custom_connection(name, json!({})))
+            .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let id = made(body);
         let flow = server
@@ -1605,7 +1620,10 @@ async fn composite_actions_that_loop_or_nest_too_deep_are_stopped() {
             .await;
         let actions = json!({ action: { "params": { "type": "object" }, "flow": flow } });
         let (status, body) = server
-            .put(&format!("/composites/{id}"), composite(name, actions))
+            .put(
+                &format!("/custom-connections/{id}"),
+                custom_connection(name, actions),
+            )
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         (id, flow)
@@ -1613,7 +1631,10 @@ async fn composite_actions_that_loop_or_nest_too_deep_are_stopped() {
 
     // ping → pong → ping. `ping` runs nothing until `pong` is there to pass on to.
     let (status, body) = server
-        .post("/composites", composite("pinger", json!({})))
+        .post(
+            "/custom-connections",
+            custom_connection("pinger", json!({})),
+        )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let a = made(body);
@@ -1625,11 +1646,13 @@ async fn composite_actions_that_loop_or_nest_too_deep_are_stopped() {
         .as_str()
         .unwrap()
         .to_owned();
-    let pinger = composite(
+    let pinger = custom_connection(
         "pinger",
         json!({ "ping": { "params": { "type": "object" }, "flow": ping_id } }),
     );
-    let (status, body) = server.put(&format!("/composites/{a}"), pinger).await;
+    let (status, body) = server
+        .put(&format!("/custom-connections/{a}"), pinger)
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (b, _) = passing("ponger", "pong", &a, "ping", json!({})).await;
     ping["body"] = json!([{ "id": "pass", "kind": "action", "target": { "conn": b }, "action": "pong", "params": {} }]);
@@ -1647,7 +1670,7 @@ async fn composite_actions_that_loop_or_nest_too_deep_are_stopped() {
     assert_eq!(info["status"], "failed", "{info}");
     assert_eq!(info["error"]["code"], "loop", "{info}");
 
-    // A chain of 17 composites, each passing on to the next, the last to the router.
+    // A chain of 17 custom connections, each passing on to the next, the last to the router.
     let mut next = (vh.clone(), "route".to_owned());
     let mut first = String::new();
     for i in (0..17).rev() {
@@ -1669,16 +1692,16 @@ async fn composite_actions_that_loop_or_nest_too_deep_are_stopped() {
     server.stop().await;
 }
 
-/// composition spec §5: Detach turns a composite instance and a `forEach`
-/// composite into plain composites with no link back, with copies of the
+/// composition spec §5: Detach turns a custom connection instance and a `forEach`
+/// custom connection into plain custom connections with no link back, with copies of the
 /// template's owned flows; their state still follows the router.
 #[tokio::test(flavor = "multi_thread")]
-async fn detach_makes_plain_composites() {
+async fn detach_makes_plain_custom_connections() {
     let server = Server::start();
     let vh = videohub(&server, "vh").await;
     let (status, body) = server
         .post(
-            "/composites",
+            "/custom-connections",
             json!({
                 "name": "Monitor", "alias": "monitor",
                 "params": {
@@ -1690,7 +1713,7 @@ async fn detach_makes_plain_composites() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template = body["composite"]["id"].as_str().unwrap().to_owned();
+    let template = body["custom_connection"]["id"].as_str().unwrap().to_owned();
     create(
         &server,
         json!({
@@ -1701,12 +1724,12 @@ async fn detach_makes_plain_composites() {
     .await;
     let (status, body) = server
         .post(
-            "/composites",
+            "/custom-connections",
             json!({ "name": "Mon A", "alias": "monA", "template": template, "params": { "hub": { "conn": vh }, "output": 2 } }),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mon = body["composite"]["id"].as_str().unwrap().to_owned();
+    let mon = body["custom_connection"]["id"].as_str().unwrap().to_owned();
     let set = create(
         &server,
         json!({
@@ -1719,7 +1742,7 @@ async fn detach_makes_plain_composites() {
     assert_eq!(finished(&server, &run).await["status"], "ok");
     let (status, body) = server
         .post(
-            "/composites",
+            "/custom-connections",
             json!({
                 "name": "Monitors", "alias": "mons", "template": template,
                 "forEach": { "items": { "ref": { "root": "vars", "path": ["monitors"] } }, "key": "item.name" },
@@ -1728,7 +1751,7 @@ async fn detach_makes_plain_composites() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mons = body["composite"]["id"].as_str().unwrap().to_owned();
+    let mons = body["custom_connection"]["id"].as_str().unwrap().to_owned();
     server
         .eventually(WAIT, "mons.items.B.source", || {
             server.value("mons.items.B.source")
@@ -1737,10 +1760,10 @@ async fn detach_makes_plain_composites() {
 
     // The instance keeps its ID and alias, with its own state and a copy of the flow.
     let (status, body) = server
-        .post(&format!("/composites/{mon}/detach"), json!({}))
+        .post(&format!("/custom-connections/{mon}/detach"), json!({}))
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let plain = server.get(&format!("/composites/{mon}")).await;
+    let plain = server.get(&format!("/custom-connections/{mon}")).await;
     assert!(plain.get("template").is_none(), "{plain}");
     assert_eq!(plain["alias"], "monA");
     assert_eq!(plain["params"]["output"]["default"], 2);
@@ -1752,12 +1775,12 @@ async fn detach_makes_plain_composites() {
         })
         .await;
 
-    // The `forEach` instance becomes a composite per item, and goes.
+    // The `forEach` instance becomes a custom connection per item, and goes.
     let (status, body) = server
-        .post(&format!("/composites/{mons}/detach"), json!({}))
+        .post(&format!("/custom-connections/{mons}/detach"), json!({}))
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let aliases: Vec<&str> = body["composites"]
+    let aliases: Vec<&str> = body["customConnections"]
         .as_array()
         .unwrap()
         .iter()
@@ -1771,12 +1794,12 @@ async fn detach_makes_plain_composites() {
         })
         .await;
     let (status, _) = server
-        .call(Method::GET, &format!("/composites/{mons}"), None)
+        .call(Method::GET, &format!("/custom-connections/{mons}"), None)
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(
         server
-            .delete(&format!("/composites/{template}"))
+            .delete(&format!("/custom-connections/{template}"))
             .await
             .is_success()
     );

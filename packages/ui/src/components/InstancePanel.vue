@@ -101,8 +101,8 @@ function setKey(text: string) {
   each.value = next;
 }
 const plugins = computed(() => catalog.plugins.filter((p) => p.manifest !== null && !p.builtIn));
-/** Composites can't list composites (composition spec §6.4). */
-const pickTemplates = computed(() => (props.kind === "composite" ? [] : compose.templates));
+/** Custom connections can't list custom connections (composition spec §6.4). */
+const pickTemplates = computed(() => (props.kind === "customConnection" ? [] : compose.templates));
 
 const live = useLiveState(() => (props.home === "" || mode.value === "none" ? "" : `${props.home}.items`));
 const liveKeys = computed(() => liveItems(live.leaves.value.map((l) => l.path), props.home));
@@ -115,7 +115,7 @@ const uses = computed(() =>
     : usesOf(template.value, {
       flows: [...flows.flows, ...flows.instances],
       components: surfaces.components,
-      composites: compose.composites,
+      customConnections: compose.customConnections,
     }).filter((u) => u.id !== props.selfId),
 );
 const at = (...path: (string | number)[]) => problemsAt(props.problems, path);

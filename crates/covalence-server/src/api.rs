@@ -47,7 +47,9 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::surfaces::routes())
         .merge(crate::devices::routes())
         .merge(crate::entity::routes::<covalence_core::variable::Variable>())
-        .merge(crate::entity::routes::<covalence_core::composite::Composite>())
+        .merge(crate::entity::routes::<
+            covalence_core::custom_connection::CustomConnection,
+        >())
         .merge(crate::detach::routes())
         .merge(crate::transforms::routes())
         .with_state(app)
@@ -155,23 +157,23 @@ async fn connections(State(app): State<Arc<App>>) -> Json<JsonValue> {
         }
         out.push(json);
     }
-    // Composites are listed as connections of `core.composite` (composition spec §6).
+    // Custom connections are listed as connections of `core.custom` (composition spec §6).
     for c in app
-        .entities::<covalence_core::composite::Composite>()
+        .entities::<covalence_core::custom_connection::CustomConnection>()
         .into_values()
     {
         out.push(json!({
             "id": c.id,
             "alias": c.alias,
             "name": c.name,
-            "plugin": covalence_core::composite::PLUGIN,
+            "plugin": covalence_core::custom_connection::PLUGIN,
             "enabled": c.enabled,
             "template": c.template,
         }));
     }
-    // Each item of a `forEach` composite is a connection, read-only (composition spec §6.4).
+    // Each item of a `forEach` custom connection is a connection, read-only (composition spec §6.4).
     for c in app
-        .composite_conns()
+        .custom_connection_conns()
         .into_values()
         .filter(|c| c.item.is_some())
     {
@@ -180,7 +182,7 @@ async fn connections(State(app): State<Arc<App>>) -> Json<JsonValue> {
             "id": c.id,
             "alias": c.alias,
             "name": c.name,
-            "plugin": covalence_core::composite::PLUGIN,
+            "plugin": covalence_core::custom_connection::PLUGIN,
             "template": c.template,
             "item": { "instance": item.instance, "key": item.item.key },
         }));
@@ -235,7 +237,7 @@ async fn create_connection(
 }
 
 /// Deletes a connection, by ID or alias (plugin protocol spec §13.11).
-/// `core` and composites aren't plugins' connections: `409`.
+/// `core` and custom connections aren't plugins' connections: `409`.
 async fn delete_connection(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -246,14 +248,14 @@ async fn delete_connection(
             "can't delete it: core is built in",
         ));
     }
-    let composite = app
-        .composite_conns()
+    let custom_connection = app
+        .custom_connection_conns()
         .into_values()
         .any(|c| c.id == id || c.alias == id);
-    if composite {
+    if custom_connection {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
-            "can't delete it: it's a composite; delete it at /composites",
+            "can't delete it: it's a custom connection; delete it at /custom-connections",
         ));
     }
     let Some(conn) = app

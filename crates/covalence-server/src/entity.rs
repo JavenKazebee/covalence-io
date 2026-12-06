@@ -151,7 +151,7 @@ const KINDS: &[&dyn Referrers] = &[
     &Of::<Component>(PhantomData),
     &Of::<Flow>(PhantomData),
     &Of::<Variable>(PhantomData),
-    &Of::<covalence_core::composite::Composite>(PhantomData),
+    &Of::<covalence_core::custom_connection::CustomConnection>(PhantomData),
     &Of::<covalence_core::project_transform::ProjectTransform>(PhantomData),
 ];
 

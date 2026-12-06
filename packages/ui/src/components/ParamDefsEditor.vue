@@ -28,7 +28,7 @@ import ParamChoice from "./ParamChoice.vue";
 /**
  * A template's params (composition spec §1): each a name, what it holds, a
  * default and whether an instance has to bind it. A connection param can
- * be constrained to a plugin or a composite template (composition spec
+ * be constrained to a plugin or a custom connection template (composition spec
  * §6.5); a component's can hold a component, a flow's a flow (§1.2). One
  * like an action's param copies that param's schema and choices (§1).
  */

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, type Ref } from "vue";
 import { ApiError, type JsonSchema } from "../api";
-import { fitPassOn, isPassOn, newPassOnDraft } from "../composites/model";
+import { fitPassOn, isPassOn, newPassOnDraft } from "../custom-connections/model";
 import { fromDraft, paramsSchemaFrom, toDraft, type FlowDraft, type ShownProblem, type StepContext } from "../flows/model";
 import { hrefOf } from "../nav";
 import { useCatalogStore } from "../stores/catalog";
@@ -9,22 +9,22 @@ import { useFlowsStore } from "../stores/flows";
 import StepEditor from "./StepEditor.vue";
 
 /**
- * What one of a composite's actions does (composition spec §6.2): it runs a
- * flow the composite owns. One that passes the action on is edited here as
+ * What one of a custom connection's actions does (composition spec §6.2): it runs a
+ * flow the custom connection owns. One that passes the action on is edited here as
  * one action, as a key's press is (§7.2); one that does more is picked here
  * and edited in the flow editor.
  */
 const props = defineProps<{
-  /** Empty until the composite is saved: a flow needs its owner. */
-  composite: string;
-  compositeName: string;
+  /** Empty until the custom connection is saved: a flow needs its owner. */
+  customConnection: string;
+  customConnectionName: string;
   action: string;
-  /** The action's params and result schemas, as the composite editor has them. */
+  /** The action's params and result schemas, as the custom connection editor has them. */
   params: string;
   result: string;
   /** Its flow's ID; empty for none yet. */
   flow: string;
-  /** The composite's params, which the step can read as `params.<name>`. */
+  /** The custom connection's params, which the step can read as `params.<name>`. */
   paramNames: string[];
 }>();
 /** A flow was made or picked for it. */
@@ -41,9 +41,9 @@ const schemaOf = paramsSchemaFrom(
   (plugin) => catalog.manifest(plugin),
 );
 
-const owned = computed(() => flows.flows.filter((f) => f.owner === props.composite));
+const owned = computed(() => flows.flows.filter((f) => f.owner === props.customConnection));
 const current = computed(() => owned.value.find((f) => f.id === props.flow));
-const inPlace = computed(() => current.value === undefined || isPassOn(current.value, props.composite));
+const inPlace = computed(() => current.value === undefined || isPassOn(current.value, props.customConnection));
 
 // Deeply reactive, but typed without unwrapping: sources nest too deeply for `UnwrapRef`.
 const draft = ref(null) as Ref<FlowDraft | null>;
@@ -56,11 +56,11 @@ const error = ref<string | null>(null);
 function reset() {
   const f = current.value;
   draft.value =
-    props.composite === "" ? null : f === undefined ? newPassOnDraft(props.composite, `${props.compositeName} ${props.action}`) : inPlace.value ? toDraft(f, schemaOf) : null;
+    props.customConnection === "" ? null : f === undefined ? newPassOnDraft(props.customConnection, `${props.customConnectionName} ${props.action}`) : inPlace.value ? toDraft(f, schemaOf) : null;
   problems.value = [];
   localErrors.value = new Map();
 }
-watch(() => [props.composite, props.flow, current.value?.id, flows.loaded, catalog.loaded] as const, reset, { immediate: true });
+watch(() => [props.customConnection, props.flow, current.value?.id, flows.loaded, catalog.loaded] as const, reset, { immediate: true });
 
 const step = computed(() => draft.value?.body[0]);
 const ctx = computed<StepContext>(() => ({
@@ -118,7 +118,7 @@ async function save() {
 /** Picks another of its flows, or a new one-action flow (""). */
 function pick(id: string) {
   if (id === "") {
-    draft.value = newPassOnDraft(props.composite, `${props.compositeName} ${props.action}`);
+    draft.value = newPassOnDraft(props.customConnection, `${props.customConnectionName} ${props.action}`);
     return;
   }
   emit("chosen", id);
@@ -131,10 +131,10 @@ function pick(id: string) {
     :data-testid="`action-flow-${action}`"
   >
     <p
-      v-if="composite === ''"
+      v-if="customConnection === ''"
       class="muted"
     >
-      Save the composite first, then say what this action does.
+      Save the custom connection first, then say what this action does.
     </p>
     <template v-else>
       <div class="row">
@@ -148,7 +148,7 @@ function pick(id: string) {
             One action{{ current !== undefined && inPlace ? `: ${current.name}` : "" }}
           </option>
           <option
-            v-for="f in owned.filter((f) => !isPassOn(f, composite))"
+            v-for="f in owned.filter((f) => !isPassOn(f, customConnection))"
             :key="f.id"
             :value="f.id"
           >

@@ -70,9 +70,9 @@ impl App {
             values.push((at.key("name"), Value::from(c.alias.as_str())));
             values.push((at.key("plugin"), Value::from(c.plugin.as_str())));
         }
-        // Composites; their `connected` is a cell (composition spec §6.1).
-        let instances = self.entities::<covalence_core::composite::Composite>();
-        for c in self.composite_conns().values() {
+        // Custom connections; their `connected` is a cell (composition spec §6.1).
+        let instances = self.entities::<covalence_core::custom_connection::CustomConnection>();
+        for c in self.custom_connection_conns().values() {
             let at = conn_path(&c.id);
             // An item's state is under its instance's (composition spec §6.4).
             if let Some(item) = &c.item {
@@ -100,7 +100,7 @@ impl App {
             values.push((at.key("name"), Value::from(c.name.as_str())));
             values.push((
                 at.key("plugin"),
-                Value::from(covalence_core::composite::PLUGIN),
+                Value::from(covalence_core::custom_connection::PLUGIN),
             ));
             values.push((at.key("actions"), actions_of(&c.manifest())));
             if let Some(t) = &c.template {

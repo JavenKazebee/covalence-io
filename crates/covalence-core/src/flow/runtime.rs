@@ -260,9 +260,9 @@ impl Owner {
         }
     }
 
-    /// A composite that runs the flows it owns, as a template by itself or
+    /// A custom connection that runs the flows it owns, as a template by itself or
     /// an instance of it (composition spec §6.2).
-    pub fn composite(c: &crate::composite::Composite) -> Owner {
+    pub fn custom_connection(c: &crate::custom_connection::CustomConnection) -> Owner {
         Owner {
             component: c.id.clone(),
             home: c.home(),
@@ -705,9 +705,9 @@ impl Runtime {
         Ok(self.inner.fire(&mut book, id, fire)?)
     }
 
-    /// Starts a flow's run for its composite's action (composition spec
+    /// Starts a flow's run for its custom connection's action (composition spec
     /// §6.2): its `action` trigger, with the action's params bound to its
-    /// inputs, caused by the composite's `action.requested`.
+    /// inputs, caused by the custom connection's `action.requested`.
     pub fn fire_action(
         &self,
         id: &str,
@@ -3053,11 +3053,12 @@ impl RunTask {
             // An instance of the template, as `sys.connections` says
             // (composition spec §6.5).
             Some(super::TargetConstraint::Template { template }) => {
-                let at = crate::composite::Composite::sys_path(&conn).key("template");
+                let at =
+                    crate::custom_connection::CustomConnection::sys_path(&conn).key("template");
                 let theirs = self.inner.shared.state.value(&at);
                 if theirs.as_ref().and_then(Value::as_str) != Some(template.as_str()) {
                     return Err(no_target(format!(
-                        "connection {conn:?} isn't an instance of composite {template}"
+                        "connection {conn:?} isn't an instance of custom connection {template}"
                     )));
                 }
             }

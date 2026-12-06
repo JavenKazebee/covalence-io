@@ -1,5 +1,5 @@
-//! A sink driving a composite action at its rate limit, end to end: the cost
-//! of every composite action being a run (composition spec §11.17). A
+//! A sink driving a custom connection action at its rate limit, end to end: the cost
+//! of every custom connection action being a run (composition spec §11.17). A
 //! virtual deck turns an encoder 100 times a second, a `velocity` helper on
 //! it sends to Cam A's `zoom` at the default 20 ms rate limit, and `zoom` is
 //! a one-action owned flow on a simulated PTZ (plugins/showsim's `setVolume`
@@ -10,7 +10,7 @@
 //!
 //! Run it in release, for as long as `COVALENCE_LOAD_SECS` says (20 by
 //! default; 600 for the full ten minutes):
-//! `COVALENCE_LOAD_SECS=600 cargo test --release -p covalence-server --test composite_sink_load -- --ignored --nocapture`.
+//! `COVALENCE_LOAD_SECS=600 cargo test --release -p covalence-server --test custom_connection_sink_load -- --ignored --nocapture`.
 //! Needs `deno` on the PATH.
 
 mod common;
@@ -105,7 +105,7 @@ struct Seen {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a measurement: run it in release"]
-async fn a_velocity_sink_drives_a_composite_action_within_the_budget() {
+async fn a_velocity_sink_drives_a_custom_connection_action_within_the_budget() {
     let secs: u64 = std::env::var("COVALENCE_LOAD_SECS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -118,8 +118,8 @@ async fn a_velocity_sink_drives_a_composite_action_within_the_budget() {
     // "Camera", whose `zoom` is a one-action owned flow (composition §6.2).
     let camera = create(
         &server,
-        "/composites",
-        "composite",
+        "/custom-connections",
+        "custom_connection",
         json!({ "name": "Camera", "alias": "camera",
             "params": { "ptz": { "kind": "target", "constraint": { "plugin": SHOWSIM }, "required": true } } }),
     )
@@ -146,13 +146,13 @@ async fn a_velocity_sink_drives_a_composite_action_within_the_budget() {
     let params = json!({ "type": "object", "properties": { "speed": { "type": "number" } }, "required": ["speed"] });
     with_zoom["actions"] = json!({ "zoom": { "params": params, "flow": id(&zoom) } });
     let (status, body) = server
-        .put(&format!("/composites/{}", id(&camera)), with_zoom)
+        .put(&format!("/custom-connections/{}", id(&camera)), with_zoom)
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let cam = create(
         &server,
-        "/composites",
-        "composite",
+        "/custom-connections",
+        "custom_connection",
         json!({ "name": "Cam A", "alias": "camA", "template": id(&camera), "params": { "ptz": { "conn": ptz } } }),
     )
     .await;

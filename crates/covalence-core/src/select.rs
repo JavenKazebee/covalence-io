@@ -563,7 +563,7 @@ impl Serialize for Target {
 pub enum TargetForm {
     /// Every connection of a plugin, by plugin ID.
     Plugin { plugin: String },
-    /// Every instance of a composite template, by its ID (composition spec §6.5).
+    /// Every instance of a custom connection template, by its ID (composition spec §6.5).
     Template { template: String },
 }
 
@@ -578,7 +578,7 @@ impl Domain for Targets {
 pub struct TargetView {
     pub conn: ConnId,
     pub plugin: String,
-    /// A composite instance's template (composition spec §6.5).
+    /// A custom connection instance's template (composition spec §6.5).
     pub template: Option<String>,
 }
 

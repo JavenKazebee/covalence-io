@@ -218,7 +218,7 @@ impl Server {
     }
 }
 
-/// Composites' actions (composition spec §6.2).
+/// Custom connections' actions (composition spec §6.2).
 impl Server {
     /// A flow `owner` owns that passes one of its actions on: an `action`
     /// trigger, `inputs` for the action's params, and one `action` step,

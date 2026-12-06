@@ -1,6 +1,6 @@
 // Templates and instances (composition spec §1): what the instance panel,
 // the params editor and "where it's used" share across flows, components
-// and composites.
+// and custom connections.
 
 import type { JsonSchema, Manifest } from "../api";
 import type { ForEach, ParamDef } from "../flows/model";
@@ -9,7 +9,7 @@ import { formOf, literalOf, type Json, type Source } from "../sources/model";
 export type { ForEach, ParamDef };
 
 /** The three kinds of template (composition spec §1). */
-export type TemplateKind = "flow" | "component" | "composite";
+export type TemplateKind = "flow" | "component" | "customConnection";
 
 /** What a param holds, as the params editor offers it (composition spec §1, §1.2). */
 export type ParamKind = "string" | "number" | "integer" | "boolean" | "any" | "like" | "target" | "component" | "flow";
@@ -165,7 +165,7 @@ export function forEachMode(f: ForEach | undefined): ForEachMode {
   return "items" in f ? "items" : "targets";
 }
 
-/** A `targets` selector the panel builds: every connection of a plugin, or every instance of a composite template. */
+/** A `targets` selector the panel builds: every connection of a plugin, or every instance of a custom connection template. */
 export type TargetsPick = { plugin: string } | { template: string } | null;
 
 export function targetsPick(f: ForEach | undefined): TargetsPick {
@@ -221,7 +221,7 @@ export function keyText(key: string): string {
 
 /** Where an instance's params, cells and items are in the state tree (composition spec §1.1). */
 export function homeOf(kind: TemplateKind, entity: { slug?: string; alias?: string }): string {
-  if (kind === "composite") return entity.alias ?? "";
+  if (kind === "customConnection") return entity.alias ?? "";
   return `${kind}.${entity.slug ?? ""}`;
 }
 
@@ -246,10 +246,10 @@ export interface Use {
 export interface Project {
   flows: readonly Entity[];
   components: readonly Entity[];
-  composites: readonly Entity[];
+  customConnections: readonly Entity[];
 }
 
-const kindName: Record<TemplateKind, string> = { flow: "flow", component: "component", composite: "composite" };
+const kindName: Record<TemplateKind, string> = { flow: "flow", component: "component", customConnection: "custom connection" };
 
 /**
  * Everywhere a template is used (composition spec §1, §5): its instances,
@@ -261,7 +261,7 @@ export function usesOf(template: string, project: Project): Use[] {
   const all: [TemplateKind, readonly Entity[]][] = [
     ["flow", project.flows],
     ["component", project.components],
-    ["composite", project.composites],
+    ["customConnection", project.customConnections],
   ];
   for (const [kind, list] of all) {
     for (const e of list) {

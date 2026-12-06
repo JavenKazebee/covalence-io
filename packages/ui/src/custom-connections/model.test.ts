@@ -1,18 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { type Flow } from "../flows/model";
 import {
-  compositeFromDraft,
-  compositeToDraft,
+  customConnectionFromDraft,
+  customConnectionToDraft,
   fitPassOn,
   isPassOn,
   newActionDraft,
   newPassOnDraft,
   stateLeaves,
   stateTree,
-  type Composite,
+  type CustomConnection,
 } from "./model";
 
-const camera: Composite = {
+const camera: CustomConnection = {
   id: "C",
   name: "Camera",
   alias: "camera",
@@ -34,7 +34,7 @@ const camera: Composite = {
   events: { cut: { from: { target: { expr: "params.switcher" } } as never, event: "cut" } },
 };
 
-describe("composite state", () => {
+describe("custom connection state", () => {
   it("flattens a tree to leaves and back", () => {
     const leaves = stateLeaves(camera.state);
     expect(leaves.map((l) => l.path)).toEqual(["tally.program", "tally.preview", "label"]);
@@ -46,29 +46,29 @@ describe("composite state", () => {
   });
 });
 
-describe("composite drafts", () => {
+describe("custom connection drafts", () => {
   it("round-trips a template", () => {
-    const result = compositeFromDraft(compositeToDraft(camera), false);
-    expect(result).toEqual({ ok: true, composite: camera });
+    const result = customConnectionFromDraft(customConnectionToDraft(camera), false);
+    expect(result).toEqual({ ok: true, customConnection: camera });
   });
 
   it("round-trips an instance as its identity and bindings", () => {
-    const inst: Composite = { id: "A", name: "Cam A", alias: "camA", template: "C", params: { input: 1 } };
-    expect(compositeFromDraft(compositeToDraft(inst), true)).toEqual({ ok: true, composite: inst });
+    const inst: CustomConnection = { id: "A", name: "Cam A", alias: "camA", template: "C", params: { input: 1 } };
+    expect(customConnectionFromDraft(customConnectionToDraft(inst), true)).toEqual({ ok: true, customConnection: inst });
   });
 
   it("leaves out an action until it has a flow", () => {
-    const d = compositeToDraft(camera);
+    const d = customConnectionToDraft(camera);
     d.actions.push(newActionDraft("zoom"));
-    const result = compositeFromDraft(d, false);
-    expect(result.ok && Object.keys(result.composite.actions ?? {})).toEqual(["recallPreset", "takeLive"]);
+    const result = customConnectionFromDraft(d, false);
+    expect(result.ok && Object.keys(result.customConnection.actions ?? {})).toEqual(["recallPreset", "takeLive"]);
   });
 
   it("refuses a bad schema or state path by its field", () => {
-    const d = compositeToDraft(camera);
+    const d = customConnectionToDraft(camera);
     d.actions[0]!.params = "{";
     d.state[0]!.path = "params.x";
-    const result = compositeFromDraft(d, false);
+    const result = customConnectionFromDraft(d, false);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(Object.keys(result.errors).length).toBe(2);
   });

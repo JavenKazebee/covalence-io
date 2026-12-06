@@ -67,7 +67,7 @@ pub enum Code {
     UnknownSurface,
     /// A `call` step on a flow that doesn't exist.
     UnknownFlow,
-    /// A composite's action that its flow can't carry out (composition spec §6.2).
+    /// A custom connection's action that its flow can't carry out (composition spec §6.2).
     BadAction,
     /// A `call` step on a flow with no `call` trigger.
     NotCallable,
@@ -161,8 +161,8 @@ pub struct Context<'a> {
     pub taken_slugs: &'a BTreeSet<String>,
     /// Every component, by ID.
     pub components: &'a BTreeMap<ComponentId, Component>,
-    /// Every composite, by ID: an owner too (composition spec §6.2).
-    pub composites: &'a BTreeMap<String, crate::composite::Composite>,
+    /// Every custom connection, by ID: an owner too (composition spec §6.2).
+    pub custom_connections: &'a BTreeMap<String, crate::custom_connection::CustomConnection>,
     /// Every surface's ID.
     pub surfaces: &'a BTreeSet<String>,
     /// Every flow by ID, this one included as it's being saved: `call`
@@ -394,7 +394,10 @@ pub enum SetTarget {
 pub fn validate(flow: &Flow, ctx: &Context) -> Report {
     let none = BTreeMap::new();
     let owner = flow.owner.as_ref().and_then(|id| ctx.components.get(id));
-    let composite = flow.owner.as_ref().and_then(|id| ctx.composites.get(id));
+    let custom_connection = flow
+        .owner
+        .as_ref()
+        .and_then(|id| ctx.custom_connections.get(id));
     let mut v = Validation {
         ctx,
         report: Report::default(),
@@ -402,7 +405,7 @@ pub fn validate(flow: &Flow, ctx: &Context) -> Report {
         acted_on: BTreeSet::new(),
         outputs: &flow.outputs,
         // An owned flow's params are its owner's (composition spec §2).
-        params: match (&flow.owner, owner, composite) {
+        params: match (&flow.owner, owner, custom_connection) {
             (Some(_), Some(owner), _) => &owner.params,
             (Some(_), None, Some(c)) => &c.params,
             (Some(_), None, None) => &none,
@@ -410,7 +413,7 @@ pub fn validate(flow: &Flow, ctx: &Context) -> Report {
         },
         owned: flow.owner.is_some(),
         owner,
-        composite,
+        custom_connection,
         placing: false,
     };
 
@@ -447,13 +450,13 @@ pub fn validate(flow: &Flow, ctx: &Context) -> Report {
         let at = |k: &str| path![key("triggers"), index(i), key(k)];
         match trigger {
             Trigger::Api {} | Trigger::Call {} => {}
-            // Only a composite's action starts it (composition spec §6.2).
+            // Only a custom connection's action starts it (composition spec §6.2).
             Trigger::Action {} => {
-                if v.composite.is_none() {
+                if v.custom_connection.is_none() {
                     v.error(
                         at("kind"),
                         Code::Invalid,
-                        "an `action` trigger is for a flow a composite owns, which its action runs"
+                        "an `action` trigger is for a flow a custom connection owns, which its action runs"
                             .into(),
                     );
                 }
@@ -585,8 +588,8 @@ struct Validation<'a> {
     owned: bool,
     /// The component that owns it, when there is one.
     owner: Option<&'a Component>,
-    /// The composite that owns it, when there is one.
-    composite: Option<&'a crate::composite::Composite>,
+    /// The custom connection that owns it, when there is one.
+    custom_connection: Option<&'a crate::custom_connection::CustomConnection>,
     /// Checking an instance's bindings, whose `{scope}` refs
     /// `compose::check_bindings` has checked where it's placed.
     placing: bool,
@@ -596,14 +599,14 @@ impl<'a> Validation<'a> {
     /// An owned flow (composition §2): its owner is a component, and its
     /// params are the component's.
     fn owned(&mut self, flow: &Flow, id: &str) {
-        if self.owner.is_none() && self.composite.is_none() {
+        if self.owner.is_none() && self.custom_connection.is_none() {
             self.error(
                 path![key("owner")],
                 Code::UnknownComponent,
-                format!("no component or composite {id:?}"),
+                format!("no component or custom connection {id:?}"),
             );
         }
-        if let Some(c) = self.composite.filter(|c| c.is_instance()) {
+        if let Some(c) = self.custom_connection.filter(|c| c.is_instance()) {
             self.error(
                 path![key("owner")],
                 Code::Invalid,
@@ -970,11 +973,11 @@ impl<'a> Validation<'a> {
                 self.component_controls(def, controls.as_ref(), names, at, at_event);
             }
             EventSource::Owner { controls } => {
-                if self.composite.is_some() {
+                if self.custom_connection.is_some() {
                     self.error(
                         join(at, &[key("controls")]),
                         Code::NotInScope,
-                        "a composite has no controls: `{controls}` is for a flow a component owns"
+                        "a custom connection has no controls: `{controls}` is for a flow a component owns"
                             .into(),
                     );
                 } else if !self.owned {

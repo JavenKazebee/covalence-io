@@ -528,7 +528,7 @@ impl EntityKind for Component {
             &owners,
             &flows,
             &components,
-            &read(&app.composites),
+            &read(&app.custom_connections),
         );
         Ok(())
     }
@@ -601,7 +601,7 @@ impl App {
             &owners,
             &flows,
             &components,
-            &read(&app.composites),
+            &read(&app.custom_connections),
         );
         Ok(())
     }

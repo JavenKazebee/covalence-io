@@ -2639,10 +2639,10 @@ async fn component_lists_over_targets_follow_the_connections() {
     let vh2 = videohub(&server, "vh2").await;
     listed(vh2).await;
 
-    // Composites are targets too: a page per instance of a template.
+    // Custom connections are targets too: a page per instance of a template.
     let (status, body) = server
         .post(
-            "/composites",
+            "/custom-connections",
             json!({
                 "name": "Monitor", "alias": "monitor",
                 "params": { "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true } },
@@ -2651,15 +2651,15 @@ async fn component_lists_over_targets_follow_the_connections() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let monitor = body["composite"]["id"].as_str().unwrap().to_owned();
+    let monitor = body["custom_connection"]["id"].as_str().unwrap().to_owned();
     let (status, body) = server
         .post(
-            "/composites",
+            "/custom-connections",
             json!({ "name": "Mon A", "alias": "monA", "template": monitor, "params": { "hub": { "conn": vh1 } } }),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mon_a = body["composite"]["id"].as_str().unwrap().to_owned();
+    let mon_a = body["custom_connection"]["id"].as_str().unwrap().to_owned();
     create(
         &server,
         "/components",
@@ -2681,10 +2681,10 @@ async fn component_lists_over_targets_follow_the_connections() {
     assert_eq!(problems, json!([]), "{problems}");
 }
 
-/// composition spec §6: a composite and its instance come back after a
+/// composition spec §6: a custom connection and its instance come back after a
 /// restart, under their aliases, with their state.
 #[tokio::test(flavor = "multi_thread")]
-async fn composites_survive_a_restart() {
+async fn custom_connections_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let start = || {
         Server::with_app(
@@ -2701,8 +2701,8 @@ async fn composites_survive_a_restart() {
     let server = start();
     let template = create(
         &server,
-        "/composites",
-        "composite",
+        "/custom-connections",
+        "custom_connection",
         json!({
             "name": "Camera", "alias": "camera",
             "params": { "label": { "type": "string", "required": true } },
@@ -2712,8 +2712,8 @@ async fn composites_survive_a_restart() {
     .await;
     create(
         &server,
-        "/composites",
-        "composite",
+        "/custom-connections",
+        "custom_connection",
         json!({ "name": "Cam A", "alias": "camA", "template": id(&template), "params": { "label": "A" } }),
     )
     .await;

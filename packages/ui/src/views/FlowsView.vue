@@ -29,9 +29,9 @@ const rows = computed(() => flows.flows.map((f) => ({ f, running: statuses.value
 
 onMounted(() => void flows.refresh());
 
-/** The component or composite a flow belongs to (composition spec §2), and where it's edited. */
-const belongsName = (owner: string) => surfaces.component(owner)?.name ?? compose.compositeName(owner);
-const belongsHref = (owner: string) => entityHref(surfaces.component(owner) !== undefined ? "component" : "composite", owner);
+/** The component or custom connection a flow belongs to (composition spec §2), and where it's edited. */
+const belongsName = (owner: string) => surfaces.component(owner)?.name ?? compose.customConnectionName(owner);
+const belongsHref = (owner: string) => entityHref(surfaces.component(owner) !== undefined ? "component" : "customConnection", owner);
 
 /** The last Run or toggle answer per flow, when it's worth saying. */
 const notes = ref(new Map<string, { tone: string; text: string }>());

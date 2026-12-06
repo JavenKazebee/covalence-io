@@ -8,7 +8,7 @@
 //! | `GET /plugins`               | Configured plugins and their manifests, once loaded      |
 //! | `GET /connections`           | Connections                                              |
 //! | `POST /connections`          | Creates a connection: `{plugin, alias, config, mode?}`   |
-//! | `DELETE /connections/{id}`   | Deletes a connection, by ID or alias; `409` for `core` and composites |
+//! | `DELETE /connections/{id}`   | Deletes a connection, by ID or alias; `409` for `core` and custom connections |
 //! | `GET /state?path=vh.outputs` | Leaves at or below a text path (all state without one); `flow.*` and `vars.*` included |
 //! | `POST /actions`              | Requests an action: `{action: "vh.route", params}`       |
 //! | `GET /journal?from&limit`    | Journal entries, oldest first; `instance`, `key` and `template` filter them (composition spec §5) |
@@ -48,8 +48,8 @@
 //! | `POST /components/preview`          | `{binding, size?}` → `{look, props, image}`, the key as it would be drawn |
 //! | `GET, POST /variables`              | Variables (dataflow spec §6)                      |
 //! | `GET, PUT, DELETE /variables/{id}`  | One variable. Deleting a computed one removes its value |
-//! | `GET, POST /composites`             | Composite connections (composition spec §6)        |
-//! | `GET, PUT, DELETE /composites/{id}` | One composite                                     |
+//! | `GET, POST /custom-connections`             | Custom connections (composition spec §6)        |
+//! | `GET, PUT, DELETE /custom-connections/{id}` | One custom connection                                     |
 //! | `GET, POST /transforms`             | The project's transforms (dataflow spec §4.4)      |
 //! | `GET, PUT, DELETE /transforms/{id}` | One transform. One that's used can't be deleted   |
 //! | `POST /transforms/test`             | `{source, options?, steps}` → `{definition, trace, error?}`: a definition over steps, unsaved |
@@ -88,9 +88,9 @@ use serde::{Deserialize, Serialize};
 
 mod api;
 mod batch;
-mod composites;
 mod conn_state;
 mod core_actions;
+mod custom_connections;
 mod detach;
 mod devices;
 mod entity;
@@ -329,12 +329,13 @@ pub struct App {
     /// The shown components each component last applied as, by its ID:
     /// itself, or a shown instance's items (composition spec §4).
     shown_before: Mutex<BTreeMap<ComponentId, Vec<ComponentId>>>,
-    /// Composite connections, instances with their templates' bodies
+    /// Custom connections, instances with their templates' bodies
     /// (composition spec §6).
-    composites: RwLock<BTreeMap<String, covalence_core::composite::Composite>>,
+    custom_connections:
+        RwLock<BTreeMap<String, covalence_core::custom_connection::CustomConnection>>,
     /// The project's transforms (dataflow spec §4.4).
     transforms: RwLock<BTreeMap<String, covalence_core::project_transform::ProjectTransform>>,
-    /// The connections each composite last ran as: itself, or its items.
+    /// The connections each custom connection last ran as: itself, or its items.
     connection_ids_of: RwLock<BTreeMap<String, Vec<String>>>,
 }
 
@@ -406,21 +407,25 @@ impl App {
             .map(|b| (b.id.clone(), b))
             .collect();
         let variables = load_kind::<Variable>(&store)?;
-        // Composites are kept with their templates' bodies (composition spec §6).
-        let stored_composites = load_kind::<covalence_core::composite::Composite>(&store)?;
-        let composites: BTreeMap<String, covalence_core::composite::Composite> = stored_composites
+        // Custom connections are kept with their templates' bodies (composition spec §6).
+        let stored_custom_connections =
+            load_kind::<covalence_core::custom_connection::CustomConnection>(&store)?;
+        let custom_connections: BTreeMap<
+            String,
+            covalence_core::custom_connection::CustomConnection,
+        > = stored_custom_connections
             .values()
-            .map(|c| (c.id.clone(), c.filled(&stored_composites)))
+            .map(|c| (c.id.clone(), c.filled(&stored_custom_connections)))
             .collect();
         let mut aliases = alias_map(&conns);
         let mut targets = target_views(&conns);
-        for c in composites.values().filter(|c| c.runs()) {
+        for c in custom_connections.values().filter(|c| c.runs()) {
             aliases.insert(c.alias.clone(), c.id.clone());
         }
-        for c in composites.values().flat_map(|c| c.connections()) {
+        for c in custom_connections.values().flat_map(|c| c.connections()) {
             targets.push(TargetView {
                 conn: c.id.clone(),
-                plugin: covalence_core::composite::PLUGIN.into(),
+                plugin: covalence_core::custom_connection::PLUGIN.into(),
                 template: c.template.clone(),
             });
         }
@@ -428,7 +433,7 @@ impl App {
         // persisted values first, so reducers resume from them, then cells.
         let dataflow = Arc::new(Dataflow::start(core.shared()));
         dataflow.set_aliases(aliases.clone());
-        for c in composites.values() {
+        for c in custom_connections.values() {
             let (params, cells) = c.cells();
             dataflow.replace(
                 &covalence_core::compose::param_prefix(&c.id, None),
@@ -436,7 +441,7 @@ impl App {
                 None,
             );
             dataflow.replace(
-                &covalence_core::composite::Composite::cell_prefix(&c.id),
+                &covalence_core::custom_connection::CustomConnection::cell_prefix(&c.id),
                 cells,
                 None,
             );
@@ -523,7 +528,7 @@ impl App {
             runtime.set_read_only(variables::read_only(&variables));
             runtime.set_cells(dataflow.clone());
             for flow in flows.values() {
-                flows::place(&runtime, flow, &flows, &components, &composites);
+                flows::place(&runtime, flow, &flows, &components, &custom_connections);
             }
             if let Err(e) = runtime.startup("boot") {
                 tracing::error!("cannot journal sys:startup: {e}");
@@ -571,7 +576,7 @@ impl App {
                 shown_on: Mutex::new(shown_on),
                 list_reads: RwLock::default(),
                 connection_ids_of: RwLock::new(
-                    composites
+                    custom_connections
                         .values()
                         .map(|c| {
                             (
@@ -581,7 +586,7 @@ impl App {
                         })
                         .collect(),
                 ),
-                composites: RwLock::new(composites),
+                custom_connections: RwLock::new(custom_connections),
                 transforms: RwLock::new(project_transforms),
                 shown_before: Mutex::new(shown_before),
             }
@@ -593,7 +598,7 @@ impl App {
             }
         }
         conn_state::spawn(&app);
-        composites::spawn_events(&app);
+        custom_connections::spawn_events(&app);
         app.publish_conns();
         lists::spawn(&app);
         variables::spawn_persisting(&app);
@@ -770,10 +775,10 @@ impl App {
         self.publish_conns();
     }
 
-    /// Every connection as target selectors see it: plugins' and composites'.
+    /// Every connection as target selectors see it: plugins' and custom connections'.
     pub(crate) fn target_views(&self) -> Vec<TargetView> {
         let mut targets = target_views(&self.conns());
-        targets.extend(self.composite_views());
+        targets.extend(self.custom_connection_views());
         targets
     }
 
@@ -795,8 +800,8 @@ impl App {
             .iter()
             .map(|(id, c)| (id.clone(), c.alias.clone()))
             .collect();
-        // Composites, under their aliases (composition spec §6).
-        for c in read(&self.composites).values().filter(|c| c.runs()) {
+        // Custom connections, under their aliases (composition spec §6).
+        for c in read(&self.custom_connections).values().filter(|c| c.runs()) {
             roots.insert(c.id.clone(), c.alias.clone());
         }
         roots.insert(STATE_ROOT.into(), STATE_ROOT.into());
@@ -815,7 +820,7 @@ impl App {
     pub(crate) fn conn_ids(&self) -> BTreeSet<ConnId> {
         let mut ids: BTreeSet<ConnId> = self.conns().keys().cloned().collect();
         ids.insert(covalence_core::core_conn::CORE.into());
-        ids.extend(self.composite_ids());
+        ids.extend(self.custom_connection_ids());
         ids
     }
 
@@ -881,7 +886,7 @@ impl App {
         }
         if self.conn_by_alias(&alias).is_some()
             || self
-                .entities::<covalence_core::composite::Composite>()
+                .entities::<covalence_core::custom_connection::CustomConnection>()
                 .values()
                 .any(|c| c.alias == alias)
         {

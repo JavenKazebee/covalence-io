@@ -166,7 +166,7 @@ impl Core {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        // A composite is carried out in-process too, and its actions are
+        // A custom connection is carried out in-process too, and its actions are
         // `internal` (composition spec §6.2).
         let is_local = req.conn != CORE && handler.as_ref().is_some_and(|h| h.handles(&req.conn));
         let is_core = req.conn == CORE || is_local;

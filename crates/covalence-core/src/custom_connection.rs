@@ -1,18 +1,18 @@
-//! Composite connections (composition spec §6): a connection whose
+//! Custom connections (composition spec §6): a connection whose
 //! definition is a project entity. It has an alias, state, actions and
 //! `connected` like any other connection, built from other connections
-//! through target params, so nothing downstream knows it's composite.
+//! through target params, so nothing downstream knows it's custom connection.
 //!
-//! A composite with `params` is a template; one with `template` is an
+//! A custom connection with `params` is a template; one with `template` is an
 //! instance of it, with only its identity and its params' bindings
 //! (composition spec §1). The app keeps an instance with its template's
-//! body filled in ([`Composite::filled`]).
+//! body filled in ([`CustomConnection::filled`]).
 //!
 //! Its params and state are cells (dataflow §5): params at
 //! `<alias>.params.<name>`, each state leaf at `<alias>.<path>`, and
 //! `connected` at `sys.connections.<id>.connected`, which `target(t)` reads
 //! (plugin protocol spec §13.9). Its actions are `internal`, and each runs
-//! a flow the composite owns, whose own actions go through the gate as any
+//! a flow the custom connection owns, whose own actions go through the gate as any
 //! other (composition spec §6.2).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,15 +31,15 @@ use crate::source::{Part, Ref, ScopeName, Source};
 use crate::state::StatePath;
 
 /// The entity type in the store.
-pub const ENTITY: &str = "composite";
+pub const ENTITY: &str = "custom_connection";
 
-/// The plugin a composite is listed under with the connections.
-pub const PLUGIN: &str = "core.composite";
+/// The plugin a custom connection is listed under with the connections.
+pub const PLUGIN: &str = "core.custom";
 
-/// A composite connection, a template or an instance of one.
+/// A custom connection, a template or an instance of one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Wire", into = "Wire")]
-pub struct Composite {
+pub struct CustomConnection {
     pub id: String,
     pub name: String,
     /// Its state root, as a connection's: `<alias>.tally.program`.
@@ -56,19 +56,19 @@ pub struct Composite {
     pub state: BTreeMap<String, StateNode>,
     /// Default: every target param that's bound is connected.
     pub connected: Option<Source<Json>>,
-    pub actions: BTreeMap<String, CompositeAction>,
+    pub actions: BTreeMap<String, DeclaredAction>,
     /// Events it re-emits at its alias (composition spec §6.3).
-    pub events: BTreeMap<String, CompositeEvent>,
-    /// An instance's: one composite per item, each a connection (composition spec §6.4).
+    pub events: BTreeMap<String, DeclaredEvent>,
+    /// An instance's: one custom connection per item, each a connection (composition spec §6.4).
     pub for_each: Option<compose::ForEach>,
     /// A `forEach` instance's items now, as the app last listed them. Not stored.
     pub items: Vec<compose::Item>,
-    /// One item of a `forEach` instance, as [`Composite::connections`] makes
+    /// One item of a `forEach` instance, as [`CustomConnection::connections`] makes
     /// it. Not stored.
     pub item: Option<ItemOf>,
 }
 
-/// What makes a composite one item of a `forEach` instance (composition
+/// What makes a custom connection one item of a `forEach` instance (composition
 /// spec §6.4): its ID is `<instance>[<key>]`, its alias
 /// `<instance's alias>.items[<key>]`, and its state under the instance's.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,12 +77,12 @@ pub struct ItemOf {
     pub item: compose::Item,
 }
 
-/// An event a composite re-emits at its alias, `<alias>:<id>`, from events
+/// An event a custom connection re-emits at its alias, `<alias>:<id>`, from events
 /// its `from` picks (composition spec §6.3). `params` is in scope in `from`,
 /// and `trigger` too in `filter` and `payload`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CompositeEvent {
+pub struct DeclaredEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub from: crate::flow::EventSource,
@@ -94,7 +94,7 @@ pub struct CompositeEvent {
     pub payload: Option<Source<Json>>,
 }
 
-/// A node of a composite's state: a source, or more nodes by segment.
+/// A node of a custom connection's state: a source, or more nodes by segment.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StateNode {
     Leaf(Source<Json>),
@@ -144,10 +144,10 @@ impl StateNode {
     }
 }
 
-/// One of a composite's actions (composition spec §6.2).
+/// One of a custom connection's actions (composition spec §6.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CompositeAction {
+pub struct DeclaredAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// A JSON Schema for the action's params.
@@ -175,7 +175,7 @@ struct Wire {
     alias: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     enabled: Option<bool>,
-    /// Listed with the connections as `core.composite`; ignored when given.
+    /// Listed with the connections as `core.custom`; ignored when given.
     #[serde(default, skip_serializing)]
     #[allow(dead_code)]
     plugin: Option<String>,
@@ -188,14 +188,14 @@ struct Wire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     connected: Option<Json>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    actions: BTreeMap<String, CompositeAction>,
+    actions: BTreeMap<String, DeclaredAction>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    events: BTreeMap<String, CompositeEvent>,
+    events: BTreeMap<String, DeclaredEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     for_each: Option<compose::ForEach>,
 }
 
-impl TryFrom<Wire> for Composite {
+impl TryFrom<Wire> for CustomConnection {
     type Error = String;
 
     fn try_from(w: Wire) -> Result<Self, String> {
@@ -216,7 +216,8 @@ impl TryFrom<Wire> for Composite {
         }
         if w.for_each.is_some() && !instance {
             return Err(
-                "only an instance has `forEach`: one composite per item of its template".into(),
+                "only an instance has `forEach`: one custom connection per item of its template"
+                    .into(),
             );
         }
         let mut params = BTreeMap::new();
@@ -241,7 +242,7 @@ impl TryFrom<Wire> for Composite {
             .map(Source::from_json)
             .transpose()
             .map_err(|e| format!("connected: {e}"))?;
-        Ok(Composite {
+        Ok(CustomConnection {
             id: w.id,
             name: w.name,
             alias: w.alias,
@@ -260,8 +261,8 @@ impl TryFrom<Wire> for Composite {
     }
 }
 
-impl From<Composite> for Wire {
-    fn from(c: Composite) -> Wire {
+impl From<CustomConnection> for Wire {
+    fn from(c: CustomConnection) -> Wire {
         let instance = c.template.is_some();
         let params = if instance {
             c.param_bindings
@@ -308,8 +309,8 @@ impl From<Composite> for Wire {
     }
 }
 
-impl Composite {
-    pub fn parse(json: &Json) -> Result<Composite, Vec<Problem>> {
+impl CustomConnection {
+    pub fn parse(json: &Json) -> Result<CustomConnection, Vec<Problem>> {
         serde_json::from_value(json.clone())
             .map_err(|e| vec![Problem::new(Vec::new(), Code::Invalid, e.to_string())])
     }
@@ -336,7 +337,7 @@ impl Composite {
 
     /// The connections it is: itself, or with `forEach`, one per item now
     /// (composition spec §6.4). None when it doesn't run.
-    pub fn connections(&self) -> Vec<Composite> {
+    pub fn connections(&self) -> Vec<CustomConnection> {
         if !self.runs() {
             return Vec::new();
         }
@@ -347,7 +348,7 @@ impl Composite {
             .iter()
             .map(|item| {
                 let key = compose::key_text(&item.key);
-                Composite {
+                CustomConnection {
                     id: format!("{}[{key}]", self.id),
                     alias: format!("{}.items[{key}]", self.alias),
                     for_each: None,
@@ -369,9 +370,16 @@ impl Composite {
     }
 
     /// An instance with its template's body (composition spec §2).
-    pub fn filled(&self, composites: &BTreeMap<String, Composite>) -> Composite {
-        match self.template.as_ref().and_then(|t| composites.get(t)) {
-            Some(t) if !t.is_instance() => Composite {
+    pub fn filled(
+        &self,
+        custom_connections: &BTreeMap<String, CustomConnection>,
+    ) -> CustomConnection {
+        match self
+            .template
+            .as_ref()
+            .and_then(|t| custom_connections.get(t))
+        {
+            Some(t) if !t.is_instance() => CustomConnection {
                 params: t.params.clone(),
                 state: t.state.clone(),
                 connected: t.connected.clone(),
@@ -394,7 +402,7 @@ impl Composite {
     }
 
     /// The instance its actions and state are made inside: none for a
-    /// composite that isn't an instance.
+    /// custom connection that isn't an instance.
     pub fn chain(&self) -> compose::InstanceChain {
         self.template
             .iter()
@@ -413,7 +421,7 @@ impl Composite {
 
     /// The prefix of its cells' IDs.
     pub fn cell_prefix(id: &str) -> String {
-        format!("composite:{id}/")
+        format!("custom_connection:{id}/")
     }
 
     /// `sys.connections.<id>`.
@@ -428,7 +436,7 @@ impl Composite {
     }
 
     /// Its params' cells (prefix [`compose::param_prefix`]), and its state
-    /// leaves' and `connected` (prefix [`Composite::cell_prefix`]). None
+    /// leaves' and `connected` (prefix [`CustomConnection::cell_prefix`]). None
     /// for one that doesn't run.
     pub fn cells(&self) -> (Vec<CellDef>, Vec<CellDef>) {
         if !self.runs() || self.is_list() {
@@ -445,7 +453,7 @@ impl Composite {
             &compose::bound(&self.params, &self.param_bindings),
             &values,
         );
-        let prefix = Composite::cell_prefix(&self.id);
+        let prefix = CustomConnection::cell_prefix(&self.id);
         let named = self.named();
         let mut leaves = Vec::new();
         for (k, node) in &self.state {
@@ -467,7 +475,7 @@ impl Composite {
             named,
             ..CellDef::new(
                 format!("{prefix}connected"),
-                Composite::sys_path(&self.id).key("connected"),
+                CustomConnection::sys_path(&self.id).key("connected"),
                 self.connected_source(),
             )
         });
@@ -542,17 +550,17 @@ impl Composite {
                 .collect::<Vec<_>>(),
             "state": {}
         }))
-        .expect("a composite's manifest is a manifest")
+        .expect("a custom connection's manifest is a manifest")
     }
 }
 
-/// What a composite is checked against.
+/// What a custom connection is checked against.
 pub struct Context<'a> {
-    /// Every composite, instances with their templates' bodies.
-    pub composites: &'a BTreeMap<String, Composite>,
+    /// Every custom connection, instances with their templates' bodies.
+    pub custom_connections: &'a BTreeMap<String, CustomConnection>,
     /// Every connection's ID, for literal targets.
     pub conns: &'a BTreeSet<String>,
-    /// Aliases other connections and composites have.
+    /// Aliases other connections and custom connections have.
     pub taken_aliases: &'a BTreeSet<String>,
     /// Whether an alias may be one: a name, not a reserved root or global.
     pub valid_alias: &'a dyn Fn(&str) -> bool,
@@ -561,16 +569,16 @@ pub struct Context<'a> {
     pub evaluator: &'a dyn crate::expr::Evaluator,
 }
 
-/// Checks a composite (composition spec §6): its params, its state's
+/// Checks a custom connection (composition spec §6): its params, its state's
 /// segments and sources, `connected`, and its actions; an instance's
 /// template and bindings; and a template's change against its instances.
-pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
+pub fn validate(c: &CustomConnection, ctx: &Context<'_>) -> Report {
     let mut errors = Vec::new();
     if c.name.trim().is_empty() {
         errors.push(Problem::new(
             vec![key("name")],
             Code::Invalid,
-            "a composite needs a name",
+            "a custom connection needs a name",
         ));
     }
     if !(ctx.valid_alias)(&c.alias) {
@@ -590,16 +598,16 @@ pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
         ));
     }
     if let Some(id) = &c.template {
-        match ctx.composites.get(id) {
+        match ctx.custom_connections.get(id) {
             _ if id == &c.id => errors.push(Problem::new(
                 vec![key("template")],
                 Code::RecursiveTemplate,
-                "a composite can't be an instance of itself",
+                "a custom connection can't be an instance of itself",
             )),
             None => errors.push(Problem::new(
                 vec![key("template")],
                 Code::UnknownTemplate,
-                format!("no composite {id:?}"),
+                format!("no custom connection {id:?}"),
             )),
             Some(t) if t.is_instance() => errors.push(Problem::new(
                 vec![key("template")],
@@ -629,19 +637,19 @@ pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
                                 ctx.evaluator,
                             ));
                             // Its items are made of plugins' connections
-                            // only: composites don't contain composites
+                            // only: custom connections don't contain custom connections
                             // (composition spec §6.4).
                             let mut here = vec![key("forEach"), key("targets")];
                             targets.each_form(&mut here, &mut |at, form| {
-                                let composite = match form {
+                                let custom_connection = match form {
                                     TargetForm::Template { .. } => true,
                                     TargetForm::Plugin { plugin } => plugin == PLUGIN,
                                 };
-                                if composite {
+                                if custom_connection {
                                     errors.push(Problem::new(
                                         at.clone(),
                                         Code::Unsupported,
-                                        "a composite's forEach picks plugins' connections, not composites",
+                                        "a custom connection's forEach picks plugins' connections, not custom connections",
                                     ));
                                 }
                             });
@@ -680,7 +688,7 @@ pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
             errors.push(Problem::new(
                 at.clone(),
                 Code::Unsupported,
-                "a composite's params hold values and targets",
+                "a custom connection's params hold values and targets",
             ));
         } else if let Some(value) = def.default.as_ref().and_then(Source::literal) {
             for m in crate::schema::check(&def.schema(), value) {
@@ -697,7 +705,7 @@ pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
             errors.push(Problem::new(
                 vec![key("state"), key(k)],
                 Code::Invalid,
-                "`params` is where a composite's params are: name its state something else",
+                "`params` is where a custom connection's params are: name its state something else",
             ));
         }
         node.leaves(&mut vec![k.clone()], &mut leaves);
@@ -761,7 +769,7 @@ pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
             errors.push(Problem::new(
                 join(&at, "from"),
                 Code::NotInScope,
-                "a composite has no controls: name the target or path its events come from",
+                "a custom connection has no controls: name the target or path its events come from",
             ));
         }
         if let crate::flow::EventSource::Target { target } = &event.from {
@@ -771,7 +779,7 @@ pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
                 errors.push(Problem::new(
                     join(&at, "from"),
                     Code::Invalid,
-                    "a composite can't re-emit its own events",
+                    "a custom connection can't re-emit its own events",
                 ));
             }
         }
@@ -795,7 +803,7 @@ pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
     }
     if !c.id.is_empty() {
         let instances = ctx
-            .composites
+            .custom_connections
             .values()
             .filter(|i| i.template.as_deref() == Some(c.id.as_str()));
         let broken = compose::broken_instances(
@@ -821,11 +829,11 @@ pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
 }
 
 /// An action that runs an owned flow (composition spec §6.2): the flow is
-/// the composite's, has an `action` trigger, its `inputs` take the action's
+/// the custom connection's, has an `action` trigger, its `inputs` take the action's
 /// params, and its `outputs` give the action's result (`badAction`).
 fn flow_action_problems(
-    c: &Composite,
-    action: &CompositeAction,
+    c: &CustomConnection,
+    action: &DeclaredAction,
     id: &str,
     at: &[PathSegment],
     ctx: &Context<'_>,
@@ -839,7 +847,10 @@ fn flow_action_problems(
         )];
     };
     if flow.owner.as_deref() != Some(c.id.as_str()) {
-        return bad(format!("{:?} isn't a flow this composite owns", flow.name));
+        return bad(format!(
+            "{:?} isn't a flow this custom connection owns",
+            flow.name
+        ));
     }
     if !flow
         .triggers

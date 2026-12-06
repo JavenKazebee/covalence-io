@@ -7,11 +7,11 @@ import { useFlowsStore } from "../stores/flows";
 import { useSurfacesStore } from "../stores/surfaces";
 
 /**
- * The flows a component or composite owns (composition spec §2): they run
+ * The flows a component or custom connection owns (composition spec §2): they run
  * per instance with its `params`, and go with it. A new one starts owned,
- * with a trigger on the owner: a control's press, or a composite's action.
+ * with a trigger on the owner: a control's press, or a custom connection's action.
  */
-const props = defineProps<{ owner: string; ownerName: string; kind: "component" | "composite"; firstControl?: string }>();
+const props = defineProps<{ owner: string; ownerName: string; kind: "component" | "customConnection"; firstControl?: string }>();
 
 const flows = useFlowsStore();
 const catalog = useCatalogStore();
@@ -23,7 +23,7 @@ function create() {
   draft.owner = props.owner;
   draft.name = `${props.ownerName} flow`;
   const trigger: Trigger =
-    props.kind === "composite"
+    props.kind === "customConnection"
       ? { kind: "action" }
       : { kind: "event", from: { controls: props.firstControl ?? "key" }, event: "press" };
   draft.triggers = [trigger];

@@ -2,7 +2,7 @@ import { readonly, ref } from "vue";
 
 export const tabs = [
   "connections",
-  "composites",
+  "custom-connections",
   "state",
   "actions",
   "surfaces",
@@ -31,8 +31,8 @@ export interface Route {
   control?: string;
   /** `#/variables/<id>`: the variable being edited, or `new`. */
   variable?: string;
-  /** `#/composites/<id>`: the composite being edited, or `new`. */
-  composite?: string;
+  /** `#/custom-connections/<id>`: the custom connection being edited, or `new`. */
+  customConnection?: string;
   /** `#/transforms/<id>`: the transform being edited, or `new`. */
   transform?: string;
 }
@@ -52,7 +52,7 @@ export function parseHash(hash: string): Route {
   if (tab === "journal" && /^[1-9]\d*$/.test(rest)) return { tab, seq: Number(rest) };
   if (tab === "flows" && rest !== "") return { tab, flow: rest };
   if (tab === "variables" && rest !== "") return { tab, variable: rest };
-  if (tab === "composites" && rest !== "") return { tab, composite: rest };
+  if (tab === "custom-connections" && rest !== "") return { tab, customConnection: rest };
   if (tab === "transforms" && rest !== "") return { tab, transform: rest };
   if (tab === "surfaces" && rest !== "") {
     // Surface IDs are ULIDs, so never `components`.
@@ -77,7 +77,7 @@ export function hrefOf(route: Route): string {
   if (route.tab === "journal" && route.seq !== undefined) return `#/journal/${route.seq}`;
   if (route.tab === "flows" && route.flow) return `#/flows/${encodeURIComponent(route.flow)}`;
   if (route.tab === "variables" && route.variable) return `#/variables/${encodeURIComponent(route.variable)}`;
-  if (route.tab === "composites" && route.composite) return `#/composites/${encodeURIComponent(route.composite)}`;
+  if (route.tab === "custom-connections" && route.customConnection) return `#/custom-connections/${encodeURIComponent(route.customConnection)}`;
   if (route.tab === "transforms" && route.transform) return `#/transforms/${encodeURIComponent(route.transform)}`;
   if (route.tab === "surfaces" && route.component) {
     const component = `#/surfaces/components/${encodeURIComponent(route.component)}`;

@@ -5,6 +5,7 @@ import DevicesPanel from "../components/DevicesPanel.vue";
 import SchemaForm from "../components/SchemaForm.vue";
 import TrafficPanel from "../components/TrafficPanel.vue";
 import type { Connection } from "../api";
+import { CUSTOM_CONNECTION_PLUGIN } from "../custom-connections/model";
 import { deletable, deleteQuestion, deviceField, freeAlias } from "../devices/model";
 import { fieldsOf, initialValues, parseValues } from "../forms/schema";
 import { hrefOf } from "../nav";
@@ -70,6 +71,7 @@ async function remove(conn: Connection) {
 }
 
 function pluginName(id: string): string {
+  if (id === CUSTOM_CONNECTION_PLUGIN) return "Custom";
   return catalog.manifest(id)?.name ?? id;
 }
 
@@ -159,6 +161,10 @@ async function create() {
                 v-if="conn.builtIn"
                 class="muted"
               >Built in: navigates surfaces and controls flows</span>
+              <a
+                v-else-if="conn.plugin === CUSTOM_CONNECTION_PLUGIN"
+                :href="hrefOf({ tab: 'custom-connections', customConnection: conn.item?.instance ?? conn.id })"
+              >Edit</a>
               <code v-else>{{ JSON.stringify(conn.config) }}</code>
             </td>
             <td>
@@ -200,6 +206,12 @@ async function create() {
 
     <section class="panel">
       <h2>New connection</h2>
+      <p class="hint">
+        From a plugin, below, or
+        <a :href="hrefOf({ tab: 'custom-connections', customConnection: 'new' })">custom</a>: one you make from other
+        connections and flows, or
+        <a :href="hrefOf({ tab: 'custom-connections', customConnection: 'new-instance' })">an instance of a custom one</a>.
+      </p>
       <p
         v-if="loadedPlugins.length === 0"
         class="muted"

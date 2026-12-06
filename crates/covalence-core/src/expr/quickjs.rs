@@ -264,7 +264,7 @@ fn setup<'js>(
     let keys = Function::new(ctx.clone(), move |id: u32| t.borrow_mut().keys(id)).map_err(fail)?;
     // A connection's state root, by ID, read under its alias: `target(t)`
     // (plugin protocol spec §13.9).
-    // `path` is JSON: the segments below the root, for a composite's item,
+    // `path` is JSON: the segments below the root, for a custom connection's item,
     // whose state is under its instance's (composition spec §6.4).
     let t = tracker.clone();
     let conn = Function::new(

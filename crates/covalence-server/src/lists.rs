@@ -86,7 +86,7 @@ impl App {
                 changed.push((next.filled(&components), journal));
             }
         }
-        self.sync_composite_lists(dirty);
+        self.sync_custom_connection_lists(dirty);
         for (c, journal) in changed {
             self.apply_component(&c)?;
             crate::write(&self.components).insert(c.id.clone(), c);
@@ -106,15 +106,18 @@ impl App {
         Ok(())
     }
 
-    /// Lists the items of composites with `forEach` again (composition spec
+    /// Lists the items of custom connections with `forEach` again (composition spec
     /// §6.4): each item is a connection, with its cells, its entry in
     /// `sys.connections` and its runs of the template's owned flows. An added
     /// item is journaled `instance.added`, and a removed one
     /// `instance.removed`, its owned flows' runs cancelled with `removed`.
-    fn sync_composite_lists(&self, dirty: Option<&Dirty>) {
-        let composites = read(&self.composites).clone();
+    fn sync_custom_connection_lists(&self, dirty: Option<&Dirty>) {
+        let custom_connections = read(&self.custom_connections).clone();
         let mut changed = false;
-        for c in composites.values().filter(|c| c.is_list() && c.runs()) {
+        for c in custom_connections
+            .values()
+            .filter(|c| c.is_list() && c.runs())
+        {
             let Some(for_each) = &c.for_each else {
                 continue;
             };
@@ -131,7 +134,7 @@ impl App {
             let shared = self.core.shared();
             let aliases = self.aliases();
             let scope = Scope::new(&shared.state, &aliases);
-            // Composites don't contain composites (composition spec §6.4).
+            // Custom connections don't contain custom connections (composition spec §6.4).
             let targets = self.plugin_target_views();
             let mut found = match compose::expand(
                 for_each,
@@ -141,7 +144,7 @@ impl App {
             ) {
                 Ok(found) => found,
                 Err(e) => {
-                    tracing::warn!(composite = %c.alias, "forEach failed; its items stay as they were: {e}");
+                    tracing::warn!(custom_connection = %c.alias, "forEach failed; its items stay as they were: {e}");
                     continue;
                 }
             };
@@ -164,8 +167,8 @@ impl App {
             };
             let mut next = c.clone();
             next.items = found.items;
-            self.run_composite(&next);
-            crate::write(&self.composites).insert(next.id.clone(), next);
+            self.run_custom_connection(&next);
+            crate::write(&self.custom_connections).insert(next.id.clone(), next);
             changed = true;
             let records = was
                 .difference(&is)
@@ -183,18 +186,18 @@ impl App {
                     .cause(cause)
                     .instance(Some(instance));
                 if let Err(e) = shared.journal.append(entry) {
-                    tracing::error!("cannot journal a composite's item: {e}");
+                    tracing::error!("cannot journal a custom connection's item: {e}");
                 }
             }
         }
         if changed {
             self.sync_aliases();
-            let owners: Vec<String> = read(&self.composites)
+            let owners: Vec<String> = read(&self.custom_connections)
                 .values()
                 .flat_map(|c| [Some(c.id.clone()), c.template.clone()])
                 .flatten()
                 .collect();
-            self.place_composite_flows(&owners.iter().map(String::as_str).collect());
+            self.place_custom_connection_flows(&owners.iter().map(String::as_str).collect());
         }
     }
 

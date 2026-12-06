@@ -4,16 +4,16 @@ import { api, ApiError } from "../api";
 import { entityHref } from "../compose/links";
 import { homeOf, usesOf, type ParamDef } from "../compose/model";
 import {
-  compositeFromDraft,
-  compositeToDraft,
+  customConnectionFromDraft,
+  customConnectionToDraft,
   freshId,
   newActionDraft,
-  newCompositeDraft,
+  newCustomConnectionDraft,
   newEventDraft,
   newStateLeaf,
   type ActionDraft,
-  type CompositeDraft,
-} from "../composites/model";
+  type CustomConnectionDraft,
+} from "../custom-connections/model";
 import { problemsAt, type ShownProblem } from "../flows/model";
 import { hrefOf, navigate } from "../nav";
 import { newSource } from "../sources/model";
@@ -30,8 +30,8 @@ import ParamDefsEditor from "./ParamDefsEditor.vue";
 import SourceInput from "./SourceInput.vue";
 
 /**
- * A composite connection (composition spec §6): an instance of a template,
- * with its params bound, or a template or plain composite with params, a
+ * A custom connection (composition spec §6): an instance of a template,
+ * with its params bound, or a template or plain custom connection with params, a
  * state tree of sources, actions that each run a flow it owns, events
  * it re-emits, and the flows it owns.
  */
@@ -43,10 +43,10 @@ const flows = useFlowsStore();
 const surfaces = useSurfacesStore();
 
 const isNew = computed(() => props.id === "new" || props.id === "new-instance");
-const stored = computed(() => (isNew.value ? undefined : compose.composite(props.id)));
+const stored = computed(() => (isNew.value ? undefined : compose.customConnection(props.id)));
 const instance = computed(() => (isNew.value ? props.id === "new-instance" : stored.value?.template !== undefined));
 // Deeply reactive, so the event-source editor can edit events in place.
-const draft = ref(null) as Ref<CompositeDraft | null>;
+const draft = ref(null) as Ref<CustomConnectionDraft | null>;
 const problems = ref<ShownProblem[]>([]);
 const localErrors = ref<Record<string, string>>({});
 const saveError = ref<string | null>(null);
@@ -62,7 +62,7 @@ watch(
     }
     localErrors.value = {};
     saveError.value = null;
-    draft.value = isNew.value ? newCompositeDraft() : stored.value === undefined ? null : compositeToDraft(stored.value);
+    draft.value = isNew.value ? newCustomConnectionDraft() : stored.value === undefined ? null : customConnectionToDraft(stored.value);
   },
   { immediate: true },
 );
@@ -73,18 +73,18 @@ const templates = computed(() =>
     .filter((t) => t.id !== props.id)
     .map((t) => ({ id: t.id, name: t.name, params: t.params as Record<string, ParamDef> | undefined })),
 );
-const home = computed(() => (draft.value === null || isNew.value ? "" : homeOf("composite", { alias: stored.value?.alias })));
+const home = computed(() => (draft.value === null || isNew.value ? "" : homeOf("customConnection", { alias: stored.value?.alias })));
 const uses = computed(() =>
   isNew.value || instance.value
     ? []
-    : usesOf(props.id, { flows: [...flows.flows, ...flows.instances], components: surfaces.components, composites: compose.composites }),
+    : usesOf(props.id, { flows: [...flows.flows, ...flows.instances], components: surfaces.components, customConnections: compose.customConnections }),
 );
 const ownedFlows = computed(() => flows.flows.filter((f) => f.owner === props.id));
 
 // ---- Actions ----
 
 /**
- * A flow was made or picked for an action: the composite now names it, and is
+ * A flow was made or picked for an action: the custom connection now names it, and is
  * saved so the action runs it (composition spec §6.2).
  */
 async function chose(a: ActionDraft, flow: string) {
@@ -109,21 +109,21 @@ async function save() {
   if (d === null) return;
   saveError.value = null;
   savedNote.value = null;
-  const result = compositeFromDraft(d, instance.value);
+  const result = customConnectionFromDraft(d, instance.value);
   localErrors.value = result.ok ? {} : result.errors;
   if (!result.ok) {
     saveError.value = "Fix the highlighted fields first.";
     return;
   }
   try {
-    const saved = await compose.saveComposite(result.composite);
+    const saved = await compose.saveCustomConnection(result.customConnection);
     problems.value = saved.warnings.map((p) => ({ ...p, warning: true }));
     savedNote.value = saved.warnings.length > 0 ? "Saved, with warnings." : "Saved.";
     // Actions still waiting for a flow aren't saved yet; they stay to be finished.
     const pending = d.actions.filter((a) => a.flow === "");
-    draft.value = compositeToDraft(saved.composite);
+    draft.value = customConnectionToDraft(saved.customConnection);
     draft.value.actions.push(...pending);
-    if (isNew.value) navigate({ tab: "composites", composite: saved.composite.id });
+    if (isNew.value) navigate({ tab: "custom-connections", customConnection: saved.customConnection.id });
   } catch (e) {
     const found = e instanceof ApiError ? e.problems : null;
     if (found !== null) {
@@ -143,10 +143,10 @@ async function remove() {
   if (d === null || d.id === "") return;
   const n = ownedFlows.value.length;
   const also = n === 0 ? "" : ` The ${n} ${n === 1 ? "flow" : "flows"} it owns go too.`;
-  if (!confirm(`Delete the composite "${d.name}"?${also}`)) return;
+  if (!confirm(`Delete the custom connection "${d.name}"?${also}`)) return;
   try {
-    await compose.removeComposite(d.id);
-    navigate({ tab: "composites" });
+    await compose.removeCustomConnection(d.id);
+    navigate({ tab: "custom-connections" });
   } catch (e) {
     saveError.value = e instanceof Error ? e.message : String(e);
   }
@@ -155,15 +155,15 @@ async function remove() {
 async function detach() {
   const d = draft.value;
   if (d === null) return;
-  const each = d.forEach !== undefined ? " Each item becomes a composite of its own, and they won't follow the list any more." : "";
+  const each = d.forEach !== undefined ? " Each item becomes a custom connection of its own, and they won't follow the list any more." : "";
   if (!confirm(`Detach "${d.name}" from its template? It gets a copy of the template's body and won't follow it.${each}`)) return;
   try {
-    const out = await api.detachComposite(d.id);
+    const out = await api.detachCustomConnection(d.id);
     await Promise.all([compose.refresh(), catalog.refresh(), flows.refresh()]);
-    const first = out.composites[0];
-    if (first !== undefined && first.id !== d.id) navigate({ tab: "composites", composite: first.id });
-    else if (first !== undefined) draft.value = compositeToDraft(first);
-    savedNote.value = `Detached into ${out.composites.length} ${out.composites.length === 1 ? "composite" : "composites"}.`;
+    const first = out.customConnections[0];
+    if (first !== undefined && first.id !== d.id) navigate({ tab: "custom-connections", customConnection: first.id });
+    else if (first !== undefined) draft.value = customConnectionToDraft(first);
+    savedNote.value = `Detached into ${out.customConnections.length} ${out.customConnections.length === 1 ? "custom connection" : "custom connections"}.`;
   } catch (e) {
     saveError.value = e instanceof Error ? e.message : String(e);
   }
@@ -172,31 +172,31 @@ async function detach() {
 
 <template>
   <p>
-    <a :href="hrefOf({ tab: 'composites' })">← All composites</a>
+    <a :href="hrefOf({ tab: 'custom-connections' })">← All custom connections</a>
   </p>
   <p
     v-if="draft === null"
     class="muted panel"
   >
-    {{ compose.loaded ? "No such composite." : "Loading…" }}
+    {{ compose.loaded ? "No such custom connection." : "Loading…" }}
   </p>
   <form
     v-else
     novalidate
-    class="composite-editor"
+    class="custom-connection-editor"
     @submit.prevent="save"
   >
     <section class="panel">
-      <h2>{{ isNew ? (instance ? "New composite instance" : "New composite") : draft.name || "Composite" }}</h2>
+      <h2>{{ isNew ? (instance ? "New custom connection instance" : "New custom connection") : draft.name || "Custom connection" }}</h2>
       <p class="muted">
         A connection made of others: its state, actions and events are what you give it, so a page or a flow can treat
         "Camera A" as one thing.
       </p>
       <div class="row">
         <div class="field">
-          <label for="composite-name">Name<span class="required">*</span></label>
+          <label for="custom-connection-name">Name<span class="required">*</span></label>
           <input
-            id="composite-name"
+            id="custom-connection-name"
             v-model="draft.name"
             autocomplete="off"
           >
@@ -207,9 +207,9 @@ async function detach() {
           >{{ p.message }}</small>
         </div>
         <div class="field">
-          <label for="composite-alias">Alias<span class="required">*</span></label>
+          <label for="custom-connection-alias">Alias<span class="required">*</span></label>
           <input
-            id="composite-alias"
+            id="custom-connection-alias"
             v-model="draft.alias"
             class="mono"
             spellcheck="false"
@@ -238,7 +238,7 @@ async function detach() {
         v-model:template="draft.template"
         v-model:params="draft.bindings"
         v-model:each="draft.forEach"
-        kind="composite"
+        kind="customConnection"
         :templates="templates"
         :home="home"
         :problems="problems"
@@ -253,7 +253,7 @@ async function detach() {
         <h3>Params</h3>
         <ParamDefsEditor
           v-model="draft.params"
-          kind="composite"
+          kind="customConnection"
           :problems="problems"
           :self-id="draft.id"
         />
@@ -346,7 +346,7 @@ async function detach() {
       <section class="panel">
         <h3>Actions</h3>
         <p class="muted">
-          Each runs a flow the composite owns: one action passed on to a connection, edited here, or a flow with
+          Each runs a flow the custom connection owns: one action passed on to a connection, edited here, or a flow with
           more steps. Its steps read the action's params as <code>input</code>.
         </p>
         <ul class="list">
@@ -378,8 +378,8 @@ async function detach() {
               </button>
             </div>
             <ActionFlow
-              :composite="draft.id"
-              :composite-name="draft.name"
+              :custom-connection="draft.id"
+              :custom-connection-name="draft.name"
               :action="a.id"
               :params="a.params"
               :result="a.result"
@@ -518,7 +518,7 @@ async function detach() {
         <OwnedFlows
           :owner="draft.id"
           :owner-name="draft.name"
-          kind="composite"
+          kind="customConnection"
         />
       </section>
 
@@ -546,7 +546,7 @@ async function detach() {
         </p>
         <a
           class="button secondary"
-          :href="hrefOf({ tab: 'composites', composite: 'new-instance' })"
+          :href="hrefOf({ tab: 'custom-connections', customConnection: 'new-instance' })"
         >New instance</a>
       </section>
     </template>
@@ -590,7 +590,7 @@ async function detach() {
 </template>
 
 <style scoped>
-.composite-editor {
+.custom-connection-editor {
   display: grid;
   gap: 1rem;
 }

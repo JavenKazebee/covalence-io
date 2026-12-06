@@ -19,7 +19,7 @@ Users build bigger things out of smaller ones, and reuse them by giving them par
 
 **Markers.** Everything here is built ([M9](../milestones/m9-composition.md)), unless marked **(Later)**, except: lists inside a shown instance's items, owned flow instances, a plugin component's inline owned flows, and batches as one op with one undo, which wait for the project op log ([state spec §2.3](state-and-event-log.md)).
 
-**(M11)** marks what [M11](../milestones/m11-one-interface.md) proposes, which isn't built: the rename from *composite* (§6), state as cells keyed by path (§6.1), parts (§6.8), a component's own state, events and actions (§7.5), and every kind as a target.
+**(M11)** marks what [M11](../milestones/m11-one-interface.md) proposes, which isn't built: state as cells keyed by path (§6.1), parts (§6.8), a component's own state, events and actions (§7.5), and every kind as a target.
 
 
 ---
@@ -209,7 +209,7 @@ type ForEach = (
 
 ## 6. Custom connections
 
-**(M11) Renamed from *composite*** ([§11.20](#1120-composites-are-called-custom-connections-m11)). What's built still uses the old names: the entity `composite` at `/composites`, plugin `core.composite`, and the types `Composite`, `CompositeAction` and `CompositeEvent`. The last two become `DeclaredAction` and `DeclaredEvent`, as components declare them too (§7.5).
+Once called a *composite* ([§11.20](#1120-composites-are-called-custom-connections)).
 
 A **custom connection** is a connection whose definition is a project entity, not a plugin. It has an alias, state, actions and events like any other connection, so nothing downstream knows it isn't a plugin's. A **custom connection template** is also the project's own contract for a kind of thing: a component, binding or flow constrained to it works with every instance, whatever devices each one binds (§6.5).
 
@@ -745,7 +745,7 @@ Why composition works this way, and what was rejected. Keep these notes when the
 ### 11.17 What a custom connection action does is a flow
 - **Decided:** every custom connection action runs a flow its custom connection owns (§6.2). One that only passes on to another target is a one-action flow, edited as one action, as a key's press is (§11.14).
 - **Why:** `forward` was a one-step flow with its own shape, validation and editor, and no run, so `why` on a forwarded action had one hop fewer than on a flow action, and turning "recall the preset" into "recall, wait, open the iris" meant rewriting it. Keys already chose a flow for one action. With one shape there's one editor, and every custom connection action has a run, a status and a concurrency mode, so checks, branches per make, waits and retries are steps added to a flow that's already there.
-- **Cost:** a run per call, journaled as `run.started`, a step and `run.finished`. A sink driving a custom connection action at its default 20 ms rate limit makes 50 runs a second. Measured end to end (`composite_sink_load` in covalence-server), each run takes about 4 ms, runs keep up over 10 minutes, and a key still redraws in about 4 ms. The real cost is the store: a run adds about 6 stored rows to each call, so the sink writes about 700 rows a second where `forward` wrote 440, until inputs are batched (state spec §2.4).
+- **Cost:** a run per call, journaled as `run.started`, a step and `run.finished`. A sink driving a custom connection action at its default 20 ms rate limit makes 50 runs a second. Measured end to end (`custom_connection_sink_load` in covalence-server), each run takes about 4 ms, runs keep up over 10 minutes, and a key still redraws in about 4 ms. The real cost is the store: a run adds about 6 stored rows to each call, so the sink writes about 700 rows a second where `forward` wrote 440, until inputs are batched (state spec §2.4).
 - **Rejected:**
   - *Keeping `forward` beside flows:* two ways to say what an action does, chosen by how many steps it has today.
   - *A flow with no journaled run for one-action flows:* a flow that journals differently by its length, which is the second shape again.
@@ -768,8 +768,8 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *Parts as stored entities pointing at their container:* the shape §11.8 rejected for bindings and placements.
   - *Passing a part's actions through:* the container's shape would change with what its parts are (§6.5).
 
-### 11.20 Composites are called custom connections (M11)
-- **Decided:** what was a *composite* is a **custom connection**: a connection the user makes, beside a plugin's. The entity becomes `custom_connection` at `/custom-connections`, its plugin `core.custom`, and its action and event types `DeclaredAction` and `DeclaredEvent`, as components declare them too. Projects saved with `composite` don't load, as nobody runs Covalence yet.
+### 11.20 Composites are called custom connections
+- **Decided:** what was a *composite* is a **custom connection**: a connection the user makes, beside a plugin's. The entity becomes `custom_connection` at `/custom-connections`, its plugin `core.custom`, and its action and event types `DeclaredAction` and `DeclaredEvent`, as components declare them too. Nothing saved as `composite` is loaded, as nobody runs Covalence yet.
 - **Why:** users look for it with the connections, and "composite" said how it's made rather than what it is: one more term to learn for a connection.
 - **Rejected:**
   - *Keeping "composite":* a word of its own for something used exactly as a connection.

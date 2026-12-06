@@ -207,7 +207,7 @@
         info = id === undefined ? undefined : conns[id];
       }
       if (info === undefined) return nowhere;
-      // A composite's item has its state under its instance's (composition spec §6.4).
+      // A custom connection's item has its state under its instance's (composition spec §6.4).
       const at = info.at;
       const state =
         at === undefined

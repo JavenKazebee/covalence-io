@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted } from "vue";
-import CompositeEditor from "../components/CompositeEditor.vue";
+import CustomConnectionEditor from "../components/CustomConnectionEditor.vue";
 import { isAbstract } from "../compose/model";
-import type { Composite } from "../composites/model";
+import type { CustomConnection } from "../custom-connections/model";
 import { useLiveState } from "../live/useLiveState";
 import { hrefOf } from "../nav";
 import { useCatalogStore } from "../stores/catalog";
@@ -10,8 +10,8 @@ import { useComposeStore } from "../stores/compose";
 import { useFlowsStore } from "../stores/flows";
 import { useSurfacesStore } from "../stores/surfaces";
 
-/** Composite connections (composition spec §6): templates, instances and plain ones. */
-defineProps<{ composite?: string }>();
+/** Custom connections (composition spec §6): templates, instances and plain ones. */
+defineProps<{ customConnection?: string }>();
 
 const compose = useComposeStore();
 const catalog = useCatalogStore();
@@ -22,38 +22,38 @@ onMounted(() => void Promise.all([compose.refresh(), catalog.refresh(), flows.re
 const live = useLiveState("sys.connections");
 const connected = (id: string) => live.leaves.value.find((l) => l.path === `sys.connections.${id}.connected`)?.value;
 
-function what(c: Composite): string {
-  if (c.template !== undefined) return `Instance of ${compose.compositeName(c.template)}${c.forEach ? ", one per item" : ""}`;
+function what(c: CustomConnection): string {
+  if (c.template !== undefined) return `Instance of ${compose.customConnectionName(c.template)}${c.forEach ? ", one per item" : ""}`;
   const params = c.params as Record<string, never> | undefined;
-  if (params === undefined || Object.keys(params).length === 0) return "Composite";
+  if (params === undefined || Object.keys(params).length === 0) return "CustomConnection";
   return isAbstract(params) ? "Template, used through instances" : "Template";
 }
-const rows = computed(() => compose.composites.map((c) => ({ c, what: what(c), on: connected(c.id) })));
+const rows = computed(() => compose.customConnections.map((c) => ({ c, what: what(c), on: connected(c.id) })));
 </script>
 
 <template>
-  <CompositeEditor
-    v-if="composite !== undefined"
-    :id="composite"
+  <CustomConnectionEditor
+    v-if="customConnection !== undefined"
+    :id="customConnection"
   />
   <section
     v-else
     class="panel"
   >
     <div class="row list-head">
-      <h2>Composites</h2>
+      <h2>Custom connections</h2>
       <span class="spacer" />
       <a
         class="button"
-        :href="hrefOf({ tab: 'composites', composite: 'new' })"
-      >New composite</a>
+        :href="hrefOf({ tab: 'custom-connections', customConnection: 'new' })"
+      >New custom connection</a>
       <a
         class="button secondary"
-        :href="hrefOf({ tab: 'composites', composite: 'new-instance' })"
+        :href="hrefOf({ tab: 'custom-connections', customConnection: 'new-instance' })"
       >New instance</a>
     </div>
     <p class="muted">
-      A composite is a connection built from others: "Camera A" out of a PTZ head, a switcher's tally and a recorder. A
+      A custom connection is a connection built from others: "Camera A" out of a PTZ head, a switcher's tally and a recorder. A
       template with params is a kind of thing; each instance binds its own devices.
     </p>
     <p
@@ -63,14 +63,14 @@ const rows = computed(() => compose.composites.map((c) => ({ c, what: what(c), o
       {{ compose.error }}
     </p>
     <p
-      v-else-if="compose.loaded && compose.composites.length === 0"
+      v-else-if="compose.loaded && compose.customConnections.length === 0"
       class="muted"
     >
-      No composites yet.
+      No custom connections yet.
     </p>
     <table
       v-else
-      data-testid="composites"
+      data-testid="custom-connections"
     >
       <thead>
         <tr>
@@ -84,10 +84,10 @@ const rows = computed(() => compose.composites.map((c) => ({ c, what: what(c), o
         <tr
           v-for="{ c, what: w, on } in rows"
           :key="c.id"
-          :data-composite="c.alias"
+          :data-custom-connection="c.alias"
         >
           <td>
-            <a :href="hrefOf({ tab: 'composites', composite: c.id })">{{ c.name }}</a>
+            <a :href="hrefOf({ tab: 'custom-connections', customConnection: c.id })">{{ c.name }}</a>
           </td>
           <td class="mono">
             {{ c.alias }}
