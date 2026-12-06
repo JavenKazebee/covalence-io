@@ -133,14 +133,17 @@ fn native_steps_are_much_cheaper_than_sandboxed_ones() {
     assert!(sandboxed < Duration::from_millis(50), "{sandboxed:?}");
 }
 
+/// bindings §5: a helper is a cell, `{value, scope?, to?, journal?}`, named
+/// by its key.
 #[test]
-fn helpers_on_a_binding_round_trip_and_must_be_reducers() {
+fn helpers_on_a_binding_are_cells_named_by_their_keys() {
     let json = json!({
         "id": "b1", "control": "k3", "props": {},
         "helpers": {
-            "latched": { "use": "toggle", "as": "on" },
-            "vol": { "use": "position", "max": 100, "holdoff": "300ms",
-                     "follow": { "ref": { "conn": "c1", "path": ["volume"] } },
+            "big": { "value": { "expr": "vh.volume > 50" } },
+            "on": { "value": { "use": "toggle" } },
+            "vol": { "value": { "use": "position", "max": 100, "holdoff": "300ms",
+                                "follow": { "ref": { "conn": "c1", "path": ["volume"] } } },
                      "to": [{ "action": { "target": "c1", "action": "setVolume", "param": "level" } }],
                      "journal": { "sampled": "100ms" } }
         }
@@ -149,14 +152,26 @@ fn helpers_on_a_binding_round_trip_and_must_be_reducers() {
     assert_eq!(serde_json::to_value(&b).unwrap(), json);
     let cells = b.helper_cells("cams");
     let homes: Vec<String> = cells.iter().map(|c| format!("{:?}", c.home.path)).collect();
-    assert_eq!(cells.len(), 2);
-    assert!(homes[0].contains("\"on\""), "{homes:?}");
-    assert!(cells[1].control.as_ref().unwrap().input);
+    assert_eq!(cells.len(), 3);
+    assert!(
+        homes[0].contains("\"big\"") && homes[1].contains("\"on\""),
+        "{homes:?}"
+    );
+    // A stateless source is a computed value at the control.
+    assert!(matches!(
+        cells[0].source,
+        covalence_core::source::Source::Expr { .. }
+    ));
+    assert!(!cells[0].control.as_ref().unwrap().input);
+    assert!(cells[2].control.as_ref().unwrap().input);
 
     for bad in [
-        json!({ "id": "b", "control": "k", "helpers": { "x": { "use": "not", "input": true } } }),
-        json!({ "id": "b", "control": "k", "helpers": { "x": { "as": "y" } } }),
-        json!({ "id": "b", "control": "k", "helpers": { "x": { "use": "toggle", "scope": "room" } } }),
+        // The shapes before a helper was a cell.
+        json!({ "id": "b", "control": "k", "helpers": { "x": { "use": "toggle" } } }),
+        json!({ "id": "b", "control": "k", "helpers": { "x": { "value": { "use": "toggle" }, "as": "y" } } }),
+        json!({ "id": "b", "control": "k", "helpers": { "x": { "value": { "use": "toggle" }, "max": 3 } } }),
+        json!({ "id": "b", "control": "k", "helpers": { "x": { "value": { "use": "toggle" }, "scope": "room" } } }),
+        json!({ "id": "b", "control": "k", "helpers": { "x": {} } }),
     ] {
         assert!(common::placed(&bad).is_err(), "{bad} parsed");
     }

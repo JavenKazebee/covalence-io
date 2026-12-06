@@ -12,7 +12,7 @@ use covalence_protocol::state::{Path, PathSegment};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use crate::dataflow::{CellDef, JournalMode, Sink};
+use crate::dataflow::{CellDef, Sink};
 use crate::expr::Evaluator;
 use crate::flow::{Code, Duration, Problem, Report};
 use crate::source::{Part, Ref, Root, Source};
@@ -92,10 +92,7 @@ impl Variable {
     pub fn cell(&self) -> Option<CellDef> {
         let source = self.value.clone()?;
         Some(CellDef {
-            journal: match &self.journal {
-                Some(Journaling::Sampled { sampled }) => JournalMode::Sampled(sampled.get()),
-                _ => JournalMode::Full,
-            },
+            journal: crate::dataflow::journal_mode(self.journal.as_ref()),
             to: self.to.clone(),
             ..CellDef::new(self.cell_id(), self.home(), source)
         })

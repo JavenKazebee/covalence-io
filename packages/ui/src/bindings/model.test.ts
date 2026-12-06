@@ -64,7 +64,7 @@ describe("binding model", () => {
       id: "b",
       control: "f0",
       props: { value: { ref: { conn: VH, path: ["level"] } }, label: "Vol" },
-      helpers: { level: { use: "absolute", follow: { ref: { conn: VH, path: ["level"] } } } },
+      helpers: { level: { value: { use: "absolute", follow: { ref: { conn: VH, path: ["level"] } } } } },
       gestures: { longAfter: "800ms" },
     };
     const sent = fromDraft(toDraft(binding));
@@ -72,7 +72,7 @@ describe("binding model", () => {
     expect(Object.keys(sent.props)).toEqual(["label", "value"]);
     expect(isEmpty({ ...sent, props: {} })).toBe(false);
     expect(helperPath("cams", "f0", "level", binding.helpers!.level!)).toBe("component.cams.controls.f0.level");
-    expect(helperPath("cams", "f0", "level", { use: "toggle", scope: "surface", as: "on" }, "deck")).toBe(
+    expect(helperPath("cams", "f0", "on", { value: { use: "toggle" }, scope: "surface" }, "deck")).toBe(
       "surface.deck.controls.f0.helpers.on",
     );
   });

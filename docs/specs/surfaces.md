@@ -14,9 +14,9 @@ A device is a surface when it has controls the core interprets or renders for. A
 
 Shapes use TypeScript notation. The source of truth is the Rust types in `covalence-core` ([overview: project entities](overview.md#project-entities-are-rust-types)).
 
-**Markers.** Unmarked rules are implemented (M5 Phases 1–4). **(Now)** is the reshaping in [M5 Phase 5](../milestones/m5-surfaces-and-bindings.md), which replaced pages, the `k`-grid, `input.raw` and the `gesture` shapes; it's implemented too. **(M6)** to **(M9)** name the milestone that implements a rule: [M6](../milestones/m6-primitives.md) (sources, selectors, event triggers, core actions), [M7](../milestones/m7-surfaces-from-plugins.md) (hardware surfaces), [M8](../milestones/m8-dataflow.md) (helpers as reducers, layer resolution), [M9](../milestones/m9-composition.md) (templates and components). **(M10)** is [M10](../milestones/m10-one-interface.md), not built: surfaces made of surfaces (§1), and a surface's own actions. **(Later)** has no milestone yet.
+**Markers.** Unmarked rules are implemented (M5 Phases 1–4). **(Now)** is the reshaping in [M5 Phase 5](../milestones/m5-surfaces-and-bindings.md), which replaced pages, the `k`-grid, `input.raw` and the `gesture` shapes; it's implemented too. **(M6)** to **(M8)** name the milestone that implements a rule: [M6](../milestones/m6-primitives.md) (sources, selectors, event triggers, core actions), [M7](../milestones/m7-surfaces-from-plugins.md) (hardware surfaces), [M8](../milestones/m8-dataflow.md) (helpers as reducers, layer resolution). [M9](../milestones/m9-composition.md)'s templates and components are unmarked, as built. **(Later)** has no milestone yet.
 
-**(M9) Layers became components.** M5 and M8 built `layer` and `control_binding` entities; they're components shown on surfaces now, with their bindings embedded ([composition §7.4](composition.md#74-what-components-replace) lists each rename). The rules of resolution, cascading, fit and navigation are what M8 built for layers.
+**Layers became components.** M5 and M8 built `layer` and `control_binding` entities; they're components shown on surfaces now, with their bindings embedded ([composition §7.4](composition.md#74-what-components-replace) lists each rename). The rules of resolution, cascading, fit and navigation are what M8 built for layers.
 
 Values that may follow state are `Source`s, and sets of controls are `Selector`s, as defined in the [dataflow spec](dataflow.md) §1–§2.
 
@@ -38,9 +38,6 @@ interface Surface {               // project entity `surface`
     faders?: number;              // 0–4, default 0
     motor?: boolean;              // whether the faders' level moves them; default true
   };
-  members?: {                     // (M10) a surface made of others; then no model, serial or provider
-    [slug: string]: { surface: string; offset: { x: number; y: number } };
-  };
 }
 
 // A shown component: composition §7, with `show` (composition §7.3):
@@ -52,7 +49,7 @@ interface Surface {               // project entity `surface`
 //   parent?: string;               (Later) the tree preset, §5.3
 // and `controls: ControlSpec[]`, the surface controls it covers (M5: `layout`; (Later) a Selector<ControlId>).
 
-interface SurfaceGroup {          // (Later) project entity `surface_group`; (M10) replaced by a surface with `members`
+interface SurfaceGroup {          // (Later) project entity `surface_group`
   id: string; name: string; slug: string;
   members: { surface: string; offset: { x: number; y: number } }[];
 }
@@ -65,12 +62,6 @@ interface SurfaceGroup {          // (Later) project entity `surface_group`; (M1
 - **A shown component is independent of surfaces.** The same component can control controls on several surfaces at once, and its bindings are evaluated once for all of them.
 - **(Now) A shown component lists its controls,** by the surface's control IDs: unique, at most 256 (composition §7.1). The editor's "New page" for a surface copies that surface's controls with their capabilities.
 - **(Later) A surface group** places several surfaces on one canvas, each offset into the group's coordinates, so they work as one wide device. A component `on` a group covers its controls by region, or by qualified ID `<surface slug>/<control id>`.
-- **(M10) A surface made of surfaces** replaces the group entity ([§11.5](#115-a-surface-made-of-surfaces-m10)). A surface with `members` has no device of its own: its controls are its members', with IDs qualified by the member's slug (`left/k3`) and placed at the member's `at` plus its `offset`, so regions and neighbours (§2) run across the seam.
-  - **Members are surfaces by reference,** not instances: each is still a surface of its own, and can be a member of several. Members can have members; a surface that reaches itself is `cycle`, and nesting stops at 16 (`tooDeep`).
-  - **Input stays at the member's paths,** `surface.<member>.controls.k3`, and happens once. A trigger or a component on the made surface's `left/k3` hears it there; the made surface's `controls` are a view of its members', not a copy.
-  - **On a member's control, components shown on the member and on every surface it's part of are all candidates,** decided by the usual rule (§5.2): level, rank, recency. A strip shown `over` the wide surface sits over each deck's pages.
-  - **It has navigation groups of its own,** at `surface.<slug>.current.<group>`, and its own `startComponent`. Navigating it doesn't navigate its members.
-  - **It's attached while any member is,** and a control whose member isn't attached is dark, as on a detached surface. `inject` on `left/k3` is the member's; `setBrightness` sets each member's.
 - **(M7) `provider`** ties a surface to the connection whose device it is. It's set by the attach, and a surface whose provider is deleted is kept, detached.
 
 ---
@@ -142,12 +133,12 @@ type OutputKind = OutputCap["kind"];
 | `surface.<slug>.controls.<id>.requested.<output>` | the output's value | **(M8)** The core: what it last sent to a `led`, `level` or `text` output (§4.4), with `cause` → the latest change among what the binding read. `requested.level` is implemented |
 | `surface.<slug>.controls.<id>.helpers.<name>` | a helper's value | **(M8)** A helper with `scope: "surface"` (§4.3) |
 | `component.<slug>.controls.<id>.<name>` | a helper's value | **(M8)** A helper on a shown component's binding (§4.3) (M8: `layer.<slug>…`) |
-| `component.<slug>.params.<name>` | a parameter | **(M9)** An instance's or a template's parameter (composition §1) |
-| `component.<slug>.flows.<flow>` | owned flow status | **(M9)** A flow the component owns, per instance (composition §2) |
-| `component.<slug>.items[<key>]` | a per-item instance | **(M9)** A shown component with `forEach`: each item's params, cells and flows (composition §4) |
-| `component.<slug>.parts.<child>` | a child | **(M9)** Its params, its helpers' cells, its children and its flows' status (composition §8) |
+| `component.<slug>.params.<name>` | a parameter | An instance's or a template's parameter (composition §1) |
+| `component.<slug>.flows.<flow>` | owned flow status | A flow the component owns, per instance (composition §2) |
+| `component.<slug>.items[<key>]` | a per-item instance | A shown component with `forEach`: each item's params, cells and flows (composition §4) |
+| `component.<slug>.parts.<child>` | a child | Its params, its helpers' cells, its children and its flows' status (composition §8) |
 
-- `surface` and `component` are reserved roots: a connection alias can't be either (state spec §1.1). **(M9)** `component` replaces the `layer` root, which replaced M5's `page`.
+- `surface` and `component` are reserved roots: a connection alias can't be either (state spec §1.1). `component` replaces the `layer` root, which replaced M5's `page`.
 - **(M6) The `core` connection's actions name a surface by ID,** in their `surface` parameter: `navigate`, `inject` ([core actions §2](core-actions.md)).
 - Surface state is held while the surface is detached, with `connected: false`, so a binding that shows a surface's current page keeps working. Input state is the exception (§4.1).
 - **Control IDs that aren't state segments** (`pad.36`) use bracket syntax in text paths: `surface.mixer.controls["pad.36"].pressed` (state spec §1.1).
@@ -181,7 +172,7 @@ type OutputKind = OutputCap["kind"];
 ### 4.2 Events
 
 **(Now)** Each input patch also gives **edge events**, journaled as `input.event` with `cause` → the patch, replacing M5's `input.gesture`. **(M6)** They're addressed at the control, `surface.<slug>.controls.<id>:press`, and journaled as `event` with `surface`, `component` and `control` as context ([dataflow §10.2](dataflow.md#102-events-are-addressed-by-state-path), dataflow §3). `delta` and `value` are in the payload.
-- **Each event carries `component`:** the shown component that controlled the control when the input arrived (§5.2), and **(M9)** `instance`, the chain down to the child whose control it is (composition §7.2).
+- **Each event carries `component`:** the shown component that controlled the control when the input arrived (§5.2), and `instance`, the chain down to the child whose control it is (composition §7.2).
 - **A timed `long` or `hold`** has `cause` → the patch for the `down` it follows, and carries the component that controlled the control at that `down`.
 
 | Event | Fires | Notes |
@@ -229,7 +220,7 @@ A **helper** builds on a control's input to give derived state, events, or both.
 - **Events** from a helper (a `toggle`'s `on` and `off`, a `select`'s `select`, a `script`'s own) happen at its cell, `component.<slug>.controls.<id>.<name>:on`, and match event triggers on `{component, controls}` with the helper's event name. A surface-scoped helper's events also carry its surface, so they match `{surface, controls}` too.
 - **Options are `Source`s,** so a step, a bound or a list can follow state.
 - **`follow`, `holdoff` and `pickup`** are as in dataflow §4.3.
-- **Helpers run in the core,** as sandboxed transform definitions (dataflow §4.4). A plugin can suggest defaults for a control (`ControlDef.suggest`, plugin protocol §8), and **(M9)** ship transforms of its own, which also run in the core.
+- **Helpers run in the core,** as sandboxed transform definitions (dataflow §4.4). A plugin can suggest defaults for a control (`ControlDef.suggest`, plugin protocol §8), and ship transforms of its own, which also run in the core.
 
 ### 4.4 Reported and requested values (M8)
 
@@ -326,8 +317,8 @@ type When =
 | **Always on** | `when: {always: true}`, usually `level: under` | A strip that shows wherever nothing else covers it |
 
 - **The editor's "Shown as"** picks one of these, or "not shown" for a component used only inside others, and names the component by it. `level`, `cascade`, `rank` and the raw `when` are under "Advanced".
-- **Navigation** is an API call (§9) and **(M6)** the `core` action `navigate` ([core actions §3.1](core-actions.md)), **(M10)** the surface's own `navigate` action. Each group keeps a short history for **(Later)** `back`.
-- **(M9) Parameters** (composition §1) are readable as `params` by the component's own bindings, helpers, `show` fields and owned flows. The tree preset doesn't pass them to descendants: a component that needs one declares its own and binds it ([composition §11.1](composition.md#111-reuse-is-by-parameters-never-by-copying-or-overriding)).
+- **Navigation** is an API call (§9) and **(M6)** the `core` action `navigate` ([core actions §3.1](core-actions.md)). Each group keeps a short history for **(Later)** `back`.
+- **Parameters** (composition §1) are readable as `params` by the component's own bindings, helpers, `show` fields and owned flows. The tree preset doesn't pass them to descendants: a component that needs one declares its own and binds it ([composition §11.1](composition.md#111-reuse-is-by-parameters-never-by-copying-or-overriding)).
 
 ### 5.4 Fit
 
@@ -338,7 +329,7 @@ type When =
 
 ---
 
-## 6. Lists over controls (M9)
+## 6. Lists over controls
 
 Control groups, planned here, are replaced by a **child with `forEach`** ([composition §8.2](composition.md#82-one-child-per-item)): a live list spread over a set of a component's controls, one item per control, with `item`, `index` and `key` in its params and in `trigger`, and `overflow: "scroll"` keeping an offset at `<home>.parts.<slug>.offset`. Nothing is saved per item.
 
@@ -356,14 +347,14 @@ Flows can start from a control in two ways (flows §1.1). **A control's binding 
 // The control forms of EventSource:
   | { component: string; controls?: Selector<ControlId> }  // that component's controls, wherever it's shown or used (M8: `layer`)
   | { surface: string; controls?: Selector<ControlId> }    // whatever component controls them
-  | { controls: Selector<ControlId> }                      // (M9) in a flow a component owns: its controls (composition §2)
+  | { controls: Selector<ControlId> }                      // in a flow a component owns: its controls (composition §2)
   | { path: Selector<Ref> }                                // any control by path: {match: "surface.*.controls.*"}
 ```
 
-- **Migration (M6).** `{kind: "control", control: {layer, control}, event}` becomes `{kind: "event", from: {layer, controls: control}, event}`. Stored flows are migrated when M6 loads them. **(M9)** `{layer}` becomes `{component}`, and `{slot}` and `{group}` aren't needed (composition §7.4).
-- `event` is one of the events in §4.2, or a helper's. A `{component}` source matches **on any surface where that component had the control** when the input arrived: as the shown component, or **(M9)** as a child of one, so one trigger on "Tally key" covers every tally key. `component` is an ID; the editor shows its name.
+- **Migration (M6).** `{kind: "control", control: {layer, control}, event}` becomes `{kind: "event", from: {layer, controls: control}, event}`. Stored flows are migrated when M6 loads them. `{layer}` becomes `{component}`, and `{slot}` and `{group}` aren't needed (composition §7.4).
+- `event` is one of the events in §4.2, or a helper's. A `{component}` source matches **on any surface where that component had the control** when the input arrived: as the shown component, or as a child of one, so one trigger on "Tally key" covers every tally key. `component` is an ID; the editor shows its name.
 - **`controls` is a selector** over the component's own controls, so one trigger covers a region, every encoder (`{has: {inputs: ["relative"]}}`) or a list. Absent, it's every control of the component.
-- **The `trigger` payload** is the event payload of dataflow §3.1: `{path, event, payload, surface, component?, control, instance?}`, with `delta` and `value` in `payload`, plus **(M9)** `item`, `index` and `key` for a control of a repeated child. `surface` and `component` are entity IDs.
+- **The `trigger` payload** is the event payload of dataflow §3.1: `{path, event, payload, surface, component?, control, instance?}`, with `delta` and `value` in `payload`, plus `item`, `index` and `key` for a control of a repeated child. `surface` and `component` are entity IDs.
 - `trigger.matched` has `cause` → the control's `event` entry and the surface as its origin, so `why` on an action reaches the input's patch.
 - **Validation:**
   - The component must exist (`unknownComponent`; M8: `unknownLayer`), and every control the selector names must be one of its listed controls (`unknownControl`).
@@ -414,7 +405,7 @@ The browser's virtual deck is a surface like any other ([§11.1](#111-surfaces-a
 
 ## 9. HTTP API
 
-Surfaces and components have the same routes and answers as flows (flow spec §9): `POST` creates and assigns the ID, `PUT /{id}` replaces, each answers `{surface | component, warnings}` or `422 {errors, warnings}`, and a missing slug is derived from the name. **(M9)** `/components` replaces M8's `/layers` and `/control-bindings`: a binding is saved with its component.
+Surfaces and components have the same routes and answers as flows (flow spec §9): `POST` creates and assigns the ID, `PUT /{id}` replaces, each answers `{surface | component, warnings}` or `422 {errors, warnings}`, and a missing slug is derived from the name. `/components` replaces M8's `/layers` and `/control-bindings`: a binding is saved with its component.
 
 | Method | Path | |
 |---|---|---|
@@ -459,7 +450,7 @@ Surfaces and components have the same routes and answers as flows (flow spec §9
 Why surfaces and showing components are this way, and what was rejected. Keep these notes when the sections above change.
 
 ### 11.1 Surfaces are core entities, independent of transport
-- **Decided:** `surface` and **(M9)** `component` (M5: `page`, M8: `layer`) are project entities, with slugs for their state keys as flows have. A surface entity exists before its device attaches. The core's surface module doesn't know its transport: a transport attaches a surface with its controls, feeds it input and receives outputs. The web surface is one transport, over its own WebSocket `/surface/{id}` carrying the §8 messages as JSON with base64 images, one socket per surface, the socket closing being the detach. The plugin host is another (plugin protocol §8).
+- **Decided:** `surface` and `component` (M5: `page`, M8: `layer`) are project entities, with slugs for their state keys as flows have. A surface entity exists before its device attaches. The core's surface module doesn't know its transport: a transport attaches a surface with its controls, feeds it input and receives outputs. The web surface is one transport, over its own WebSocket `/surface/{id}` carrying the §8 messages as JSON with base64 images, one socket per surface, the socket closing being the detach. The plugin host is another (plugin protocol §8).
 - **Why:** the browser deck runs the same core path as a hardware deck (attach, controls, input with device timestamps, rendered images), so what it shows is what a deck would show. A press reaches the core in one hop, with no batching. Base64 over JSON costs a third more bytes, which doesn't matter for 15 keys on a LAN.
 - **Rejected:**
   - *Surfaces over `/ws`:* `/ws` coalesces and batches for the editor, speaks a different protocol, and a kiosk deck needs none of its feed.
@@ -520,11 +511,3 @@ Why surfaces and showing components are this way, and what was rejected. Keep th
   - *A second fixed virtual console model:* every new mix of controls would need another.
   - *Gesture timing as literals only:* a "novice mode" with slower double-presses would mean editing every binding.
   - *Surface helpers that reset when their component leaves:* toggles forgetting themselves on every page change.
-
-### 11.5 A surface made of surfaces (M10)
-- **Decided:** a surface can have `members`, other surfaces by reference with an offset each, and then works as one wide surface wherever a surface does: shown components `on` it, a navigation target, a `startComponent`, the editor's canvas (§1). Input stays at the member, and components shown on the member and on the made surface compete by the usual rule.
-- **Why:** one interface for every kind ([overview: Foundations](overview.md#one-interface-for-every-kind-m10-1)): a surface has things inside it, as a component and a custom connection do. A group used as one device should be one wherever a surface is, and as a surface it's already a target, a selector's pick and a place to show things, with nothing new to learn.
-- **Rejected:**
-  - *The `surface_group` entity planned before:* a second kind beside surfaces for something used exactly as one, with its own target form, selector and editor.
-  - *Copying members' controls into the made surface:* each press would happen twice, at two paths.
-  - *Members as instances of a surface template:* surfaces are hardware with an identity, not reusable bodies, so there's nothing to bind.

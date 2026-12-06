@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { compositeFromDraft, compositeToDraft, stateLeaves, stateTree, type Composite } from "./model";
+import { type Flow } from "../flows/model";
+import {
+  compositeFromDraft,
+  compositeToDraft,
+  fitPassOn,
+  isPassOn,
+  newActionDraft,
+  newPassOnDraft,
+  stateLeaves,
+  stateTree,
+  type Composite,
+} from "./model";
 
 const camera: Composite = {
   id: "C",
@@ -16,7 +27,7 @@ const camera: Composite = {
   actions: {
     recallPreset: {
       params: { type: "object", properties: { preset: { type: "integer" } } },
-      forward: { target: { ref: { scope: "params", path: ["ptz"] } } as never, action: "recallPreset", params: { preset: { expr: "input.preset" } } },
+      flow: "R",
     },
     takeLive: { params: { type: "object" }, flow: "F" },
   },
@@ -46,6 +57,13 @@ describe("composite drafts", () => {
     expect(compositeFromDraft(compositeToDraft(inst), true)).toEqual({ ok: true, composite: inst });
   });
 
+  it("leaves out an action until it has a flow", () => {
+    const d = compositeToDraft(camera);
+    d.actions.push(newActionDraft("zoom"));
+    const result = compositeFromDraft(d, false);
+    expect(result.ok && Object.keys(result.composite.actions ?? {})).toEqual(["recallPreset", "takeLive"]);
+  });
+
   it("refuses a bad schema or state path by its field", () => {
     const d = compositeToDraft(camera);
     d.actions[0]!.params = "{";
@@ -53,5 +71,39 @@ describe("composite drafts", () => {
     const result = compositeFromDraft(d, false);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(Object.keys(result.errors).length).toBe(2);
+  });
+});
+
+describe("actions that pass on", () => {
+  const flow = (fields: Partial<Flow>): Flow => ({
+    id: "R",
+    name: "Recall",
+    slug: "recall",
+    enabled: true,
+    owner: "C",
+    triggers: [{ kind: "action" }],
+    concurrency: "queue",
+    body: [{ id: "pass", kind: "action", target: { conn: "vh" }, action: "route", params: {} }],
+    ...fields,
+  });
+
+  it("are one action step, with at most a stop, on an action trigger", () => {
+    expect(isPassOn(flow({}), "C")).toBe(true);
+    expect(isPassOn(flow({ body: [...flow({}).body, { id: "done", kind: "stop" }] }), "C")).toBe(true);
+    expect(isPassOn(flow({}), "other")).toBe(false);
+    expect(isPassOn(flow({ body: [...flow({}).body, { id: "w", kind: "wait", for: "1s" }] }), "C")).toBe(false);
+    expect(isPassOn(flow({ triggers: [{ kind: "api" }] }), "C")).toBe(false);
+  });
+
+  it("take the action's params as inputs and hand back its result", () => {
+    const params = { type: "object" as const, properties: { preset: { type: "integer" as const } }, required: ["preset"] };
+    const plain = fitPassOn(newPassOnDraft("C", "Recall"), params, undefined);
+    expect(plain.inputs).toEqual({ preset: { type: "integer", required: true } });
+    expect(plain.body.map((s) => s.kind)).toEqual(["action"]);
+    const result = { type: "object" as const, properties: { routed: { type: "integer" as const } } };
+    const handed = fitPassOn(plain, params, result);
+    expect(handed.outputs).toEqual({ routed: { type: "integer" } });
+    expect(handed.body.map((s) => s.kind)).toEqual(["action", "stop"]);
+    expect(handed.body[1]!.outputs).toEqual({ routed: { expr: "steps.pass.result.routed" } });
   });
 });

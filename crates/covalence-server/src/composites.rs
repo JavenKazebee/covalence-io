@@ -5,8 +5,7 @@
 //! is a state root like a connection's: its params and state are cells
 //! under it, and `connected` is a cell at `sys.connections.<id>`. Its
 //! actions come to [`App::invoke_composite`] from the core, which journals
-//! and gates them as `internal`; a `forward` action requests its own action
-//! on another target, caused by the composite's.
+//! and gates them as `internal`, and each runs a flow the composite owns.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -15,10 +14,8 @@ use std::sync::RwLock;
 use covalence_core::compose;
 use covalence_core::composite::{self, Composite};
 use covalence_core::core_conn::{CoreCall, CoreResult, error};
-use covalence_core::engine::ActionRequest;
 use covalence_core::expr::{self, Scope};
 use covalence_core::flow::{self, Report};
-use covalence_core::gate::Verdict;
 use covalence_core::source::Eval;
 use covalence_protocol::{ErrorCode, Value};
 use serde_json::Value as JsonValue;
@@ -200,10 +197,8 @@ impl App {
             .collect()
     }
 
-    /// Carries out one of a composite's actions (composition spec §6.2): a
-    /// `forward` requests its action on its target, with `params` (the
-    /// composite's) and `input` (the action's params) in scope, caused by
-    /// the composite's request and made inside its instance.
+    /// Carries out one of a composite's actions (composition spec §6.2) by
+    /// running the flow it owns for it.
     pub(crate) async fn invoke_composite(&self, call: CoreCall) -> CoreResult {
         let c = self.composite_conns().remove(&call.conn).ok_or_else(|| {
             error(
@@ -220,101 +215,8 @@ impl App {
                 format!("{} has no action {:?}", c.alias, call.action),
             ));
         };
-        if let Some(flow) = &action.flow {
-            return self.run_composite_flow(&c, &call, flow).await;
-        }
-        let Some(forward) = &action.forward else {
-            return Err(error(
-                ErrorCode::InvalidParams,
-                "invalid",
-                "an action has one of `forward` or `flow`",
-            ));
-        };
-        let (conn, params) = {
-            let aliases = self.aliases();
-            let named = c.named();
-            let scope = Scope {
-                named: &named,
-                input: Some(&call.params),
-                ..Scope::new(&self.core.shared().state, &aliases)
-            };
-            let mut eval = Eval::new(&scope, self.evaluator.as_ref());
-            let failed = |what: &str, e: expr::ExprError| {
-                error(ErrorCode::ActionFailed, "exprError", format!("{what}: {e}"))
-            };
-            let target = eval
-                .nested(&forward.target)
-                .map_err(|e| failed("its target", e))?;
-            let named = match &target {
-                Some(JsonValue::String(s)) => Some(s.clone()),
-                Some(JsonValue::Object(o)) => {
-                    o.get("conn").and_then(JsonValue::as_str).map(str::to_owned)
-                }
-                _ => None,
-            }
-            .ok_or_else(|| {
-                error(
-                    ErrorCode::ActionFailed,
-                    "no_target",
-                    format!("{}'s {:?} has no target", c.alias, call.action),
-                )
-            })?;
-            let conn = aliases.get(&named).cloned().unwrap_or(named);
-            let mut params: Vec<(Value, Value)> = Vec::new();
-            for (name, s) in &forward.params {
-                if let Some(v) = eval.nested(s).map_err(|e| failed(name, e))? {
-                    params.push((Value::from(name.as_str()), expr::json_to_value(&v)));
-                }
-            }
-            (conn, params)
-        };
-        if let Some(wanted) = &forward.constraint {
-            let ok = ["plugin", "template"].into_iter().all(|field| {
-                wanted
-                    .get(field)
-                    .and_then(JsonValue::as_str)
-                    .is_none_or(|w| {
-                        let at = Composite::sys_path(&conn).key(field);
-                        self.core
-                            .shared()
-                            .state
-                            .value(&at)
-                            .as_ref()
-                            .and_then(Value::as_str)
-                            == Some(w)
-                    })
-            });
-            if !ok {
-                return Err(error(
-                    ErrorCode::ActionFailed,
-                    "no_target",
-                    format!(
-                        "{conn} isn't what {}'s {:?} forwards to",
-                        c.alias, call.action
-                    ),
-                ));
-            }
-        }
-        let mut request = ActionRequest::new(
-            call.origin,
-            conn,
-            forward.action.clone(),
-            Value::Map(params),
-        );
-        request.cause = Some(call.requested);
-        request.run = call.run;
-        request.instance = Some(c.chain()).filter(|chain| !chain.is_empty());
-        let outcome = self
-            .core
-            .request_action(request)
-            .await
-            .map_err(|e| error(ErrorCode::ActionFailed, "actionFailed", e.to_string()))?;
-        match (outcome.verdict, outcome.result) {
-            (Verdict::Dispatch, Some(result)) => result,
-            // Suppressed in simulate mode, or refused by the gate: the
-            // composite's action did what the gate let it.
-            _ => Ok(None),
-        }
+        let flow = action.flow.clone();
+        self.run_composite_flow(&c, &call, &flow).await
     }
 
     /// The loop guard for composite actions (composition spec §6.6, flows
@@ -411,6 +313,12 @@ impl App {
             RunPhase::Ok => Ok(Some(expr::json_to_value(
                 &info.outputs.unwrap_or_else(|| serde_json::json!({})),
             ))),
+            // The gate suppressed a step, in simulate mode or by a lock: the
+            // action did what the gate let it, as a plugin's would
+            // (composition spec §6.2).
+            RunPhase::Failed if info.error.as_ref().is_some_and(|e| e.code == "suppressed") => {
+                Ok(None)
+            }
             RunPhase::Failed => {
                 let e = info.error;
                 let (code, message) = e

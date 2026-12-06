@@ -1108,7 +1108,7 @@ async fn surface_scoped_helpers_live_on_the_surfaces_that_showed_their_component
             id(&cams),
             json!({
                 "control": "k3",
-                "helpers": { "latched": { "use": "toggle", "scope": "surface" } },
+                "helpers": { "latched": { "value": { "use": "toggle" }, "scope": "surface" } },
             }),
         )
         .await;
@@ -1464,7 +1464,7 @@ async fn component_instances_survive_a_restart() {
             "bindings": [{
                 "id": "look", "control": "key",
                 "props": { "label": { "ref": { "scope": "params", "path": ["camera"] } } },
-                "helpers": { "latched": { "use": "toggle" } },
+                "helpers": { "latched": { "value": { "use": "toggle" } } },
             }],
         }),
     )
@@ -1755,7 +1755,7 @@ async fn children_nest_and_pass_their_params_down() {
             "bindings": [{
                 "id": "look", "control": "key",
                 "props": { "label": { "ref": { "scope": "params", "path": ["label"] } } },
-                "helpers": { "latched": { "use": "toggle" } },
+                "helpers": { "latched": { "value": { "use": "toggle" } } },
             }],
         }),
     )
@@ -1980,7 +1980,7 @@ async fn children_nest_and_pass_their_params_down() {
     // A fix to the key reaches every use, two levels down.
     let (status, body) = edit(&server, id(&tally), |c| {
         c["bindings"][0]["props"]["label"] = json!({ "expr": "'[' + params.label + ']'" });
-        c["bindings"][0]["helpers"]["armed"] = json!({ "use": "toggle" });
+        c["bindings"][0]["helpers"]["armed"] = json!({ "value": { "use": "toggle" } });
     })
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -2013,7 +2013,7 @@ async fn a_param_holds_the_component_a_child_is_made_of() {
             "bindings": [{
                 "id": "look", "control": "key",
                 "props": { "label": { "ref": { "scope": "params", "path": ["camera"] } } },
-                "helpers": { helper: { "use": "toggle" } },
+                "helpers": { helper: { "value": { "use": "toggle" } } },
             }],
         })
     };
@@ -2092,7 +2092,7 @@ async fn a_param_holds_the_component_a_child_is_made_of() {
 
     // A fix to the strip reaches all three.
     let (status, body) = edit(&server, id(&strip), |c| {
-        c["bindings"][0]["helpers"] = json!({ "armed": { "use": "toggle" } });
+        c["bindings"][0]["helpers"] = json!({ "armed": { "value": { "use": "toggle" } } });
     })
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -2221,7 +2221,7 @@ async fn a_child_with_for_each_puts_a_key_per_item() {
             "bindings": [{
                 "id": "look", "control": "key",
                 "props": { "label": { "ref": { "scope": "params", "path": ["camera"] } } },
-                "helpers": { "latched": { "use": "toggle" } },
+                "helpers": { "latched": { "value": { "use": "toggle" } } },
             }],
         }),
     )
@@ -2419,7 +2419,7 @@ async fn a_shown_instance_with_for_each_is_a_page_per_item() {
             "bindings": [{
                 "id": "look", "control": "k0",
                 "props": { "label": { "ref": { "scope": "params", "path": ["camera"] } } },
-                "helpers": { "latched": { "use": "toggle" } },
+                "helpers": { "latched": { "value": { "use": "toggle" } } },
             }],
         }),
     )
@@ -2828,7 +2828,9 @@ async fn the_transform_test_bench_traces_steps() {
 
 /// dataflow spec §4.4: a project transform, `project/<slug>`, used as a
 /// key's helper. It runs in the core's sandbox, comes back after a
-/// restart before the page that uses it, and stays while it's used.
+/// restart before the page that uses it, and stays while it's used. Its
+/// option is named `to`, which a helper's source under `value` can have
+/// (dataflow §5), and a stateless helper is a value at its control.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_transform_is_a_helper() {
     let dir = tempfile::tempdir().unwrap();
@@ -2867,7 +2869,7 @@ async fn a_project_transform_is_a_helper() {
         &server,
         "/transforms",
         "transform",
-        json!({ "name": "Cycle", "source": CYCLE }),
+        json!({ "name": "Cycle", "source": CYCLE.replace("size", "to") }),
     )
     .await;
     assert_eq!(cycle["slug"], "cycle");
@@ -2879,7 +2881,10 @@ async fn a_project_transform_is_a_helper() {
             "name": "Home", "controls": keys(15), "show": {},
             "bindings": [{
                 "id": "k0", "control": "k0", "props": { "label": "Cue" },
-                "helpers": { "step": { "use": "project/cycle", "size": 2 } },
+                "helpers": {
+                    "step": { "value": { "use": "project/cycle", "to": 2 } },
+                    "two": { "value": { "expr": "1 + 1" } },
+                },
             }],
         }),
     )
@@ -2899,6 +2904,10 @@ async fn a_project_transform_is_a_helper() {
             (server.value(step).await == Some(json!(0))).then_some(())
         })
         .await;
+    assert_eq!(
+        server.value("component.home.controls.k0.two").await,
+        Some(json!(2))
+    );
     send(&mut ws, input("fohDeck", "k0", "down", 1.0)).await;
     send(&mut ws, input("fohDeck", "k0", "up", 1.1)).await;
     server

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeSink, kindOf, reducerOf, reducerOptions, reducerSource, varsRef, withKind, type Variable } from "./model";
+import { describeSink, kindOf, reducerOf, reducerOptions, reducerSource, valueOfKind, varsRef, withKind, type Variable } from "./model";
 
 const v = (fields: Partial<Variable>): Variable => ({ id: "v", name: "Armed", slug: "armed", ...fields });
 
@@ -16,6 +16,14 @@ describe("variables", () => {
     expect(computed).toEqual({ id: "v", name: "Armed", slug: "armed", persist: true, value: { expr: "" } });
     expect(withKind(computed, "writable")).toEqual({ id: "v", name: "Armed", slug: "armed", persist: true });
     expect(kindOf(withKind(computed, "accumulated"))).toBe("accumulated");
+  });
+
+  it("share a cell's kinds with helpers, which start a reducer on their control", () => {
+    const toggle = { use: "toggle" };
+    expect(valueOfKind({ expr: "a" }, "computed", toggle)).toEqual({ expr: "a" });
+    expect(valueOfKind({ expr: "a" }, "accumulated", toggle)).toEqual(toggle);
+    expect(valueOfKind({ use: "counter" }, "accumulated", toggle)).toEqual({ use: "counter" });
+    expect(valueOfKind({ use: "counter" }, "computed", toggle)).toEqual({ expr: "" });
   });
 
   it("edit a reducer's options apart from its name", () => {

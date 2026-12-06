@@ -21,7 +21,18 @@ export type Sink =
       };
     };
 
-export interface Variable {
+/**
+ * A declared cell's own fields (dataflow §5), which a computed variable and a
+ * helper share.
+ */
+export interface Cell {
+  /** A stateless source or a reducer. */
+  value: Source;
+  to?: Sink[];
+  journal?: "full" | { sampled: string };
+}
+
+export interface Variable extends Partial<Cell> {
   /** Empty in a create request. */
   id: string;
   name: string;
@@ -30,10 +41,6 @@ export interface Variable {
   schema?: { type?: SchemaType; unit?: string; [k: string]: Json | undefined };
   initial?: Json;
   persist?: boolean;
-  /** A computed or accumulated variable's source: read-only. */
-  value?: Source;
-  to?: Sink[];
-  journal?: "full" | { sampled: string };
 }
 
 export interface SavedVariable {
@@ -57,6 +64,8 @@ export const reducers = ["toggle", "counter", "position", "velocity", "select", 
 export type ReducerName = (typeof reducers)[number];
 
 export type Kind = "writable" | "computed" | "accumulated";
+/** What a cell can be: a variable can also be writable, with no cell. */
+export type CellKind = Exclude<Kind, "writable">;
 
 export const kindNames: Record<Kind, string> = {
   writable: "Writable: set by flows",
@@ -71,7 +80,7 @@ export function reducerOf(source: Source | undefined): ReducerName | undefined {
   return (reducers as readonly string[]).includes(name ?? "") ? (name as ReducerName) : undefined;
 }
 
-export function kindOf(v: Variable): Kind {
+export function kindOf(v: { value?: Source }): Kind {
   if (v.value === undefined) return "writable";
   return reducerOf(v.value) !== undefined ? "accumulated" : "computed";
 }
@@ -82,11 +91,18 @@ export function withKind(v: Variable, kind: Kind): Variable {
   switch (kind) {
     case "writable":
       return { ...rest, ...(v.initial === undefined ? {} : { initial: v.initial }) };
-    case "computed":
-      return { ...rest, value: v.value !== undefined && kindOf(v) === "computed" ? v.value : { expr: "" }, ...(v.to ? { to: v.to } : {}) };
-    case "accumulated":
-      return { ...rest, value: v.value !== undefined && kindOf(v) === "accumulated" ? v.value : { use: "toggle", on: { from: "" } }, ...(v.to ? { to: v.to } : {}) };
+    default:
+      return { ...rest, value: valueOfKind(v.value, kind, { use: "toggle", on: { from: "" } }), ...(v.to ? { to: v.to } : {}) };
   }
+}
+
+/**
+ * A cell's source as another kind: kept when it's that kind already, else a
+ * blank one. A helper's blank reducer needs no `on`: it steps on its control.
+ */
+export function valueOfKind(value: Source | undefined, kind: CellKind, blankReducer: Source): Source {
+  if (value !== undefined && kindOf({ value }) === kind) return value;
+  return kind === "computed" ? { expr: "" } : blankReducer;
 }
 
 /** A reducer's options, everything but `use`, as the editor's JSON text shows them. */

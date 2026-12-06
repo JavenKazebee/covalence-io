@@ -11,8 +11,9 @@
 //! Its params and state are cells (dataflow §5): params at
 //! `<alias>.params.<name>`, each state leaf at `<alias>.<path>`, and
 //! `connected` at `sys.connections.<id>.connected`, which `target(t)` reads
-//! (plugin protocol spec §13.9). Its actions are `internal`; a `forward`
-//! action's own action goes through the gate as any other.
+//! (plugin protocol spec §13.9). Its actions are `internal`, and each runs
+//! a flow the composite owns, whose own actions go through the gate as any
+//! other (composition spec §6.2).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -156,29 +157,13 @@ pub struct CompositeAction {
     pub result: Option<Json>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotent: Option<bool>,
-    /// One action on another target.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub forward: Option<Forward>,
-    /// Run this owned flow.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flow: Option<String>,
+    /// The owned flow it runs (composition spec §11.17); one that only
+    /// passes the action on has one `action` step.
+    pub flow: String,
 }
 
 fn empty_object() -> Json {
     serde_json::json!({ "type": "object" })
-}
-
-/// A `forward` action: `params` (the composite's) and `input` (the action's
-/// params) are in scope in its target and params.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Forward {
-    pub target: Source<Json>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub constraint: Option<Json>,
-    pub action: String,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub params: BTreeMap<String, Source<Json>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -755,65 +740,13 @@ pub fn validate(c: &Composite, ctx: &Context<'_>) -> Report {
                 "an action's params are an object schema",
             ));
         }
-        match (&action.forward, &action.flow) {
-            (Some(f), None) => {
-                let mut here = join(&at, "forward");
-                here.push(key("target"));
-                sources(&f.target, &mut here, &c.params, true, ctx, &mut errors);
-                match f.target.literal() {
-                    Some(t) => {
-                        let conn = t.get("conn").and_then(Json::as_str).or(t.as_str());
-                        match conn {
-                            Some(conn) if conn == c.id => errors.push(Problem::new(
-                                here.clone(),
-                                Code::Invalid,
-                                "an action can't forward to its own composite",
-                            )),
-                            Some(conn)
-                                if !ctx.conns.contains(conn)
-                                    && !ctx.composites.contains_key(conn)
-                                    && conn != crate::core_conn::CORE =>
-                            {
-                                errors.push(Problem::new(
-                                    here.clone(),
-                                    Code::UnknownTarget,
-                                    format!("no connection {conn:?}"),
-                                ));
-                            }
-                            Some(_) => {}
-                            None => errors.push(Problem::new(
-                                here.clone(),
-                                Code::Invalid,
-                                "a target is {conn: <connection ID>}",
-                            )),
-                        }
-                    }
-                    None if f.constraint.is_none() => errors.push(Problem::new(
-                        join(&join(&at, "forward"), "constraint"),
-                        Code::Invalid,
-                        "a target that follows state needs a constraint: {plugin} or {template}",
-                    )),
-                    None => {}
-                }
-                for (name, s) in &f.params {
-                    let mut here = join(&join(&at, "forward"), "params");
-                    here.push(key(name));
-                    sources(s, &mut here, &c.params, true, ctx, &mut errors);
-                }
-            }
-            (None, Some(flow)) => errors.extend(flow_action_problems(
-                c,
-                action,
-                flow,
-                &join(&at, "flow"),
-                ctx,
-            )),
-            _ => errors.push(Problem::new(
-                at.clone(),
-                Code::Invalid,
-                "an action has one of `forward` or `flow`",
-            )),
-        }
+        errors.extend(flow_action_problems(
+            c,
+            action,
+            &action.flow,
+            &join(&at, "flow"),
+            ctx,
+        ));
     }
     for (id, event) in &c.events {
         let at = vec![key("events"), key(id)];

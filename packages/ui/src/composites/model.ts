@@ -2,19 +2,20 @@
 // `covalence_core::composite` by hand.
 
 import type { JsonSchema } from "../api";
-import type { EventSource, ForEach, ParamDef, Problem } from "../flows/model";
+import {
+  newFlowDraft,
+  newStepDraft,
+  type EventSource,
+  type Flow,
+  type FlowDraft,
+  type ForEach,
+  type ParamDef,
+  type Problem,
+} from "../flows/model";
 import { looksLikeSource, type Json, type Source } from "../sources/model";
 
 /** A tree of sources: its state at `<alias>.<path>` (composition spec §6.1). */
 export type StateSources = { [segment: string]: Source | StateSources };
-
-/** A `forward` action: one action on another target (composition spec §6.2). */
-export interface Forward {
-  target: Source;
-  constraint?: { plugin: string } | { template: string };
-  action: string;
-  params?: Record<string, Source>;
-}
 
 export interface CompositeAction {
   name?: string;
@@ -22,9 +23,11 @@ export interface CompositeAction {
   params: JsonSchema;
   result?: JsonSchema;
   idempotent?: boolean;
-  forward?: Forward;
-  /** An owned flow with an `action` trigger. */
-  flow?: string;
+  /**
+   * The owned flow it runs, with an `action` trigger (composition spec §6.2);
+   * one that passes it on has one `action` step.
+   */
+  flow: string;
 }
 
 export interface CompositeEvent {
@@ -131,8 +134,7 @@ export interface ActionDraft {
   params: string;
   /** The result schema as JSON text; empty for none. */
   result: string;
-  how: "forward" | "flow";
-  forward: Forward;
+  /** Its owned flow; empty until there is one. */
   flow: string;
 }
 
@@ -173,8 +175,6 @@ export function newActionDraft(id: string): ActionDraft {
     name: "",
     params: '{ "type": "object", "properties": {} }',
     result: "",
-    how: "forward",
-    forward: { target: { expr: "params." }, action: "", params: {} },
     flow: "",
   };
 }
@@ -222,9 +222,7 @@ export function compositeToDraft(c: Composite): CompositeDraft {
       name: a.name ?? "",
       params: text(a.params),
       result: text(a.result),
-      how: a.flow !== undefined ? "flow" : "forward",
-      forward: copy(a.forward ?? { target: { expr: "params." }, action: "", params: {} }),
-      flow: a.flow ?? "",
+      flow: a.flow,
     })),
     events: Object.entries(c.events ?? {}).map(([id, e]) => ({
       key: nextKey++,
@@ -268,20 +266,15 @@ export function compositeFromDraft(d: CompositeDraft, instance: boolean): Compos
         return undefined;
       }
     };
-    const out: CompositeAction = { params: parse("params", a.params) ?? { type: "object" } };
+    // Not sent until it has a flow: the editor keeps it while one is made.
+    if (a.flow === "") continue;
+    const out: CompositeAction = { params: parse("params", a.params) ?? { type: "object" }, flow: a.flow };
     if (a.name.trim() !== "") out.name = a.name.trim();
     const result = parse("result", a.result);
     if (result !== undefined) out.result = result;
-    if (a.how === "flow") out.flow = a.flow;
-    else {
-      const f: Forward = { target: copy(a.forward.target), action: a.forward.action.trim() };
-      if (a.forward.constraint !== undefined) f.constraint = copy(a.forward.constraint);
-      if (a.forward.params !== undefined && Object.keys(a.forward.params).length > 0) f.params = copy(a.forward.params);
-      out.forward = f;
-    }
     actions[a.id.trim()] = out;
   }
-  if (d.actions.length > 0) c.actions = actions;
+  if (Object.keys(actions).length > 0) c.actions = actions;
   const events: Record<string, CompositeEvent> = {};
   for (const e of d.events) {
     const out: CompositeEvent = { from: copy(e.trigger.from), event: copy(e.trigger.event) };
@@ -292,4 +285,63 @@ export function compositeFromDraft(d: CompositeDraft, instance: boolean): Compos
   }
   if (d.events.length > 0) c.events = events;
   return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, composite: c };
+}
+
+// ---- Actions that pass on ----
+
+/**
+ * Whether a flow only passes one of its composite's actions on (composition
+ * spec §6.2, §11.17): an `action` trigger, no conditions or params, one
+ * `action` step, and at most a `stop` that hands back its result. The
+ * composite editor edits such a flow as one action.
+ */
+export function isPassOn(flow: Flow, composite: string): boolean {
+  const [first, second, ...more] = flow.body;
+  return (
+    flow.owner === composite &&
+    flow.triggers.length === 1 &&
+    flow.triggers[0]!.kind === "action" &&
+    (flow.conditions ?? []).length === 0 &&
+    Object.keys(flow.params ?? {}).length === 0 &&
+    first?.kind === "action" &&
+    (second === undefined || second.kind === "stop") &&
+    more.length === 0
+  );
+}
+
+/** A new flow `composite` owns that passes one action on. */
+export function newPassOnDraft(composite: string, name: string): FlowDraft {
+  const draft = newFlowDraft();
+  draft.owner = composite;
+  draft.name = name;
+  draft.triggers = [{ kind: "action" }];
+  draft.concurrency = "queue";
+  draft.body = [newStepDraft("action", "pass")];
+  return draft;
+}
+
+/**
+ * A pass-on flow fitted to its action (composition spec §6.2): `inputs`
+ * that take the action's params, and when the action declares a result
+ * with properties, `outputs` for them and a `stop` that hands back the
+ * step's result.
+ */
+export function fitPassOn(draft: FlowDraft, params: JsonSchema | undefined, result: JsonSchema | undefined): FlowDraft {
+  const step = draft.body[0]!;
+  const required = new Set(params?.required ?? []);
+  const inputs: Record<string, ParamDef> = {};
+  for (const [name, schema] of Object.entries(params?.properties ?? {})) {
+    const input: JsonSchema = { ...schema };
+    delete input.default;
+    delete input.required;
+    inputs[name] = { ...(input as ParamDef), ...(required.has(name) ? { required: true } : {}) };
+  }
+  const outputs = { ...(result?.properties ?? {}) };
+  const body = [step];
+  if (Object.keys(outputs).length > 0) {
+    const stop = draft.body[1]?.kind === "stop" ? draft.body[1] : newStepDraft("stop", "done");
+    stop.outputs = Object.fromEntries(Object.keys(outputs).map((k) => [k, { expr: `steps.${step.id}.result.${k}` }]));
+    body.push(stop);
+  }
+  return { ...draft, inputs, outputs, body };
 }

@@ -129,33 +129,29 @@ async fn journal(server: &Server) -> Vec<Value> {
         .clone()
 }
 
-/// The "Camera" composite template, its owned `takeLive` flow, and the
-/// devices its instances are made of.
+/// The "Camera" composite template, its owned flows, and the devices its
+/// instances are made of.
 struct Rig {
     vh: String,
     sw: String,
     rec: String,
     camera: String,
+    recall: String,
     take_live: String,
 }
 
 /// composition spec §6.7: a camera is a PTZ head, the switcher input it's
-/// on, and a recorder. `recallPreset` forwards to the head; `takeLive` is
-/// a flow the template owns, which frames the shot and cuts to it.
-fn camera_body(take_live: Option<&str>) -> Value {
-    let mut actions = json!({
-        "recallPreset": {
+/// on, and a recorder. `recallPreset` is a one-action flow the template
+/// owns, which passes it on to the head; `takeLive` is one that frames the
+/// shot and cuts to it. `flows` are theirs, once they're made.
+fn camera_body(flows: Option<(&str, &str)>) -> Value {
+    let mut actions = json!({});
+    if let Some((recall, take_live)) = flows {
+        actions["recallPreset"] = json!({
             "params": { "type": "object", "properties": { "preset": { "type": "integer" } }, "required": ["preset"] },
-            "forward": {
-                "target": { "ref": { "scope": "params", "path": ["ptz"] } },
-                "constraint": { "plugin": VIDEOHUB },
-                "action": "route",
-                "params": { "output": { "expr": "params.output" }, "input": { "expr": "input.preset" } },
-            },
-        },
-    });
-    if let Some(flow) = take_live {
-        actions["takeLive"] = json!({ "params": { "type": "object" }, "flow": flow });
+            "flow": recall,
+        });
+        actions["takeLive"] = json!({ "params": { "type": "object" }, "flow": take_live });
     }
     json!({
         "name": "Camera", "alias": "camera",
@@ -202,10 +198,22 @@ async fn rig(server: &Server) -> Rig {
     )
     .await;
     let take_live = id(&take_live).to_owned();
+    let recall = server
+        .pass_on(
+            &camera,
+            "Recall preset",
+            json!({ "preset": { "type": "integer", "required": true } }),
+            json!({
+                "target": { "ref": { "scope": "params", "path": ["ptz"] } },
+                "constraint": { "plugin": VIDEOHUB },
+                "action": "route", "params": { "output": { "expr": "params.output" }, "input": { "expr": "input.preset" } },
+            }),
+        )
+        .await;
     let (status, body) = server
         .put(
             &format!("/composites/{camera}"),
-            camera_body(Some(&take_live)),
+            camera_body(Some((&recall, &take_live))),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -214,6 +222,7 @@ async fn rig(server: &Server) -> Rig {
         sw,
         rec,
         camera,
+        recall,
         take_live,
     }
 }
@@ -256,10 +265,63 @@ async fn camera_a_is_one_target_over_three_devices() {
     cut(&server, &rig.sw, 2).await;
     until(&server, "camA.tally.program", json!(false)).await;
 
-    // `recallPreset` forwards to the PTZ head.
+    // `recallPreset` passes it on to the PTZ head, through a run of its
+    // one-action flow; the camera's result is the step's (none, for a
+    // route), and `why` on the head's result walks back through the run to
+    // the camera's request.
     let preset = json!({ "id": "preset", "kind": "action", "target": { "conn": cam_a }, "action": "recallPreset", "params": { "preset": 4 } });
-    run(&server, "Recall", json!([preset])).await;
+    let recalled = run(&server, "Recall", json!([preset])).await;
     until(&server, "vh.outputs[1].source", json!(4)).await;
+    let ran = server
+        .get(&format!("/runs?flow={}@{cam_a}", rig.recall))
+        .await;
+    assert_eq!(ran.as_array().unwrap().len(), 1, "{ran}");
+    let entries = journal(&server).await;
+    let camera_result = entries
+        .iter()
+        .find(|e| e["kind"] == "action.result" && e["origin"]["conn"] == cam_a.as_str())
+        .unwrap_or_else(|| panic!("no result from the camera: {entries:?}"));
+    assert_eq!(camera_result["data"]["ok"], true, "{camera_result}");
+    assert!(
+        camera_result["data"]
+            .get("result")
+            .is_none_or(|r| r == &json!({})),
+        "{camera_result}"
+    );
+    let head_result = entries
+        .iter()
+        .find(|e| e["kind"] == "action.result" && e["origin"]["conn"] == rig.vh.as_str())
+        .unwrap_or_else(|| panic!("no result from the PTZ head: {entries:?}"));
+    let why = server
+        .get(&format!("/journal/{}/why", head_result["seq"]))
+        .await;
+    let chain = why.as_array().unwrap();
+    let kinds: Vec<(&str, &str)> = chain
+        .iter()
+        .map(|e| {
+            (
+                e["kind"].as_str().unwrap(),
+                e["data"]["conn"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    let head = kinds
+        .iter()
+        .position(|k| *k == ("action.requested", rig.vh.as_str()));
+    let started = kinds.iter().position(|k| k.0 == "run.started");
+    let camera = kinds
+        .iter()
+        .position(|k| *k == ("action.requested", cam_a.as_str()));
+    assert!(
+        matches!((head, started, camera), (Some(h), Some(s), Some(c)) if s.abs_diff(h) < c.abs_diff(h)),
+        "the head's request, then the run, then the camera's: {why}"
+    );
+    assert_eq!(
+        chain[started.unwrap()]["data"]["flow"],
+        format!("{}@{cam_a}", rig.recall),
+        "{why}"
+    );
+    assert_eq!(recalled["status"], "ok");
 
     // `takeLive` runs the flow it owns: the head frames, the switcher cuts.
     let take = json!({
@@ -317,7 +379,7 @@ async fn a_template_edit_reaches_every_camera() {
     until(&server, "camC.tally.program", json!(false)).await;
 
     // A change to the template changes all three.
-    let mut body = camera_body(Some(&rig.take_live));
+    let mut body = camera_body(Some((&rig.recall, &rig.take_live)));
     body["state"]["tally"]["preview"] = json!({ "expr": "params.input == 2" });
     let (status, saved) = server
         .put(&format!("/composites/{}", rig.camera), body.clone())

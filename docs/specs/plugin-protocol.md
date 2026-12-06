@@ -152,8 +152,8 @@ interface Manifest {
   actions: ActionDef[];
   events: EventDef[];
   state: StateSchema;            // see the state spec §1.2–1.4
-  components?: ComponentDef[];   // (M9) reusable keys, strips and pages: look, helpers, flows, params, children (composition §7)
-  transforms?: string[];         // (M9) transform definition modules, run in the core's sandbox (dataflow §4.4)
+  components?: ComponentDef[];   // reusable keys, strips and pages: look, helpers, flows, params, children (composition §7)
+  transforms?: string[];         // transform definition modules, run in the core's sandbox (dataflow §4.4)
   surfaces?: SurfaceProviderDef; // if the plugin provides surfaces (for example a web panel)
   simulator?: { stateLevel: boolean; protocolLevel: boolean };
 }
@@ -179,8 +179,8 @@ interface EventDef {
 }
 ```
 
-- **(M9) `components`** are content with no code ([§13.6](#136-device-drivers-are-plugins-the-core-performs-hardware-io)): the `Component` shape of [composition §7](composition.md#7-components), with its owned flows inline and IDs namespaced by the plugin. They replace `presets`, which are gone. The core names each `<plugin id>/<id>` (its `slug` defaults to its `id`) and puts it beside the project's components, where it can be a template or a child but isn't stored or edited. **Not built:** owned flows inline.
-- **(M9) `transforms`** are paths to modules in the package, each a `defineTransform` ([dataflow §4.4](dataflow.md)). The core loads them into its own sandbox, never into the plugin host, and names them `<plugin id>/<id>`. A module that fails to load or to pass its declared types is skipped with an error on the plugin; the rest of the plugin is unaffected.
+- **`components`** are content with no code ([§13.6](#136-device-drivers-are-plugins-the-core-performs-hardware-io)): the `Component` shape of [composition §7](composition.md#7-components), with its owned flows inline and IDs namespaced by the plugin. They replace `presets`, which are gone. The core names each `<plugin id>/<id>` (its `slug` defaults to its `id`) and puts it beside the project's components, where it can be a template or a child but isn't stored or edited. **Not built:** owned flows inline.
+- **`transforms`** are paths to modules in the package, each a `defineTransform` ([dataflow §4.4](dataflow.md)). The core loads them into its own sandbox, never into the plugin host, and names them `<plugin id>/<id>`. A module that fails to load or to pass its declared types is skipped with an error on the plugin; the rest of the plugin is unaffected.
 - **They're read when the host has loaded the plugin,** from the package next to its module (a path can't leave it), and kept in the store: at startup the core loads what each plugin shipped last time before any entity that names it, so they run while the host is down or restarting. Only reducers for now; a stateless transform from a plugin is skipped.
 
 ### 4.1 Instance schema updates (host → core, ntf `schema.update`)
@@ -361,7 +361,7 @@ type OutputCap =
 
 - **The SDK has presets** for common controls: `button`, `encoder`, `fader`, `touchstrip`, `lcd` and `led` build the capability lists that M5's `kind` stood for. A device with no physical layout (GPIO pins) still gets an `at`: the SDK places its controls in a row.
 - **Input state, events and gestures are computed in the core,** using the host's `ts` (surfaces §4). Network jitter therefore never turns a double-press into two separate presses. Hosts send what happened, not what it means: a MIDI host normalises its controller's relative encoding into signed detents, and a 14-bit fader into 0 to 1.
-- **A host can't run helpers.** It can `suggest` defaults for a control, such as a jog wheel's acceleration. **(M9)** A plugin can also ship transforms (§4), which the core runs in its own sandbox, never in the host ([dataflow §10.3](dataflow.md#103-sources-transforms-and-sinks-helpers-are-transforms)).
+- **A host can't run helpers.** It can `suggest` defaults for a control, such as a jog wheel's acceleration. A plugin can also ship transforms (§4), which the core runs in its own sandbox, never in the host ([dataflow §10.3](dataflow.md#103-sources-transforms-and-sinks-helpers-are-transforms)).
 - **`echo: true`** **(Later)** marks input the device sent because the core moved it, such as a motor fader reaching its requested position (surfaces §4.4). A host that can't tell leaves it out, and the core decides from timing.
 - **Input that doesn't match a control's capabilities** (a `turn` on a control with no `relative` input) is dropped and logged, rate-limited.
 - **The core renders images** at each `image` output's native size and format, and sends only the outputs that changed. **(M7)** It draws `png`, `jpeg` and `rgb`, turned by `rotation` degrees clockwise; an attach with an image output it can't draw is refused. From the plugin host, `surface.draw`'s `surface` is the connection's own key.
@@ -503,34 +503,15 @@ Why the protocol and the plugin host are the way they are, and what was rejected
 - **Rejected:** requiring host transports for all network I/O.
 
 ### 13.8 What plugins can define
-- **Now:** connections (actions, state, events), surfaces, and content with no code: **(M9)** components and transforms.
+- **Now:** connections (actions, state, events), surfaces, and content with no code: components and transforms.
 - **Later:** time sources, flow templates, and pure functions such as transforms, key widgets and expression libraries. Pure functions run in the core's QuickJS sandbox, not the plugin host, so they fit the render budget (dataflow §4.4).
 - **Never:** flow step kinds, scheduling, gesture rules, helpers or deciding which component controls a control. Cancellation, `why`, replay and timing depend on these being the core's.
 
-### 13.9 Dynamic targets (proposed)
+### 13.9 Dynamic targets
 A show often needs one page that controls *any* camera, with a row of keys to choose which. In Companion each action is fixed to one connection, so users copy the page per camera.
 
-- **A target is a connection,** `{conn}`. A step's target is fixed or a source (dataflow §1) with a **constraint**: a plugin ID (`{plugin: "io.covalence.videohub"}`), or **(M9)** a composite template (composition §6.5). The editor uses it to type-check parameters, and the runtime checks it ([flows §2.1](flows.md#21-leaf-steps)). A target that resolves to nothing or fails the constraint fails the step with `no_target`, and nothing is dispatched. The journal records the resolved connection.
-- **(M10) Every kind is a target** ([overview: one interface](overview.md#one-interface-for-every-kind-m10)). A target names one entity, or one item of one, tagged by its kind:
-
-  ```ts
-  type Target =
-    | { conn: string }        // a plugin's connection, a custom connection, its item <id>[<key>] or part <id>/<slug>
-    | { component: string }   // a component, a shown item <id>[<key>], or a child <shown component's ID>/<slug>…
-    | { surface: string }     // a surface, or a surface made of others (surfaces §1)
-    | { flow: string };       // a flow, or an item <id>[<key>]
-
-  type TargetConstraint =
-    | { plugin: string }      // a plugin's connections
-    | { template: string }    // every instance of a template, of any kind that has them
-    | { kind: "connection" | "component" | "surface" | "flow" };
-  ```
-
-  - **A target is still a whole thing, never a collection's item.** What's within it stays a parameter (a router's output, a child's list to `scroll`), so the reasons below for rejecting `{conn, key}` still hold. Each form names an entity, or an instance the core derives one ID for (composition §5).
-  - **A kind's actions** are its manifest's for a plugin's connection, its declared ones for a custom connection or a component (each running a flow it owns, composition §6.2), and built in for surfaces and flows ([core actions §3](core-actions.md#3-actions)). `target(t)` reads any kind: `.kind`, `.name`, `.actions`, `.supports(action)`, and `.connected`, which for a surface is whether its device is attached and for a component or a flow is always `true`.
-  - **The gate treats them alike.** A component's, surface's or flow's actions are `internal`, except `setBrightness`, which reaches a device; role and term apply to all of them.
-  - **What changes for plugins:** nothing. A plugin only ever receives its own connection's actions, so the SDK and `action.invoke` keep `{conn}`.
-- **(M9) A target in state and in expressions.** A target can be stored in state (`kind: "target"`, with an optional constraint), in ID form, `{conn}`, so renaming an alias never breaks it; a value of `kind: "target"` that isn't one is refused. In expressions `target(t)` is a read-only view of the connection's state, with `.alias`, `.name`, `.plugin`, `.connected` and `.supports(action)`. `t` is a target, or a connection's ID or alias. These five names shadow state keys of the same name; read those through the alias. A target that isn't set, or names no connection, reads as disconnected, with no state and no actions.
+- **A target is a connection,** `{conn}`. A step's target is fixed or a source (dataflow §1) with a **constraint**: a plugin ID (`{plugin: "io.covalence.videohub"}`), or a composite template (composition §6.5). The editor uses it to type-check parameters, and the runtime checks it ([flows §2.1](flows.md#21-leaf-steps)). A target that resolves to nothing or fails the constraint fails the step with `no_target`, and nothing is dispatched. The journal records the resolved connection.
+- **A target in state and in expressions.** A target can be stored in state (`kind: "target"`, with an optional constraint), in ID form, `{conn}`, so renaming an alias never breaks it; a value of `kind: "target"` that isn't one is refused. In expressions `target(t)` is a read-only view of the connection's state, with `.alias`, `.name`, `.plugin`, `.connected` and `.supports(action)`. `t` is a target, or a connection's ID or alias. These five names shadow state keys of the same name; read those through the alias. A target that isn't set, or names no connection, reads as disconnected, with no state and no actions.
   - **What the core knows of each connection is state,** at `sys.connections.<id>`: `alias`, `name` (the alias, for a plugin's connection), `plugin`, `actions` (the IDs its manifest lists) and `connected` (`true` while its last status was `ok` or `warning`). The core writes it when connections and manifests change and when a connection reports its status, so `target(t)` follows all of it like any other state. `core` is listed too, always connected.
   - **A sink's constraint is checked when it fires** ([dataflow §7](dataflow.md)): a target of another plugin, by `sys.connections`, sends nothing.
 - **What's within a connection is a parameter.** A router's output, one of several cameras behind one controller, or a deck of `core`'s ([core actions §2](core-actions.md)) is chosen by the action's parameters, which can follow state like the target, with `x-choices: {from: "<collection path>"}` for the editor. There are no interfaces: an action belongs to one plugin, and a target is typed by its plugin.
@@ -541,7 +522,6 @@ A show often needs one page that controls *any* camera, with a row of keys to ch
   - *Connection details handed to each evaluation* (beside aliases, rather than as `sys.connections`): `target(t).connected` wouldn't re-evaluate when a device connected, and every place that evaluates expressions would have to be given them.
   - *Duck typing on action names:* names and parameters don't line up across plugins, and nothing checks they mean the same.
   - *An aggregator plugin per show:* hand-written each time, and hides the real target from the journal. (Composites do this in the open: composition §6.)
-  - *(M10 reverses this) A target is only ever a connection:* chosen while the only other things acted on were surfaces and flows, which `core` took as parameters. With one interface for every kind ([overview: Foundations](overview.md#one-interface-for-every-kind-m10-1)), each kind accepts actions itself, as a tagged form of `Target`; the rejection of items below still stands, as no form is a collection's item.
   - *Items within a connection as targets* (`{conn, key}`, with manifest `collections` naming the state each key is found under, and constraints `{plugin, collection}`): a key on every target, a collection on every constraint, `key` on `action.invoke`, the journal and the SDK, and a choice to make between collections whose keys overlap (a router's inputs and outputs), all for what a parameter already does. Most devices are a connection each, and where one connection drives many (a router's outputs, a camera controller), the action's parameter picks which. The core had two collections (`surfaces`, `flows`), which became parameters too. Revisit if a composite with `forEach` (composition §6.4) needs its items to be targets and they can't simply be connections.
   - *Interfaces* (`ptz.speed@1`, `tally@1`, `recorder@1` …, kept in `protocol/interfaces/` and implemented by plugins through manifest `implements`, with `at` for collections, `range` conversions and composites that `delegate` to them): devices of one kind don't work the same way, so the set keeps splitting into capability-sized pieces, each needing mappings, conversions and conformance checks in the SDK and the core, and every interface is a promise to plugin authors that's hard to take back. Most rigs use one plugin per kind of device, where plugin-constrained targets already stop the copying, and composite templates cover mixed rigs. The core had two of its own (`surface@1`, `flow@1`), but with nothing else implementing them they only named the surfaces and flows its actions take. Revisit when projects keep building the same composite over the same plugins, or when third-party plugins need to act on "any switcher" with no project in between. If interfaces come back, these stay rejected: *one interface per kind of device* (it has to pick one control model, and every device that works another way is emulated inside its plugin, out of sight), *general conversions in manifest mappings* (a second dataflow language), and *interfaces defined by plugins* (several incompatible "camera" interfaces).
 

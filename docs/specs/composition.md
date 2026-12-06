@@ -15,9 +15,8 @@ Users build bigger things out of smaller ones, and reuse them by giving them par
 
 **Instances take parameters, not overrides.** An instance can't change, add to or remove anything inside its template. Where copies may differ, the template says so with a param, which can hold a whole component or flow (§1.2). If one copy has to differ anywhere else, "Detach" turns it into a plain entity with no link back. That keeps "what does this do?" answerable from one place.
 
-**Markers.** Everything here is **(M9)** ([M9](../milestones/m9-composition.md)) and built, unless marked **(Later)**, except: lists inside a shown instance's items, owned flow instances, a plugin component's inline owned flows, and batches as one op with one undo, which wait for the project op log ([state spec §2.3](state-and-event-log.md)).
+**Markers.** Everything here is built ([M9](../milestones/m9-composition.md)), unless marked **(Later)**, except: lists inside a shown instance's items, owned flow instances, a plugin component's inline owned flows, and batches as one op with one undo, which wait for the project op log ([state spec §2.3](state-and-event-log.md)).
 
-**(M10)** marks a change [M10](../milestones/m10-one-interface.md) makes, which isn't built yet. Until it lands, composite actions can still `forward`. M10 gives every kind the same interface ([overview](overview.md#one-interface-for-every-kind-m10)): composites are renamed **custom connections** and contain others as parts (§6.8), components get state, events and actions of their own (§7.5), and every kind is a target. This spec says "composite" until the rename lands.
 
 ---
 
@@ -137,7 +136,7 @@ Flows have both, with the same `ParamDef` shape, binding shape and editor:
   | Container | Can contain |
   |---|---|
   | Component | children: component instances on its controls, one or one per item (§8); flow instances it owns |
-  | Composite | flow instances it owns; **(M10)** composite instances, as parts (§6.8) |
+  | Composite | flow instances it owns. **(Later)** composite instances |
   | Flow | nothing; a flow uses others with `call` |
 
 - **A nested instance binds its params in its container's scope.** `params` is always the innermost instance's own, so a value passes down one visible binding at a time: a "Camera strip" component's tally child gets `camera: {ref: {scope: "params", path: ["camera"]}}`, the strip's own camera.
@@ -186,7 +185,7 @@ type ForEach = (
   ```
 
   Runs, steps, actions, cells' patches and events made inside an instance all carry it, and an event's `trigger.instance` is it. It replaces the separate `placement` field and the `<component>/<flow>` run identity planned before it.
-- **The chain holds IDs, never names or values,** so a rename doesn't rewrite history and every entry stays small. The server resolves names when it answers: each link of an entry from `GET /journal` and `why` has `name` and `templateName` from the entities as they are now. **(M9)** One since deleted is named from the op log.
+- **The chain holds IDs, never names or values,** so a rename doesn't rewrite history and every entry stays small. The server resolves names when it answers: each link of an entry from `GET /journal` and `why` has `name` and `templateName` from the entities as they are now. One since deleted is named from the op log.
 - **A run records the params it started with:** `run.started` has `params`, the owner instance's bound values at that moment (state spec §2.2). Everything a run does points back to its start, so `why` on an action shows "Tally key, camera = Cam B, in Cameras[camB]", even after the param has moved on and past the memory window. An entry outside a run (a cell's patch, a control event) shows its instances, and their param values only while the patches that set them are still in memory.
 - **Filtering:** `GET /journal` and `GET /runs` take `instance=<id>`, which matches an entry with that instance anywhere in its chain, so "Cameras" gives every camera and "Cam B" gives everything inside it; `key=<key>` narrows to one item of a `forEach` instance; and `template=<id>` matches any instance of that template, at any depth. The timeline and the runs list offer both.
 - **A composite's history is the journal filtered by its instance.** It has no run history or traffic view of its own; its actions' runs and the real devices' traffic are already there.
@@ -221,7 +220,6 @@ interface Composite extends TemplateFields {   // project entity `composite`, at
 ```
 
 - **It's saved at `/composites`,** with every entity's five routes, and listed in `GET /connections` as a connection of plugin `core.composite`, with `template` for an instance ([§11.12](#1112-composites-are-their-own-entity)). Its alias is taken from every other connection's and composite's, and a new connection can't take it.
-- **(M10)** A composite also has `parts?: { [slug: string]: InstanceFields }` (§6.8), and its `state` becomes `{ [path: string]: Cell }` (§6.1).
 - **What `target(t)` reads of it** is at `sys.connections.<id>`, as for any connection: `plugin: "core.composite"`, its `actions`, `template` for an instance, and `connected`, which is its cell. An abstract template isn't a connection: it has no alias in expressions and no state until an instance gives it one.
 
 ```ts
@@ -245,7 +243,6 @@ interface CompositeEvent {
 ### 6.1 State
 - **Each leaf is a cell** (dataflow §5) at `<home>.<path>`: read-only, journaled with `cause` → what it read, and `stale` while anything it read is. A plain object is a branch; one with a source's reserved key is a leaf. `params` can't be a top-level segment: the params' cells are at `<alias>.params.<name>`.
 - `params` is in scope: `tally.program: {expr: "target(params.switcher).program == params.input"}`.
-- **(M10) Each leaf is a `Cell`** (dataflow §5), keyed by its dotted path: `"tally.program": {value: {expr: …}}`. Flat keys end the collision between a branch and a cell's `value` that kept composite state out of `Cell` (dataflow §10.3), and give a leaf sinks (`to`) and sampling (`journal`) like any cell. A leaf with no `value` is **writable**, and only the flows the composite owns write it, with `set` on `state.<path>` (flows §2.1): a camera's last recalled preset. `state` is in scope in the body as the instance's own state, as `params` is (dataflow §8). It's the same shape a component's state has (§7.5).
 - **`connected`** is a cell at `sys.connections.<id>.connected`, which is what `target(t).connected` and the UI show. By default it's whether every target param that's bound reads as connected.
 
 ### 6.2 Actions
@@ -254,7 +251,8 @@ interface CompositeEvent {
   - It's a flow with `owner` the composite template and an `action` trigger (flows §1.1), which only a composite's flow may have. Each property of the action's `params` is one of its inputs, each input it requires is a required param, and each property of `result` is one of its outputs; a flow with another owner or no `action` trigger is `badAction` too.
   - It runs once per instance that runs, and for the template if it runs by itself, as `<flow>@<instance>` (§2), with its status at `<alias>.flows.<slug>`. A composite has no controls, so `{controls}` in its flows is `notInScope`.
   - The run's outputs are the action's result; a run that fails is the action's error, with the run's code; one that's cancelled is `cancelled`.
-- **(M10) Passing an action on is a one-action flow.** An action that only passes on to another target, as `recallPreset` does to the PTZ, is an owned flow with an `action` trigger, one `action` step and, when the action declares a `result`, a `stop` that hands back the step's result. The editor edits it as one action, as the key editor edits a press (§7.2), and links to the flow editor for anything more. Its step is checked like any `action` step, with `params` (the composite's) and `input` (the action's params) in scope. If the gate suppresses the step, the run finishes with no outputs and the composite action succeeds with no result. It replaces `forward`, which did the same without a run (§11.17).
+- **Passing an action on is a one-action flow.** An action that only passes on to another target, as `recallPreset` does to the PTZ, is an owned flow with an `action` trigger, one `action` step and, when the action declares a `result`, a `stop` that hands back the step's result. The composite editor edits it as one action, as the key editor edits a press (§7.2): saving it makes or updates the flow, with `inputs` and `outputs` from the action's `params` and `result`, and names it in the action. Picking a flow with more steps links to the flow editor. Its step is checked like any `action` step, with `params` (the composite's) and `input` (the action's params) in scope. A composite saved with `forward` is `invalid` (§11.17).
+- **A step the gate suppresses** (simulate mode, a lock) fails the run with `suppressed`, as in any flow, and the composite action succeeds with no result: it did what the gate let it, as `forward` did.
 - **Every action is typed like a connection's:** a step on a composite, or constrained to its template, is checked against the action's `params` as against a plugin's manifest.
 - **Composite actions are `internal`** (core actions §4). The actions they cause go through the gate themselves, so simulate mode still stops the real device.
 
@@ -271,18 +269,18 @@ interface CompositeEvent {
   - **It's listed with the connections,** in `GET /connections`, with `item: {instance, key}`. It can't be edited, disabled or deleted itself: change the instance, or the list.
 - **Each item is an instance of the template,** so `{template}` selects each item as it does a single instance (§6.5).
 - **Actions and events are per item:** an action on an item's target runs with that item's `params`, and an item's events carry its key in `instance`.
-- **Over `targets`, it picks plugins' connections only** ([§11.4](#114-composite-connections)): a selector that could pick a composite, `{template}` or `{plugin: "core.composite"}`, is `unsupported`. **(M10)** It may pick composites by `{template}`, never its own: a list that could pick instances of its own template, or of any template that contains it as a part at any depth, is `recursiveTemplate` on save. `{plugin: "core.composite"}` stays `unsupported`, as it would pick the instance itself. Each item is `{conn}`, keyed by the connection's ID, so `params: {hub: {ref: {scope: "item", path: []}}}` binds it.
+- **Over `targets`, it picks plugins' connections only** ([§11.4](#114-composite-connections)): a selector that could pick a composite, `{template}` or `{plugin: "core.composite"}`, is `unsupported`. Each item is `{conn}`, keyed by the connection's ID, so `params: {hub: {ref: {scope: "item", path: []}}}` binds it.
 - **What's built:** the instance with `forEach` lists its items whenever what the list reads changes, or over `targets`, whenever a connection comes or goes, and isn't a connection itself, though its alias is the root its items' state is under. Each item's params, state and `connected` are cells under `<alias>.items[<key>]` and at `sys.connections.<item ID>`, with `item` in scope while its params are bound; `sys.connections.<item ID>.at` says where its state is (`{conn, alias, path}`), so `target(t)` reads it there. Each item runs its template's owned flows as `<flow>@<instance>[<key>]`; when it leaves the list, its runs are cancelled with `removed`.
 
 ### 6.5 Templates as contracts
-- **A constraint `{template: <id>}` accepts every instance of a composite template,** and each item of a `forEach` one, and nothing else ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)). The editor types parameters and `target(t)` from the template's actions and state, which every instance shares.
+- **A constraint `{template: <id>}` accepts every instance of a composite template,** and each item of a `forEach` one, and nothing else ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)). The editor types parameters and `target(t)` from the template's actions and state, which every instance shares.
 - **Different devices behind one template are bridged by the template, in the open.** Instances bind whatever devices they have; where plugins differ, the template's state expressions and owned flows handle it, for example by branching on `target(params.ptz).plugin`. `why` follows the branch to the real device.
 - **Every action is declared.** A composite offers only the actions it lists, each an owned flow. Nothing is passed through wholesale, so the template's shape is the same whatever an instance binds.
 
 ### 6.6 Limits
 - **Composites combine others by reference,** through target params. A state cycle is `cycle` (dataflow §5.3). An action that ends up invoking itself is stopped by the loop guard (flows §8.6), and calls nest at most 16 deep (`tooDeep`).
   - A composite action whose `action.requested` descends, through `cause`, from a request for the same action on the same composite fails with `loop`, and so does every action it was made inside. One made inside 16 composite actions already fails with `tooDeep`. A loop through an action's owned flow is blocked where the flow is triggered, as any flow's (flows §8.6).
-- **(M10)** A composite contains composite instances as parts (§6.8).
+- **(Later)** A composite contains composite instances as `parts`.
 
 ### 6.7 Example
 
@@ -324,36 +322,6 @@ params:
 
 `cams.items["Cam A"].tally.program` follows the switcher, and the "Cam A" item, as a target, is accepted by `{template: <Camera's ID>}`. A recorder that isn't set reads as disconnected. A rig with a second make of PTZ widens `ptz` to an unconstrained target and adds a branch on `target(params.ptz).plugin` to `recallPreset`'s flow.
 
-### 6.8 Parts (M10)
-
-A **part** is a composite instance inside another composite's body: a "Camera rig" with a camera per seat, a stage box with a channel per input. It's what children are to components (§8), for composites.
-
-```yaml
-name: Camera rig
-alias: rig
-plugin: core.composite
-params:
-  switcher: { kind: target, constraint: { plugin: io.covalence.switchersim }, required: true }
-  seats:    { type: array, required: true }       # [{ name, ptz, input }]
-parts:
-  cams:
-    template: <Camera's ID>
-    forEach: { items: { ref: { scope: params, path: [seats] } }, key: "item.name" }
-    params:
-      switcher: { ref: { scope: params, path: [switcher] } }
-      ptz:      { expr: "item.ptz" }
-      input:    { expr: "item.input" }
-state:
-  anyLive: { value: { expr: "parts.cams.some(c => target(c).tally.program)" } }
-```
-
-- **A part binds its params in its container's scope** (dataflow §8), so the rig passes its own switcher down, one visible binding per level (§3).
-- **Each part is a composite.** Its ID is `<container's ID>/<slug>`, its alias its home, `rig.parts.cams` (`rig.parts.cams.items["Cam A"]` with `forEach`, ID `<container's ID>/<slug>[<key>]`), and it's listed with the connections with `part: {container, slug}`. It can't be edited, disabled or deleted itself: change the container.
-- **The container reaches its parts as targets:** `parts` is in scope in its body, `parts.<slug>` a target, or a list of them with `forEach`. Its state reads them, its owned flows send them actions, and its events listen to them.
-- **A part's actions and events are its own.** The container offers only what it declares (§6.5); nothing of a part passes through. Others can still target a part directly, as any composite.
-- **Nesting rules are the template's** (§3): `recursiveTemplate`, `tooDeep` at 16, and `badInstance` for every part of every instance when a template is saved. Every journal entry made inside a part carries the chain down to it (§5).
-- **Detach** copies a container with its parts left as instances; a part is detached as a child is (§5), into a new template only it uses.
-
 ---
 
 ## 7. Components
@@ -369,9 +337,6 @@ interface Component extends TemplateFields {   // project entity `component`, or
   bindings?: ControlBinding[];        // bindings §1: a control's look, helpers, gestures and input
   children?: { [slug: string]: Child };   // §8: components on some of its controls
   show?: Show;                        // §7.3: shown on surfaces; absent, it's only used inside others
-  state?: { [path: string]: Cell };           // (M10) §7.5: its own values, at <home>.<path>
-  events?: { [id: string]: CompositeEvent };  // (M10) §7.5: re-emitted at <home>:<id>
-  actions?: { [id: string]: CompositeAction };// (M10) §7.5: each runs a flow it owns
   // as an instance (§1): template, params, and with `show`, forEach
 }
 
@@ -437,30 +402,6 @@ Components replace the `layer` and `control_binding` entities that M5 and M8 bui
 | `{layer, controls}`, `{slot}`, `{group}` event sources; `trigger.layer` | `{component, controls}`; `trigger.component` |
 | `navigate {layer}`, `POST /surfaces/{id}/current {layer}` | `{component}` |
 | `/layers`, `/control-bindings` | `/components` (surfaces §9) |
-
-### 7.5 A component's own state, events and actions (M10)
-
-A component offers what a composite does (§6.1–§6.3), in the same shapes, checked by the same rules and edited in the same panels:
-
-- **State** is `{ [path: string]: Cell }` at `<home>.<path>`, per instance: computed, a reducer, or writable by the flows the component owns (`set` on `state.<path>`). Its bindings, helpers, children's params and owned flows read it as `state`, as they read `params` (dataflow §8). A first segment that's already a home's (`params`, `controls`, `parts`, `flows`, `items`, `offset`) is `invalid`. This answers dataflow §9, question 5: a component's value that belongs to no one control has a home of its own.
-- **Events** are `CompositeEvent`s, re-emitted at `<home>:<id>` with the instance chain (§5). Unlike a composite's, `from` may be `{controls}`, the component's own. A page hears its strips' events at their homes, and `{target: {template: <Camera strip>}}` hears every strip's.
-- **Actions** are `CompositeAction`s: each runs a flow the component owns, with an `action` trigger (flows §1.1), per instance. A component is a target, `{component: <ID>}`, and so is each item of a shown instance (`<ID>[<key>]`) and each child, by its identity (`<shown component's ID>/<slug>…`, §8). `scroll` is built in (§8.2).
-- **A component is still not a connection.** It has no alias, no config and no `connected`, isn't listed with the connections, and is placed only as a child or by `show` ([§11.18](#1118-components-have-their-own-state-events-and-actions-m10)).
-
-```yaml
-name: Camera strip
-params:
-  camera: { kind: target, constraint: { template: <Camera's ID> }, required: true }
-state:
-  mode:   { schema: { enum: [tally, iris] }, initial: tally }   # writable
-  live:   { value: { expr: "target(params.camera).tally.program" } }
-events:
-  selected: { from: { controls: tally }, event: press }
-actions:
-  setMode:
-    params: { type: object, properties: { mode: { enum: [tally, iris] } }, required: [mode] }
-    flow: <owned flow: set state.mode = input.mode>
-```
 
 ---
 
@@ -561,7 +502,7 @@ children:
 - **The child owns every control of `over`.** A binding or another child on one of them is `duplicateControl`.
 - **Each item is an instance** at `<container's home>.parts.<slug>.items[<key>]`, created and ended with the list (§4), whether or not it's scrolled onto a control: its params, helpers' cells and owned flows go on while it's off. Its identity is `<child's identity>[<key>]`, and its owned flows run as `<flow>@<child's identity>[<key>]`. Nothing is saved per item.
 - **Triggers see the item.** An event from one of its controls carries `item`, `index` and `key` in `trigger`, so one flow owned by the template, or one trigger on the container's controls, handles the whole grid.
-- **`overflow: "scroll"`** keeps the offset at `<container's home>.parts.<slug>.offset`: the first item on a control. The `scroll` core action (**(M10)** the shown component's own `scroll` action) moves it, to an offset or by some from where it is ([core actions §3.1](core-actions.md)), kept between 0 and the number of items past the controls. A list that shrinks is shown from the furthest offset that still fills its controls.
+- **`overflow: "scroll"`** keeps the offset at `<container's home>.parts.<slug>.offset`: the first item on a control. The `scroll` core action moves it, to an offset or by some from where it is ([core actions §3.1](core-actions.md)), kept between 0 and the number of items past the controls. A list that shrinks is shown from the furthest offset that still fills its controls.
 
 ---
 
@@ -626,11 +567,11 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *A cap from the turn budget:* stopping where the budget runs out would make the same project build a different number of items on a Pi and on a Mac.
 
 ### 11.4 Composite connections
-- **Decided:** a composite is a connection (plugin `core.composite`) defined in the project, with params, state as cells, actions that each run a flow it owns (**(M10)**; `forward` before, §11.17), and re-emitted events (§6). A composite template is the contract that a constraint names (§6.5). Nothing downstream knows it's composite. Causation runs through it, so `why` reaches the real device, and its actions are `internal` while the actions they cause are gated themselves.
+- **Decided:** a composite is a connection (plugin `core.composite`) defined in the project, with params, state as cells, actions that each run a flow it owns (§11.17), and re-emitted events (§6). A composite template is the contract that a constraint names (§6.5). Nothing downstream knows it's composite. Causation runs through it, so `why` reaches the real device, and its actions are `internal` while the actions they cause are gated themselves.
 - **Why:** a "camera" on a show is several devices: PTZ from one connection, tally from the switcher, record state from a recorder, an iris from a CCU. A composite makes "Camera A" one target. Its template gives every camera the same shape, so one component or flow works with all of them, and devices from different plugins are bridged in the template, where users can see and change it, without writing a plugin. A composite's state is only as fresh as what it reads.
 - **Rejected:**
   - *Aggregator plugins:* hand-written per combination, and the journal sees only the aggregator.
-  - *Device interfaces that composites implement, with `delegate` to pass a whole interface through:* dropped with device interfaces themselves ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)). Without them, a template declares each action it offers, which is more typing for a composite that only passes a PTZ through, and keeps its shape the same whatever an instance binds.
+  - *Device interfaces that composites implement, with `delegate` to pass a whole interface through:* dropped with device interfaces themselves ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)). Without them, a template declares each action it offers, which is more typing for a composite that only passes a PTZ through, and keeps its shape the same whatever an instance binds.
   - *Standalone interface implementations* (an entity mapping a connection onto an interface): moot without device interfaces; a composite does the mapping.
   - *Targets spanning several connections* (`{conn: [a, b]}`): every place that resolves a target would merge state and route actions.
   - *Component parameters only:* every component, binding and flow repeats the wiring, and nothing can select "a camera" as one thing.
@@ -639,7 +580,6 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *A random ID per item:* it would change on every restart, since items are never saved (§4), so a stored target would stop pointing at its camera.
 - **A composite's `forEach` over `targets` picks plugins' connections only** (§6.4). Components' and flows' lists can pick composites.
   - *Letting it pick composites:* composites would contain composites, which is out of scope, and a composite whose list picks its own template's instances would grow an item each time it listed one.
-  - **(M10) Revised:** composites contain composites as parts (§6.8), so a list may pick composites by `{template}`. The growth is stopped where it's written: a list that could pick its own template's instances, or a template that contains it, is `recursiveTemplate`, and `{plugin: "core.composite"}` stays `unsupported`.
 
 ### 11.5 Params that hold a component or a flow
 - **Decided:** a param can be `kind: "component"` or `kind: "flow"`, bound to a template's ID as a literal, and a body names it with `{param}` wherever it would name a component or a flow (§1.2). What's chosen is checked against where it's used, for every instance, on save.
@@ -675,7 +615,6 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *Inline component bodies in children:* a second way to write a key beside a binding. A repeated child names a component; the editor makes one from a key in one step.
   - *Bindings and children as their own entities pointing at their container,* as `control_binding` and `placement` were: two shapes for the same thing, a plugin's component and a project's page stored differently, and one key's meaning spread across rows.
   - *Composites as components with no controls:* a composite is a device you build, targeted by actions and constraints; a component is what's on keys. Merging them would make every component a possible target.
-    - **(M10)** Every component becomes a target anyway (§7.5), and the two share their state, events and actions. They still aren't merged: a composite has an alias and is listed and picked as a device, and a component is placed on controls and chosen by resolution ([overview: Foundations](overview.md#one-interface-for-every-kind-m10-1)).
   - *Keeping the `layer` root and naming:* two names for one thing in every expression, path and API.
   - *Migrating projects saved with layers:* none had been saved outside development, so the code would only ever have run on test data. A project saved before M9 doesn't load.
 
@@ -688,7 +627,7 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *Expanding at each input or draw:* the same result recomputed on the hot path, which has a turn budget (dataflow §5).
 
 ### 11.10 A child's scroll moves by a core action
-- **Decided:** the offset of a child with `overflow: "scroll"` is state at `<home>.offset`, and only the `scroll` core action writes it, clamped to its items (§8.2). **(M10)** It's the shown component's own `scroll` action, as every kind takes its own actions ([core actions](core-actions.md)).
+- **Decided:** the offset of a child with `overflow: "scroll"` is state at `<home>.offset`, and only the `scroll` core action writes it, clamped to its items (§8.2).
 - **Why:** paging a grid is something a key or a flow does, so it's an action like `navigate`: journaled, gated, and with the run as its origin. Clamping where it's written means a "next page" key can't scroll into nothing.
 - **Rejected:**
   - *A `set` step on `component.…offset`:* `set` writes `vars` and `local` only, and opening the `component` root to it would let a flow write params and helpers' cells too.
@@ -737,35 +676,11 @@ Why composition works this way, and what was rejected. Keep these notes when the
 - **Rejected:**
   - *Making the project an explicit owner:* every free-standing flow would carry an owner that says nothing, and `{controls}` and `params` would still need the real owner to mean anything.
 
-### 11.17 What a composite action does is a flow (M10)
+### 11.17 What a composite action does is a flow
 - **Decided:** every composite action runs a flow its composite owns (§6.2). One that only passes on to another target is a one-action flow, edited as one action, as a key's press is (§11.14).
 - **Why:** `forward` was a one-step flow with its own shape, validation and editor, and no run, so `why` on a forwarded action had one hop fewer than on a flow action, and turning "recall the preset" into "recall, wait, open the iris" meant rewriting it. Keys already chose a flow for one action. With one shape there's one editor, and every composite action has a run, a status and a concurrency mode, so checks, branches per make, waits and retries are steps added to a flow that's already there.
-- **Cost:** a run per call, journaled as `run.started`, a step and `run.finished`. A sink driving a composite action at its default 20 ms rate limit makes 50 runs a second; M10 measures that against the journal and the turn budget before `forward` goes.
+- **Cost:** a run per call, journaled as `run.started`, a step and `run.finished`. A sink driving a composite action at its default 20 ms rate limit makes 50 runs a second. Measured end to end (`composite_sink_load` in covalence-server), each run takes about 4 ms, runs keep up over 10 minutes, and a key still redraws in about 4 ms. The real cost is the store: a run adds about 6 stored rows to each call, so the sink writes about 700 rows a second where `forward` wrote 440, until inputs are batched (state spec §2.4).
 - **Rejected:**
   - *Keeping `forward` beside flows:* two ways to say what an action does, chosen by how many steps it has today.
   - *A flow with no journaled run for one-action flows:* a flow that journals differently by its length, which is the second shape again.
-
-### 11.18 Components have their own state, events and actions (M10)
-- **Decided:** a component declares state, events and actions in the shapes a composite uses (§7.5), and is a target, as is each item and child of it. Owned flows write its writable state; nothing else does.
-- **Why:** one interface for every kind ([overview: Foundations](overview.md#one-interface-for-every-kind-m10-1)). A value of a whole component, such as "any camera on this page is live", had to sit on a helper of a control that didn't need it, or in a variable shared by every instance (dataflow §9, question 5). A strip couldn't be told "show iris" by a flow on another deck, or say "my camera was picked" as one event. The shapes are the composite's, so the same editor and validator serve both.
-- **Rejected:**
-  - *Helpers only:* a value tied to one control, and lost when that control is reassigned.
-  - *Variables per component:* one value for every instance, so params can't reach it.
-  - *Commanding a component through a composite made for it:* two things to keep in step for one, which is the drift §11.1 exists to stop.
-  - *Making a component a connection when it has actions:* it would gain an alias, config and a place in the connections list it has no use for, and a component's kind would change with its fields.
-
-### 11.19 Composites contain composites (M10)
-- **Decided:** a composite's body can hold instances of other composite templates as parts, one or one per item (§6.8). Each part is a composite with a derived ID and its home as its alias, reached by the container as `parts`.
-- **Why:** a rig is made of cameras, and a stage box of channels. With references only (§3.1), each container binds loose devices, and the rig can't give its cameras a lifetime and a home that come and go with it. Parts are what children are to components, so nesting works the same in both kinds.
-- **Rejected:**
-  - *References only,* through target params: what composites had, which can't make the cameras the rig is made of.
-  - *Parts as stored entities pointing at their container:* the shape §11.8 rejected for bindings and placements.
-  - *Passing a part's actions through:* the container's shape would change with what its parts are (§6.5).
-
-### 11.20 Composites are called custom connections (M10)
-- **Decided:** the UI and the specs call a composite a **custom connection**: a connection the user makes, beside a plugin's. The entity becomes `custom_connection` at `/custom-connections`, and its plugin `core.custom`; projects saved with `composite` don't load, as nobody runs Covalence yet.
-- **Why:** users look for it with the connections, and "composite" said how it's made rather than what it is: one more term to learn for a connection.
-- **Rejected:**
-  - *Keeping "composite":* a word of its own for something used exactly as a connection.
-  - *"Built connection":* considered; "custom" is the plainer word for one the user made.
-  - *Renaming the UI only:* the specs, API and fixtures would use a word the user never sees.
+  - *A suppressed step failing the composite action:* it would fail where `forward` succeeded, so a flow that calls the composite would stop at a step the gate only meant to hold back.

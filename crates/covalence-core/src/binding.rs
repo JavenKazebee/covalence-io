@@ -121,16 +121,13 @@ pub fn gesture_duration(value: &Json) -> Result<std::time::Duration, String> {
     }
 }
 
-/// A helper (bindings §5, surfaces §4.3): a reducer whose `on` and input
-/// default to its control, and whose value is a cell under the component.
+/// A helper (bindings §5, surfaces §4.3): a cell (dataflow §5) on a control,
+/// named by its key in `helpers`. A reducer's `on` and input default to
+/// its control.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Helper {
-    pub reducer: crate::transform::Reducer,
-    /// The cell's name; default the helper's key.
-    pub name: Option<String>,
+    pub cell: crate::dataflow::Cell,
     pub scope: HelperScope,
-    pub to: Vec<crate::dataflow::Sink>,
-    pub journal: Option<crate::variable::Journaling>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,82 +144,43 @@ impl<'de> Deserialize<'de> for Helper {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error;
         let Json::Object(mut map) = Json::deserialize(deserializer)? else {
-            return Err(D::Error::custom("a helper is {use: \"toggle\", …}"));
+            return Err(D::Error::custom(
+                "a helper is a cell: {value: {use: \"toggle\"}, …}",
+            ));
         };
-        let take = |map: &mut serde_json::Map<String, Json>, k: &str| map.remove(k);
-        let name = match take(&mut map, "as") {
-            None => None,
-            Some(Json::String(s)) => Some(s),
-            Some(_) => return Err(D::Error::custom("as: a helper's name is text")),
-        };
-        let scope = take(&mut map, "scope")
+        // The shapes a helper had before it was a cell (bindings §5).
+        if map.contains_key("as") {
+            return Err(D::Error::custom(
+                "a helper is named by its key in `helpers`, not `as`",
+            ));
+        }
+        if map.contains_key("use") {
+            return Err(D::Error::custom(
+                "a helper's source goes under `value`: {value: {use: …}}",
+            ));
+        }
+        let scope = map
+            .remove("scope")
             .map(serde_json::from_value)
             .transpose()
             .map_err(|e| D::Error::custom(format!("scope: {e}")))?
             .unwrap_or_default();
-        let to = match take(&mut map, "to") {
-            None => Vec::new(),
-            Some(Json::Array(items)) => serde_json::from_value(Json::Array(items))
-                .map_err(|e| D::Error::custom(format!("to: {e}")))?,
-            Some(one) => vec![
-                serde_json::from_value(one).map_err(|e| D::Error::custom(format!("to: {e}")))?,
-            ],
-        };
-        let journal = take(&mut map, "journal")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|e| D::Error::custom(format!("journal: {e}")))?;
-        if !map.contains_key("use") {
-            return Err(D::Error::custom(
-                "a helper names its reducer: {use: \"toggle\", …}",
-            ));
-        }
-        let reducer =
-            match Source::<Json>::from_json(Json::Object(map)).map_err(D::Error::custom)? {
-                Source::Use { transform, .. } => match *transform {
-                    crate::transform::Transform::Reducer(r) => *r,
-                    other => {
-                        return Err(D::Error::custom(format!(
-                            "a helper is a reducer, and {} isn't one",
-                            other.id()
-                        )));
-                    }
-                },
-                _ => unreachable!("an object with `use` is a transform"),
-            };
-        Ok(Helper {
-            reducer,
-            name,
-            scope,
-            to,
-            journal,
-        })
+        let cell = serde_json::from_value(Json::Object(map)).map_err(D::Error::custom)?;
+        Ok(Helper { cell, scope })
     }
 }
 
 impl Serialize for Helper {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::Error;
-        let mut map = self.reducer.to_map().map_err(S::Error::custom)?;
-        if let Some(n) = &self.name {
-            map.insert("as".into(), Json::String(n.clone()));
-        }
+        let Json::Object(mut map) = serde_json::to_value(&self.cell).map_err(S::Error::custom)?
+        else {
+            return Err(S::Error::custom("a cell is an object"));
+        };
         if self.scope != HelperScope::Component {
             map.insert(
                 "scope".into(),
                 serde_json::to_value(self.scope).map_err(S::Error::custom)?,
-            );
-        }
-        if !self.to.is_empty() {
-            map.insert(
-                "to".into(),
-                serde_json::to_value(&self.to).map_err(S::Error::custom)?,
-            );
-        }
-        if let Some(j) = &self.journal {
-            map.insert(
-                "journal".into(),
-                serde_json::to_value(j).map_err(S::Error::custom)?,
             );
         }
         Json::Object(map).serialize(serializer)
@@ -355,16 +313,15 @@ impl ControlBinding {
             .iter()
             .filter(|(_, h)| h.scope == HelperScope::Component)
             .map(|(k, h)| {
-                let name = h.name.clone().unwrap_or_else(|| k.clone());
                 let home = match &self.part {
-                    Some((part, control)) => part.key("controls").key(control).key(&name),
+                    Some((part, control)) => part.key("controls").key(control).key(k),
                     None => StatePath::new(
                         crate::source::Root::Component.as_str(),
                         vec![
                             key(component_slug),
                             key("controls"),
                             key(&self.control),
-                            key(&name),
+                            key(k),
                         ],
                     ),
                 };
@@ -399,7 +356,6 @@ impl ControlBinding {
             .iter()
             .filter(|(_, h)| h.scope == HelperScope::Surface)
             .map(|(k, h)| {
-                let name = h.name.clone().unwrap_or_else(|| k.clone());
                 let home = StatePath::new(
                     crate::surface::STATE_ROOT,
                     vec![
@@ -407,7 +363,7 @@ impl ControlBinding {
                         key("controls"),
                         key(&self.control),
                         key("helpers"),
-                        key(&name),
+                        key(k),
                     ],
                 );
                 let from = EventSource::Surface {
@@ -433,47 +389,41 @@ impl ControlBinding {
         from: crate::flow::EventSource,
         surface: Option<String>,
     ) -> crate::dataflow::CellDef {
-        use crate::dataflow::{CellDef, ControlContext, JournalMode};
+        use crate::dataflow::{CellDef, ControlContext};
+        use crate::transform::Transform;
         use crate::transform::reducer::On;
-        let mut reducer = h.reducer.clone();
-        match &mut reducer.on {
-            Some(on) if on.from.is_none() => on.from = Some(from),
-            Some(_) => {}
-            None => {
-                reducer.on = Some(On {
-                    from: Some(from),
-                    event: None,
-                    filter: None,
-                })
+        let mut def = h.cell.def(id, home);
+        // A reducer's `on` and input default to the control (bindings §5); a
+        // stateless source is a computed value at the control.
+        let mut input = false;
+        if let Source::Use { transform, .. } = &mut def.source
+            && let Transform::Reducer(reducer) = &mut **transform
+        {
+            match &mut reducer.on {
+                Some(on) if on.from.is_none() => on.from = Some(from),
+                Some(_) => {}
+                None => {
+                    reducer.on = Some(On {
+                        from: Some(from),
+                        event: None,
+                        filter: None,
+                    })
+                }
             }
+            input = reducer.input.is_none()
+                && reducer
+                    .definition()
+                    .is_some_and(|d| d.steps.input.is_some());
         }
-        let input = reducer.input.is_none()
-            && reducer
-                .definition()
-                .is_some_and(|d| d.steps.input.is_some());
         CellDef {
             named: self.named(),
-            journal: match &h.journal {
-                Some(crate::variable::Journaling::Sampled { sampled }) => {
-                    JournalMode::Sampled(sampled.get())
-                }
-                _ => JournalMode::Full,
-            },
-            to: h.to.clone(),
             control: Some(ControlContext {
                 component: self.component.clone(),
                 control: self.control.clone(),
                 input,
                 surface,
             }),
-            ..CellDef::new(
-                id,
-                home,
-                Source::Use {
-                    transform: Box::new(crate::transform::Transform::Reducer(Box::new(reducer))),
-                    fallback: None,
-                },
-            )
+            ..def
         }
     }
 
@@ -720,16 +670,10 @@ impl Validation<'_> {
         self.result(prop, b, base);
     }
 
-    /// A helper (bindings §5): its reducer's sources and its sinks.
+    /// A helper (bindings §5): its cell's source and its sinks.
     fn helper(&mut self, helper: &Helper, base: &[PathSegment]) {
-        let source = Source::Use {
-            transform: Box::new(crate::transform::Transform::Reducer(Box::new(
-                helper.reducer.clone(),
-            ))),
-            fallback: None,
-        };
-        self.sources(&source, base, true);
-        for (i, sink) in helper.to.iter().enumerate() {
+        self.sources(&helper.cell.value, &at(base, &[key("value")]), true);
+        for (i, sink) in helper.cell.to.iter().enumerate() {
             let here = at(base, &[key("to"), index(i)]);
             match sink {
                 crate::dataflow::Sink::Set { set } => {

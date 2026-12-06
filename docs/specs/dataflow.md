@@ -19,7 +19,7 @@ This spec defines the small set of primitives that everything reactive in Covale
 
 Shapes use TypeScript notation. The source of truth is the Rust types in `covalence-core` ([overview: project entities](overview.md#project-entities-are-rust-types)).
 
-**Markers.** **(M6)**, **(M8)** and **(M9)** name the milestone that implements a rule: [M6](../milestones/m6-primitives.md), [M8](../milestones/m8-dataflow.md), [M9](../milestones/m9-composition.md). **(M10)** is [M10](../milestones/m10-one-interface.md), not built. **(Later)** has no milestone yet.
+**Markers.** **(M6)** and **(M8)** name the milestone that implements a rule: [M6](../milestones/m6-primitives.md), [M8](../milestones/m8-dataflow.md). [M9](../milestones/m9-composition.md)'s rules are unmarked, as built, and what it left is marked **Not built**. **(Later)** has no milestone yet.
 
 ---
 
@@ -38,8 +38,8 @@ type Source<T> =
 type Ref =
   | { conn: string; path: Path }              // a connection's state, ID form (state spec §1.1)
   | { target: Source<Target>; path: Path }    // through a target (plugin protocol spec §13.9)
-  | { root: "vars" | "sys" | "surface" | "component" | "flow"; path: Path }   // (M9) `component` was `layer`
-  | { scope: string; path: Path };            // (M9) a scope name (§8): params, item, self
+  | { root: "vars" | "sys" | "surface" | "component" | "flow"; path: Path }   // `component` was `layer`
+  | { scope: string; path: Path };            // a scope name (§8): params, item, self
 
 type Expr = string;
 type Path = PathSegment[];                    // plugin protocol spec §13.3
@@ -92,7 +92,7 @@ type Selector<Id> =
 | Domain | `Id` | Extra forms | Universe for `not` |
 |---|---|---|---|
 | **Controls** | a control ID | `{region: Rect}`, `{near: "left" \| "right" \| "above" \| "below", of: string}`, `{has: {inputs?, outputs?}}` | the controls of the component or surface it's on |
-| **Targets** | `Target` (`{conn}`; a string is a connection ID) | `{plugin: string}`, `{template: string}` (M9) | every connection |
+| **Targets** | `Target` (`{conn}`; a string is a connection ID) | `{plugin: string}`, `{template: string}` | every connection |
 | **Paths** | `Ref` | `{match: PathPattern}` | none: `not` only inside `all` |
 | **Entities** | an entity ID | `{tag: string}` (Later) | every entity of the type |
 
@@ -115,7 +115,7 @@ Every event happens **at a node in the state tree** and has a **name**. The text
 | A control's input | the control | `surface.deck.controls.k3:press`, `surface.mixer.controls.dial1:turn` |
 | A transform's (M8) | its cell (§5) | `vars.armed:on`, `component.cams.controls.dial1.camera:select` |
 | A flow's | the flow | `flow.preService:started`, `flow.preService:finished`, `flow.preService:failed` |
-| A composite's (M9) | the composite's root | `camA:tallyChanged` |
+| A composite's | the composite's root | `camA:tallyChanged` |
 | The core's | `sys` | `sys:startup` with `{reason: boot \| failover}` |
 
 - **Events are journaled as one kind,** `event` ([state spec §2.2](state-and-event-log.md)), with the node's path in ID form, the name, the payload and its context: `surface`, `component`, `control` and `item` for control input; `conn` for a target's. `input.event` is folded into it.
@@ -137,11 +137,11 @@ type EventSource =
   | { target: Selector<Target> }                              // connections, items, plugins, composite templates
   | { component: string; controls?: Selector<ControlId> }     // a component's controls, wherever it's shown or used, per surface (M8: `layer`)
   | { surface: string; controls?: Selector<ControlId> }       // whatever component controls them
-  | { controls: Selector<ControlId> };                        // (M9) in a flow a component owns: its controls
+  | { controls: Selector<ControlId> };                        // in a flow a component owns: its controls
 ```
 
 - **Every form reduces to a path pattern and a context filter.** `{component: C, controls: [k0]}` is `{path: {match: "surface.*.controls.*"}}` where `C` is the event's `component` or in its `instance` chain, on C's control `k0`. `{target: {template: T}}` is the roots of every instance of `T` and their items. The matcher indexes them, so a trigger costs nothing until its events happen.
-- **The `trigger` payload is the same for every event:** `{path, event, payload, captures?, source?, surface?, component?, control?, item?, index?, instance?}`. `source` is the target, for target events. `captures` are the pattern's matches. **(M9)** `instance` is the chain of instances the event came from ([composition §5](composition.md)).
+- **The `trigger` payload is the same for every event:** `{path, event, payload, captures?, source?, surface?, component?, control?, item?, index?, instance?}`. `source` is the target, for target events. `captures` are the pattern's matches. `instance` is the chain of instances the event came from ([composition §5](composition.md)).
 - **A `component` source matches per surface,** on whichever surfaces that component had the control when the input arrived, as `control` triggers did (surfaces §7).
 
 ---
@@ -199,7 +199,7 @@ interface ReducerOptions {
 | `script` | `on`, `input` | `source: Expr` | whatever it returns | whatever it returns |
 
 - **A reducer needs a home.** Its value has to live somewhere for others to read, so it may only appear as a cell's source (§5): a variable, a control binding's helper, a composite's state, a component's helper. Inside a display binding or a step parameter it's `unsupported`.
-- **Defaults from the control.** As a control binding's helper, `on` defaults to that control's events and `input` to its input state, so `{value: {use: "toggle"}}` (**(M10)**; `{use: "toggle"}` before) is enough for a latching key.
+- **Defaults from the control.** As a control binding's helper, `on` defaults to that control's events and `input` to its input state, so `{value: {use: "toggle"}}` is enough for a latching key.
 - **Options can follow state:** every option is a `Source`, re-read when its reads change.
 - **Time** comes from the scheduler: a reducer gets `now` with each step and can ask to be woken at a time, which is how `velocity` decays. It never reads a clock itself.
 
@@ -209,9 +209,9 @@ interface ReducerOptions {
 - **`pickup`** (`absolute` only) ignores input until it crosses the followed value.
 - These are the rules [surfaces §11.2](surfaces.md#112-surfaces-are-two-way-devices-and-control-input-is-state) gave helpers, unchanged.
 
-### 4.4 Transform definitions (M8; others' in M9)
+### 4.4 Transform definitions (M8)
 
-Every transform has a **definition**: a pure JavaScript module run in the core's sandbox ([flows §11.2](flows.md#112-expressions-and-scripts-one-language-sandboxed-by-where-code-runs)). The built-in transforms are defined this way first ([§10.3](#103-sources-transforms-and-sinks-helpers-are-transforms)), and plugins and projects add their own with the same format (M9).
+Every transform has a **definition**: a pure JavaScript module run in the core's sandbox ([flows §11.2](flows.md#112-expressions-and-scripts-one-language-sandboxed-by-where-code-runs)). The built-in transforms are defined this way first ([§10.3](#103-sources-transforms-and-sinks-helpers-are-transforms)), and plugins and projects add their own with the same format.
 
 ```js
 export default defineTransform({
@@ -235,8 +235,8 @@ export default defineTransform({
 - **Pure functions only.** No host API, no clock (`now` is passed in), no randomness, no state between calls except what `step` returns. The core keeps the state. A step can return `wakeAt` (ms, scheduler time) to be stepped again with `event: undefined`.
 - **Limits:** the bindings' 10 ms per call and the expression memory limit. A failing step keeps the previous state and value and is reported like a binding error.
 - **Native implementations are allowed** for speed, if a conformance suite runs the definition and the native code over the same inputs and requires equal states, values and events. The definition is the specification.
-- **Names.** Built-ins are bare (`toggle`). **(M9)** A plugin's are `<plugin id>/<id>` (`io.covalence.streamdeck/ringLevel`), and a project's are `project/<slug>`. A breaking change is a new `version`, and a saved `use` may name one (`toggle@1`).
-- **(M9) Plugins' and the project's** definitions are checked as they load: the module describes itself, `result`, each option and each event is a schema, and it's a reducer. A stateless one isn't supported yet. They have no native implementation, so the core steps them in the sandbox. A project's is the `transform` entity, `{id, name, slug, source}`, at `/transforms`: saving one that doesn't load is `invalid` at `source`, and one that's used can't be deleted (`409`). The project's and plugins' definitions load at startup before anything that names them; a cell whose definition isn't loaded keeps its value.
+- **Names.** Built-ins are bare (`toggle`). A plugin's are `<plugin id>/<id>` (`io.covalence.streamdeck/ringLevel`), and a project's are `project/<slug>`. A breaking change is a new `version`, and a saved `use` may name one (`toggle@1`).
+- **Plugins' and the project's** definitions are checked as they load: the module describes itself, `result`, each option and each event is a schema, and it's a reducer. A stateless one isn't supported yet. They have no native implementation, so the core steps them in the sandbox. A project's is the `transform` entity, `{id, name, slug, source}`, at `/transforms`: saving one that doesn't load is `invalid` at `source`, and one that's used can't be deleted (`409`). The project's and plugins' definitions load at startup before anything that names them; a cell whose definition isn't loaded keeps its value.
 - **The test bench.** `POST /transforms/test` runs a definition that isn't saved, `{source, options?, steps}`, each step `{event?, input?, follow?, now?}` as in the conformance suites, and answers `{definition, trace, error?}`: what the module says about itself, the state, value, events and `wakeAt` after `init` and after each step, and where it stopped, `"source"`, `"init"` or a step's index. The transform editor runs it as the module, options or steps change ([§10.5](#105-the-test-bench-runs-in-the-core)).
 
 ---
@@ -249,19 +249,17 @@ A **cell** is a source with a home in the state tree. It's how a computed or acc
 |---|---|---|
 | A variable (§6) | `vars.<slug>` | the `variable` entity's `value` |
 | A control's helper | `<component's home>.controls.<id>.<name>`, or with `scope: "surface"`, `surface.<slug>.controls.<id>.helpers.<name>` | a control binding's `helpers` (bindings §5) |
-| A composite's state (M9) | `<alias>.<path>`, or per item `<alias>.items[<key>].<path>` | the composite's `state` (composition §6) |
-| **(M10)** A component's state | `<component's home>.<path>` | the component's `state` (composition §7.5) |
+| A composite's state | `<alias>.<path>`, or per item `<alias>.items[<key>].<path>` | the composite's `state` (composition §6) |
 
 ```ts
-interface Cell {                      // (M10) a declared cell's own fields
+interface Cell {                      // a declared cell's own fields
   value: Source<Value>;               // a stateless source or a reducer (§4)
   to?: Sink[];                        // §7
   journal?: "full" | { sampled: Duration };   // §5.1
 }
 ```
 
-- **(M10) Every declared value is a `Cell`,** wherever it lives: a variable, a helper, and a composite's or a component's `state` (composition §6.1, §7.5), which are keyed by dotted path. One without `value` is **writable**, with `schema` and `initial`: a variable is written by flows, a composite's or component's only by the flows it owns.
-- **(M10) One shape for a declared cell.** A variable (§6) and a helper (bindings §5) are each a `Cell` plus where it lives: a variable adds `slug`, `schema`, `initial` and `persist`, and a helper `scope`. One validator and one editor panel serve both. The source is nested under `value`, so a transform's options never share an object with `to` or `scope`, and a project or plugin transform can have options by any name. A composite's state leaves are sources with no sinks, so they stay plain sources (composition §6.1). Until M10 lands, a helper spreads its reducer's options beside its own fields and is named by `as` or its key.
+- **One shape for a declared cell.** A variable (§6) and a helper (bindings §5) are each a `Cell` plus where it lives: a variable adds `slug`, `schema`, `initial` and `persist`, and a helper `scope`. One editor panel serves both. The source is nested under `value`, so a transform's options never share an object with `to` or `scope`, and a project or plugin transform can have options by any name. A composite's state leaves are sources with no sinks, so they stay plain sources (composition §6.1). A helper in the shape before this, with its reducer's options beside its own fields or a name in `as`, is `invalid`.
 
 ### 5.1 Writing
 - **A cell's value is state.** A change is journaled as a `state.patch` with origin `{core: "dataflow"}`, `cause` → the latest entry among its reads that changed (or the event that stepped it), so `why` on anything that read a cell reaches the input that moved it.
@@ -311,7 +309,7 @@ How [state spec §7.6](state-and-event-log.md#76-editing-a-running-show)'s rule 
 Variables become a declared entity. The `vars` root stays.
 
 ```ts
-interface Variable extends Partial<Cell> {   // project entity `variable`; (M10) its cell fields are a Cell's
+interface Variable extends Partial<Cell> {   // project entity `variable`; its cell fields are a Cell's
   id: string;
   name: string;
   slug: string;                       // state: vars.<slug>
@@ -357,7 +355,7 @@ type Sink =
 
 ---
 
-## 8. Scope (M9 for `params`, `self` beyond `show` fields, and `forEach`)
+## 8. Scope
 
 What an expression or `{scope}` ref can name depends on where it's evaluated. **Nothing is inherited implicitly:** a container that needs a value from around it declares a parameter, and whoever places it binds that parameter, the way a function takes arguments.
 
@@ -368,8 +366,6 @@ What an expression or `{scope}` ref can name depends on where it's evaluated. **
 | `params` | the body of a template: a composite, a component, a flow, and the flows they own; a shown component's `show` fields | the **own** instance's parameters ([composition §1](composition.md)). In a nested instance, the innermost one's. A free-standing flow sees only its own |
 | `self` | a shown component's `controls` and `show` fields | the surface being resolved (surfaces §5.2) |
 | `self` | a control binding, a helper, a child's params | `{surface, component, control}`: where it's being evaluated |
-| `state` **(M10)** | the body of a composite or a component, and the flows they own | the **own** instance's declared state (composition §6.1, §7.5), read at its home |
-| `parts` **(M10)** | the body of a composite, and the flows it owns | its parts, each a target, or a list of them with `forEach` (composition §6.8) |
 | `item`, `index`, `key` | an instance's `params` and `show`, when it has `forEach` | the item this instance is for ([composition §4](composition.md)). Not inside the body |
 
 - **`self` in `show` fields** is a name in expressions for `surface.<slug>` of the surface being resolved, and reads through it are tracked at their real paths. A connection alias can't be `self`.
@@ -385,8 +381,7 @@ What an expression or `{scope}` ref can name depends on where it's evaluated. **
 2. Should `Selector<Entities>` get tags (`{tag: "foh"}`) for surfaces and components, and are tags their own entity?
 3. Should sinks support `when` (only send while armed), or is a `rules` source that gives `undefined` (which sends nothing) enough?
 4. Is 16 levels of cell depth a sensible limit, or should depth only be bounded by the turn budget?
-5. ~~**(M10)** Should a component declare cells of its own, apart from any control, and under what name do its bindings read them?~~ Proposed for M10: yes, as its `state`, read as `state` (composition §7.5).
-6. **Could sinks be flows?** A sink is "when this value changes, send this action, latest wins, rate-limited": a flow with a `state` trigger, a concurrency mode that drops all but the latest, and one step. It's separate because of a run per change (§10.3). M10 measures that cost for composite actions; if a run per change holds the budgets, a sink could become that flow, and the primitive goes.
+5. A helper's `value` can be a stateless source, which gives a component a computed value at its home, but only on one of its controls. Should a component declare cells of its own, apart from any control, and if so, under what name do its bindings read them?
 
 ---
 
@@ -418,15 +413,14 @@ Why dataflow has these primitives, and what was rejected. Keep these notes when 
   - *Helpers only on controls:* a workaround for every other input, and value mappings back as a second entity.
   - *Flows for everything continuous* (`state` trigger → `set`): a run per fader movement, no rate limiting, and nothing in the state tree to say a value is computed.
   - *A node-graph dataflow with wires:* flows already chose expressions over wires for readability (flows §11.1), and sources name what they read.
-- **(M10) A declared cell is one shape,** `Cell` (§5): `value`, `to` and `journal`. A variable adds where it lives and its type, a helper its `scope`, and a helper's source is nested under `value`.
+- **A declared cell is one shape,** `Cell` (§5): `value`, `to` and `journal`. A variable adds where it lives and its type, a helper its `scope`, and a helper's source is nested under `value`.
 - **Why:** variables and helpers were the same idea written two ways, and a helper spread its reducer's options beside `as`, `scope`, `to` and `journal`, so a project or plugin transform with an option of one of those names couldn't be a helper, and a helper had two names (`as` and its key).
 - **Rejected:**
   - *Helpers as variables declared on a component, with the control named inside the reducer:* helpers would leave their binding, and with it the rules that tie them to whichever component has the control's input (surfaces §5.2.1) and their identity through a binding's move (§5.4).
   - *Composite state leaves as `Cell`s:* nothing needs a composite's state to drive a sink yet, and a leaf's `{value}` would collide with a source's `{value}` literal form (§1.1).
-    - **(M10) Revised:** composite and component state are `Cell`s keyed by dotted path (composition §6.1, §7.5). Flat keys mean a leaf is never confused with a branch, and with one interface for every kind ([overview: Foundations](overview.md#one-interface-for-every-kind-m10-1)) every declared value takes the same shape, writable ones included.
 
 ### 10.4 Transforms are sandboxed definitions
-- **Decided:** every transform has a definition (§4.4): a pure JavaScript module (`defineTransform`) with options, result type and events, and `compute` or `init` and `step`, run in the core's QuickJS under the bindings' limits, with time passed in and no host API. The built-ins are written this way first, so the definition is the specification; a native implementation is allowed when the conformance suite shows the same states, values and events. Plugins ship transforms in their manifest and projects define their own (M9). They run in the core, so timing, replay and `why` are unaffected.
+- **Decided:** every transform has a definition (§4.4): a pure JavaScript module (`defineTransform`) with options, result type and events, and `compute` or `init` and `step`, run in the core's QuickJS under the bindings' limits, with time passed in and no host API. The built-ins are written this way first, so the definition is the specification; a native implementation is allowed when the conformance suite shows the same states, values and events. Plugins ship transforms in their manifest and projects define their own. They run in the core, so timing, replay and `why` are unaffected.
 - **Why:** keeping helpers out of plugins protected timing, replay and `why`, but meant every new curve or accumulator needed a core release. Running plugin-shipped definitions in the core's sandbox keeps those guarantees.
 - **The definition is the only specification,** stateless built-ins included. Their compiled expressions (§4.1) are what the editor shows and converts from, tested to agree, but they don't define the transform.
 - **Rejected:** plugin-defined helpers in the plugin host; every input would cross IPC, and timing would depend on the host (plugin protocol §13.6).

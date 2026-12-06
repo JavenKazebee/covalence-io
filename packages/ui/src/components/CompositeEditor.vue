@@ -4,7 +4,6 @@ import { api, ApiError } from "../api";
 import { entityHref } from "../compose/links";
 import { homeOf, usesOf, type ParamDef } from "../compose/model";
 import {
-  actionParamNames,
   compositeFromDraft,
   compositeToDraft,
   freshId,
@@ -23,6 +22,7 @@ import { useComposeStore } from "../stores/compose";
 import { useFlowsStore } from "../stores/flows";
 import { useSurfacesStore } from "../stores/surfaces";
 import EventSourceInput from "./EventSourceInput.vue";
+import ActionFlow from "./ActionFlow.vue";
 import ExprInput from "./ExprInput.vue";
 import InstancePanel from "./InstancePanel.vue";
 import OwnedFlows from "./OwnedFlows.vue";
@@ -32,7 +32,7 @@ import SourceInput from "./SourceInput.vue";
 /**
  * A composite connection (composition spec §6): an instance of a template,
  * with its params bound, or a template or plain composite with params, a
- * state tree of sources, actions that forward or run an owned flow, events
+ * state tree of sources, actions that each run a flow it owns, events
  * it re-emits, and the flows it owns.
  */
 const props = defineProps<{ id: string }>();
@@ -83,39 +83,13 @@ const ownedFlows = computed(() => flows.flows.filter((f) => f.owner === props.id
 
 // ---- Actions ----
 
-const plugins = computed(() => catalog.plugins.filter((p) => p.manifest !== null && !p.builtIn));
-const constraintKey = (a: ActionDraft) => {
-  const c = a.forward.constraint;
-  return c === undefined ? "" : "plugin" in c ? `plugin:${c.plugin}` : `template:${c.template}`;
-};
-function setConstraint(a: ActionDraft, key: string) {
-  const i = key.indexOf(":");
-  if (key === "") delete a.forward.constraint;
-  else a.forward.constraint = key.slice(0, i) === "plugin" ? { plugin: key.slice(i + 1) } : { template: key.slice(i + 1) };
-}
-/** The actions a forward's target can have, by its constraint, with their param names. */
-function targetActions(a: ActionDraft): { id: string; params: string[] }[] {
-  const c = a.forward.constraint;
-  if (c === undefined) return [];
-  if ("plugin" in c) {
-    return (catalog.manifest(c.plugin)?.actions ?? []).map((m) => ({ id: m.id, params: Object.keys(m.params.properties ?? {}) }));
-  }
-  const t = compose.composite(c.template);
-  return Object.entries(t?.actions ?? {}).map(([id, x]) => ({ id, params: actionParamNames(x) }));
-}
-function forwardParams(a: ActionDraft): string[] {
-  const known = targetActions(a).find((x) => x.id === a.forward.action)?.params ?? [];
-  return [...new Set([...known, ...Object.keys(a.forward.params ?? {})])];
-}
-function setForwardParam(a: ActionDraft, name: string, on: boolean) {
-  const params = { ...(a.forward.params ?? {}) };
-  if (on) params[name] = { expr: `input.${name}` };
-  else delete params[name];
-  a.forward.params = params;
-}
-function addForwardParam(a: ActionDraft) {
-  const name = prompt("Param name")?.trim();
-  if (name) setForwardParam(a, name, true);
+/**
+ * A flow was made or picked for an action: the composite now names it, and is
+ * saved so the action runs it (composition spec §6.2).
+ */
+async function chose(a: ActionDraft, flow: string) {
+  a.flow = flow;
+  await save();
 }
 
 function addAction() {
@@ -145,7 +119,10 @@ async function save() {
     const saved = await compose.saveComposite(result.composite);
     problems.value = saved.warnings.map((p) => ({ ...p, warning: true }));
     savedNote.value = saved.warnings.length > 0 ? "Saved, with warnings." : "Saved.";
+    // Actions still waiting for a flow aren't saved yet; they stay to be finished.
+    const pending = d.actions.filter((a) => a.flow === "");
     draft.value = compositeToDraft(saved.composite);
+    draft.value.actions.push(...pending);
     if (isNew.value) navigate({ tab: "composites", composite: saved.composite.id });
   } catch (e) {
     const found = e instanceof ApiError ? e.problems : null;
@@ -369,8 +346,8 @@ async function detach() {
       <section class="panel">
         <h3>Actions</h3>
         <p class="muted">
-          Each passes one action on to a connection, or runs a flow it owns. Steps read the action's params as
-          <code>input</code>.
+          Each runs a flow the composite owns: one action passed on to a connection, edited here, or a flow with
+          more steps. Its steps read the action's params as <code>input</code>.
         </p>
         <ul class="list">
           <li
@@ -391,17 +368,6 @@ async function detach() {
                 :aria-label="`Action ${a.id} name`"
                 placeholder="Name"
               >
-              <select
-                v-model="a.how"
-                :aria-label="`Action ${a.id} does`"
-              >
-                <option value="forward">
-                  Forwards to a connection
-                </option>
-                <option value="flow">
-                  Runs one of its flows
-                </option>
-              </select>
               <button
                 type="button"
                 class="secondary icon"
@@ -411,123 +377,16 @@ async function detach() {
                 ×
               </button>
             </div>
-            <template v-if="a.how === 'forward'">
-              <SourceInput
-                v-model="a.forward.target"
-                :label="`Action ${a.id} target`"
-                :problems="at('actions', a.id, 'forward', 'target')"
-                top
-              />
-              <div class="row">
-                <select
-                  :value="constraintKey(a)"
-                  :aria-label="`Action ${a.id} target is`"
-                  @change="setConstraint(a, ($event.target as HTMLSelectElement).value)"
-                >
-                  <option value="">
-                    Any connection
-                  </option>
-                  <optgroup label="Of a plugin">
-                    <option
-                      v-for="p in plugins"
-                      :key="p.id"
-                      :value="`plugin:${p.id}`"
-                    >
-                      {{ p.manifest?.name ?? p.id }}
-                    </option>
-                  </optgroup>
-                  <optgroup
-                    v-if="templates.length > 0"
-                    label="An instance of"
-                  >
-                    <option
-                      v-for="t in templates"
-                      :key="t.id"
-                      :value="`template:${t.id}`"
-                    >
-                      {{ t.name }}
-                    </option>
-                  </optgroup>
-                </select>
-                <input
-                  v-model="a.forward.action"
-                  class="mono"
-                  :list="`actions-${a.key}`"
-                  :aria-label="`Action ${a.id} forwards`"
-                  placeholder="Its action"
-                  spellcheck="false"
-                >
-                <datalist :id="`actions-${a.key}`">
-                  <option
-                    v-for="x in targetActions(a)"
-                    :key="x.id"
-                    :value="x.id"
-                  />
-                </datalist>
-              </div>
-              <div
-                v-for="name in forwardParams(a)"
-                :key="name"
-                class="row"
-              >
-                <template v-if="a.forward.params?.[name] !== undefined">
-                  <span class="mono">{{ name }}</span>
-                  <SourceInput
-                    v-model="a.forward.params[name]!"
-                    :label="`${a.id} ${name}`"
-                    :problems="at('actions', a.id, 'forward', 'params', name)"
-                    top
-                  />
-                  <button
-                    type="button"
-                    class="secondary icon"
-                    :aria-label="`Remove ${a.id} ${name}`"
-                    @click="setForwardParam(a, name, false)"
-                  >
-                    ×
-                  </button>
-                </template>
-                <button
-                  v-else
-                  type="button"
-                  class="secondary"
-                  @click="setForwardParam(a, name, true)"
-                >
-                  Set {{ name }}
-                </button>
-              </div>
-              <button
-                type="button"
-                class="secondary"
-                @click="addForwardParam(a)"
-              >
-                Add a param
-              </button>
-            </template>
-            <div
-              v-else
-              class="row"
-            >
-              <select
-                v-model="a.flow"
-                :aria-label="`Action ${a.id} flow`"
-              >
-                <option
-                  value=""
-                  disabled
-                >
-                  {{ ownedFlows.length === 0 ? "It has no flows yet" : "Pick one of its flows" }}
-                </option>
-                <option
-                  v-for="f in ownedFlows"
-                  :key="f.id"
-                  :value="f.id"
-                >
-                  {{ f.name }}
-                </option>
-              </select>
-              <small class="hint">The flow needs an action trigger, inputs for the action's params and outputs for its result.</small>
-            </div>
+            <ActionFlow
+              :composite="draft.id"
+              :composite-name="draft.name"
+              :action="a.id"
+              :params="a.params"
+              :result="a.result"
+              :flow="a.flow"
+              :param-names="Object.keys(draft.params)"
+              @chosen="chose(a, $event)"
+            />
             <details>
               <summary>Params and result schemas</summary>
               <label :for="`params-${a.key}`">Params (JSON Schema)</label>
