@@ -57,7 +57,7 @@ type Expr = string;                   // JS expression source (§11.2)
 | `schedule` | per [state spec §7.7](state-and-event-log.md#77-time-sources-and-scheduling-proposed) | `{scheduled, fired}` |
 | `call` | none; any flow may call this one | `{caller: {flow, run}}` |
 | `api` / `osc` | `address?` for OSC | `{args}` |
-| `action` **(M9)** | none: a flow its composite owns declares it, and that composite's action names the flow ([composition §6.2](composition.md)) | `{kind: "action", conn, call}`; the action's params are `input`, and `params` are the composite instance's. Only a flow a composite owns may have it |
+| `action` **(M9)** | none: a flow its composite owns declares it, and that composite's action names the flow ([composition §6.2](composition.md)) | `{kind: "action", conn, call}`; the action's params are `input`, and `params` are the composite instance's. Only a flow a composite owns may have it. **(M10)** A flow a component owns may have it too, for the component's declared actions, and the payload is `{kind: "action", target, call}` |
 
 - **(M6) One trigger kind for every event** ([dataflow §10.2](dataflow.md#102-events-are-addressed-by-state-path)). Events happen at a node in the state tree and have a name (`pp:timerEnded`, `surface.deck.controls.k3:press`, `flow.preService:finished`, `sys:startup`). `from` picks the nodes with a path selector, a target selector, a component or surface with a control selector. The M5 `control` and the planned `startup` kinds are event triggers now: `{from: {component, controls}, event: "press"}` (M8: `layer`) and `{from: {path: "sys"}, event: "startup"}`.
 - An `event` trigger can listen to many targets instead of one connection. `from: {target: {template: <Camera's ID>}}` fires for every instance of a composite template, and `{target: {plugin: …}}` for every connection of a plugin; `trigger.source` says which ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)).
@@ -99,7 +99,7 @@ type Duration = string;  // "500ms", "2s", "1m30s"
 | `wait` | `for: Source<Duration>` | none |
 | `waitUntil` | `until: Expr`, `timeout?` | `{value}`. Checked immediately (level, not edge), then on every change |
 | `call` | `flow`, `inputs?`, `wait?: boolean` (default `true`) | The callee's `outputs`, or `{run}` if `wait` is `false` |
-| `set` | `path: "local.<name>" \| "vars.<name>"`, `value: Expr` | none |
+| `set` | `path: "local.<name>" \| "vars.<name>"`, `value: Expr`; **(M10)** in a flow a composite or component owns, also `"state.<path>"`, its owner instance's writable state | none |
 | `script` | `source` (JS/TS), `timeout?` | Whatever the script returns |
 | `log` | `level`, `message: Expr` | none |
 | `stop` | `status?: ok \| failed`, `outputs?`, `error?` | ends the run |
@@ -107,17 +107,19 @@ type Duration = string;  // "500ms", "2s", "1m30s"
 
 ```ts
 type Target = { conn: string };      // a connection; what's within it is a parameter (plugin protocol spec §13.9)
+                                     // (M10) or {component}, {surface}, {flow}: every kind is a target
 
 // An action step's target is a Source (dataflow §1): a literal Target is fixed;
 // a ref or an expression is dynamic, and then `constraint` is required.
 type TargetConstraint =
   | { plugin: string }                // a plugin's connections
-  | { template: string };             // (M9) every instance of a composite template (composition §6.5)
+  | { template: string };             // (M9) every instance of a composite template (composition §6.5); (M10) of any kind
+                                      // (M10) | { kind: "connection" | "component" | "surface" | "flow" }
 ```
 
 - **A target that follows state is resolved when the step runs.** Its value is a connection ID or `{conn}`, as state holds it, or an alias, as an expression may write it. It has to be a connection of the constraint's plugin; anything else, or `undefined`, fails the step with `no_target` and nothing is requested. On save, the action and its literal parameters are checked against the plugin's manifest, from any of its connections that has loaded; with none loaded, that's an `unchecked` warning. A literal target with a constraint ignores the constraint.
 - **(M6) Parameters are `Source`s,** one per top-level parameter: a literal, `{ref}`, `{expr}` or a stateless transform. This generalises M4's `{expr}` parameters (§8.3), which are already in this shape.
-- **(M6) The core's own actions** (navigate a surface, inject input, cancel a flow's runs) are actions on the `core` connection ([core actions](core-actions.md)), with no step kinds of their own.
+- **(M6) The core's own actions** (navigate a surface, inject input, cancel a flow's runs) are actions on the `core` connection ([core actions](core-actions.md)), with no step kinds of their own. **(M10)** They become actions on the surface, flow or component itself, still with no step kinds of their own.
 
 ### 2.2 Blocks
 

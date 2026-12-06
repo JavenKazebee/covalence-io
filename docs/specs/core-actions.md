@@ -5,7 +5,19 @@
 
 Everything Covalence itself can do (navigate a surface, inject input, cancel a flow) is an action on a built-in connection, `core`. Flows, sinks, composites and the API use it exactly as they use a plugin's actions, with the same gate, journal, `why` and typing.
 
-**Markers.** **(M6)** is [M6](../milestones/m6-primitives.md). **(M7)** is [M7](../milestones/m7-surfaces-from-plugins.md). **(Later)** has no milestone yet.
+**Markers.** **(M6)** is [M6](../milestones/m6-primitives.md). **(M7)** is [M7](../milestones/m7-surfaces-from-plugins.md). **(M10)** is [M10](../milestones/m10-one-interface.md), not built. **(Later)** has no milestone yet.
+
+**(M10) Surfaces, flows and components take their own actions.** Every kind is a target ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)), so the actions in §3 move to the kind they act on, and lose the parameter that named it (§2):
+
+| Was | Becomes |
+|---|---|
+| `core.navigate {surface, …}`, `back`, `inject`, `setBrightness` | `navigate {group?, component, item?}`, `back`, `inject`, `setBrightness` on `{surface: <id>}` |
+| `core.cancelRuns {flow}`, `setEnabled {flow, enabled}` | `cancelRuns`, `setEnabled {enabled}` on `{flow: <id>}`, with `run {inputs?}` → `{run}` beside them |
+| `core.scroll {component, child, …}` | `scroll {child, to?, by?}` on `{component: <id>}` |
+
+- **"Navigate the selected deck"** is a target that follows state, `{surface: {ref: …}}` with the constraint `{kind: "surface"}`, as "the selected camera" already is.
+- **`run` starts a run and answers `{run}` at once,** as `call` with `wait: false` does (flows §2.1). `call` stays a step: it waits for the callee and gets its outputs, which are about the caller's run.
+- **`core` stays,** with its ID, alias and served manifest, and no actions until a system-wide one needs it (a show lock, a shutdown). Its state is still the core's roots.
 
 ---
 
@@ -80,3 +92,5 @@ Running another flow is the `call` step, not an action: it can wait for the call
 - **Decided:** a `core` target is the connection, `{conn: "core"}`, and each action names its surface or flow in a `surface` or `flow` parameter, by ID, marked with `format` (§2). This replaces `core`'s two collections, `surfaces` and `flows`, whose items were targets `{conn: "core", key}` constrained by `{plugin: "core", collection}`.
 - **Why:** surfaces and flows are in state (`surface.<slug>`, `flow.<slug>`), so a parameter can choose from them as a Videohub's `route` chooses an output. Parameters already follow state, so "the selected deck" needs no target kind of its own, and with no plugin needing collections (plugin protocol §13.9) the core would have kept a second way of addressing things only for itself.
 - **Rejected:** *collections of items as targets* (`{conn: "core", key: <surface ID>}`): a key on every target, a collection on every constraint, and `key` on the journal and the core call, for something a parameter does.
+- **(M10) Revised: surfaces and flows are targets of their own kind.** With one interface for every kind ([overview: Foundations](overview.md#one-interface-for-every-kind-m10-1)), a surface and a flow accept their actions themselves, as `{surface}` and `{flow}` targets, and `core` keeps none. This isn't the collection form rejected above: each target is a whole entity, tagged by kind, with no collection on the constraint.
+  - *Keeping them as `core`'s parameters:* a surface would be the one kind acted on through another, the editor would offer "core" as the target of "go to page 2", and a picker for "any deck" would be a parameter format where every other kind is a constraint.

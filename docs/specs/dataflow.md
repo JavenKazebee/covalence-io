@@ -19,7 +19,7 @@ This spec defines the small set of primitives that everything reactive in Covale
 
 Shapes use TypeScript notation. The source of truth is the Rust types in `covalence-core` ([overview: project entities](overview.md#project-entities-are-rust-types)).
 
-**Markers.** **(M6)**, **(M8)** and **(M9)** name the milestone that implements a rule: [M6](../milestones/m6-primitives.md), [M8](../milestones/m8-dataflow.md), [M9](../milestones/m9-composition.md). **(Later)** has no milestone yet.
+**Markers.** **(M6)**, **(M8)** and **(M9)** name the milestone that implements a rule: [M6](../milestones/m6-primitives.md), [M8](../milestones/m8-dataflow.md), [M9](../milestones/m9-composition.md). **(M10)** is [M10](../milestones/m10-one-interface.md), not built. **(Later)** has no milestone yet.
 
 ---
 
@@ -250,6 +250,7 @@ A **cell** is a source with a home in the state tree. It's how a computed or acc
 | A variable (§6) | `vars.<slug>` | the `variable` entity's `value` |
 | A control's helper | `<component's home>.controls.<id>.<name>`, or with `scope: "surface"`, `surface.<slug>.controls.<id>.helpers.<name>` | a control binding's `helpers` (bindings §5) |
 | A composite's state (M9) | `<alias>.<path>`, or per item `<alias>.items[<key>].<path>` | the composite's `state` (composition §6) |
+| **(M10)** A component's state | `<component's home>.<path>` | the component's `state` (composition §7.5) |
 
 ```ts
 interface Cell {                      // (M10) a declared cell's own fields
@@ -259,6 +260,7 @@ interface Cell {                      // (M10) a declared cell's own fields
 }
 ```
 
+- **(M10) Every declared value is a `Cell`,** wherever it lives: a variable, a helper, and a composite's or a component's `state` (composition §6.1, §7.5), which are keyed by dotted path. One without `value` is **writable**, with `schema` and `initial`: a variable is written by flows, a composite's or component's only by the flows it owns.
 - **(M10) One shape for a declared cell.** A variable (§6) and a helper (bindings §5) are each a `Cell` plus where it lives: a variable adds `slug`, `schema`, `initial` and `persist`, and a helper `scope`. One validator and one editor panel serve both. The source is nested under `value`, so a transform's options never share an object with `to` or `scope`, and a project or plugin transform can have options by any name. A composite's state leaves are sources with no sinks, so they stay plain sources (composition §6.1). Until M10 lands, a helper spreads its reducer's options beside its own fields and is named by `as` or its key.
 
 ### 5.1 Writing
@@ -366,6 +368,8 @@ What an expression or `{scope}` ref can name depends on where it's evaluated. **
 | `params` | the body of a template: a composite, a component, a flow, and the flows they own; a shown component's `show` fields | the **own** instance's parameters ([composition §1](composition.md)). In a nested instance, the innermost one's. A free-standing flow sees only its own |
 | `self` | a shown component's `controls` and `show` fields | the surface being resolved (surfaces §5.2) |
 | `self` | a control binding, a helper, a child's params | `{surface, component, control}`: where it's being evaluated |
+| `state` **(M10)** | the body of a composite or a component, and the flows they own | the **own** instance's declared state (composition §6.1, §7.5), read at its home |
+| `parts` **(M10)** | the body of a composite, and the flows it owns | its parts, each a target, or a list of them with `forEach` (composition §6.8) |
 | `item`, `index`, `key` | an instance's `params` and `show`, when it has `forEach` | the item this instance is for ([composition §4](composition.md)). Not inside the body |
 
 - **`self` in `show` fields** is a name in expressions for `surface.<slug>` of the surface being resolved, and reads through it are tracked at their real paths. A connection alias can't be `self`.
@@ -381,7 +385,8 @@ What an expression or `{scope}` ref can name depends on where it's evaluated. **
 2. Should `Selector<Entities>` get tags (`{tag: "foh"}`) for surfaces and components, and are tags their own entity?
 3. Should sinks support `when` (only send while armed), or is a `rules` source that gives `undefined` (which sends nothing) enough?
 4. Is 16 levels of cell depth a sensible limit, or should depth only be bounded by the turn budget?
-5. **(M10)** A helper's `value` can be a stateless source, which gives a component a computed value at its home, but only on one of its controls. Should a component declare cells of its own, apart from any control, and if so, under what name do its bindings read them?
+5. ~~**(M10)** Should a component declare cells of its own, apart from any control, and under what name do its bindings read them?~~ Proposed for M10: yes, as its `state`, read as `state` (composition §7.5).
+6. **Could sinks be flows?** A sink is "when this value changes, send this action, latest wins, rate-limited": a flow with a `state` trigger, a concurrency mode that drops all but the latest, and one step. It's separate because of a run per change (§10.3). M10 measures that cost for composite actions; if a run per change holds the budgets, a sink could become that flow, and the primitive goes.
 
 ---
 
@@ -418,6 +423,7 @@ Why dataflow has these primitives, and what was rejected. Keep these notes when 
 - **Rejected:**
   - *Helpers as variables declared on a component, with the control named inside the reducer:* helpers would leave their binding, and with it the rules that tie them to whichever component has the control's input (surfaces §5.2.1) and their identity through a binding's move (§5.4).
   - *Composite state leaves as `Cell`s:* nothing needs a composite's state to drive a sink yet, and a leaf's `{value}` would collide with a source's `{value}` literal form (§1.1).
+    - **(M10) Revised:** composite and component state are `Cell`s keyed by dotted path (composition §6.1, §7.5). Flat keys mean a leaf is never confused with a branch, and with one interface for every kind ([overview: Foundations](overview.md#one-interface-for-every-kind-m10-1)) every declared value takes the same shape, writable ones included.
 
 ### 10.4 Transforms are sandboxed definitions
 - **Decided:** every transform has a definition (§4.4): a pure JavaScript module (`defineTransform`) with options, result type and events, and `compute` or `init` and `step`, run in the core's QuickJS under the bindings' limits, with time passed in and no host API. The built-ins are written this way first, so the definition is the specification; a native implementation is allowed when the conformance suite shows the same states, values and events. Plugins ship transforms in their manifest and projects define their own (M9). They run in the core, so timing, replay and `why` are unaffected.
