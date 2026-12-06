@@ -3,22 +3,21 @@
 - **Status:** Draft v0.3
 - **Related:** [dataflow](dataflow.md), [surfaces](surfaces.md), [bindings](bindings.md), [flows](flows.md)
 
-Users build bigger things out of smaller ones, and reuse them by giving them parameters, never by copying and editing. There is **one way to do that**: a **template** declares `params`, and an **instance** binds them (§1). It works the same for two kinds of entity:
+Users build bigger things out of smaller ones, and reuse them by giving them parameters, never by copying and editing. There is **one way to do that**: a **template** declares `params`, and an **instance** binds them (§1). It works the same for three kinds of entity:
 
 | Kind | A template is | An instance is | Its body (§2) | Section |
 |---|---|---|---|---|
 | **Composite connection** | a connection built from others: "Camera" | a connection: "Camera A" | state, actions, events, owned flows | §6 |
 | **Component** | anything on controls, with `params`: a "Tally key", a "Camera strip", a "Camera page" | a component shown on surfaces, or a **child** inside another component | controls, bindings, children, owned flows | §7, §8 |
+| **Flow** | a flow with `params`: "Recorder watchdog" | a flow | steps | §9 |
 
 **A component is whatever is on a set of controls,** at any size: one key, a strip of three, a whole page. It contains other components as children, so a page is made of strips and a strip of keys, and every level works the same way. Pages, shift layers and popovers are components **shown** on surfaces, with a rule for when (§7.3). Where a component sits in the nesting never decides when it's shown ([§11.8](#118-one-component-for-keys-strips-and-pages)).
-
-**Flows aren't templates (M10).** A flow that belongs to a composite or a component runs once per instance of it, with that instance's `params` (§2), and every flow takes values per run as `inputs` (§2.1). A flow per item is a composite with `forEach` that owns it (§9).
 
 **Instances take parameters, not overrides.** An instance can't change, add to or remove anything inside its template. Where copies may differ, the template says so with a param, which can hold a whole component or flow (§1.2). If one copy has to differ anywhere else, "Detach" turns it into a plain entity with no link back. That keeps "what does this do?" answerable from one place.
 
 **Markers.** Everything here is **(M9)** ([M9](../milestones/m9-composition.md)) and built, unless marked **(Later)**, except: lists inside a shown instance's items, owned flow instances, a plugin component's inline owned flows, and batches as one op with one undo, which wait for the project op log ([state spec §2.3](state-and-event-log.md)).
 
-**(M10)** marks a change [M10](../milestones/m10-fewer-shapes.md) makes, which isn't built yet. Until it lands, the code still has flow templates (`params`, `template` and `forEach` on a flow, and `kind: "flow"` params), composite actions that `forward`, and the `{component, controls}` event source.
+**(M10)** marks a change [M10](../milestones/m10-fewer-shapes.md) makes, which isn't built yet. Until it lands, composite actions can still `forward`.
 
 ---
 
@@ -30,23 +29,24 @@ interface ParamDef extends StateSchemaNode {   // type, kind (a target with a co
   required?: boolean;                 // no default and required: the template is abstract
 }
 
-interface TemplateFields {            // on a composite or a component
+interface TemplateFields {            // on a composite's CompositeDef, a component, a flow
   params?: { [name: string]: ParamDef };
 }
 
-interface InstanceFields {            // on a composite, a component or a child (§8)
+interface InstanceFields {            // on a connection, a component, a child (§8), a flow
   template: string;                   // the template's ID
   params?: { [name: string]: Source<Value> };  // bound in the placer's scope (dataflow §8)
   forEach?: ForEach;                  // §4
 }
 ```
 
-- **A template is a composite or a component that declares `params`.** An instance is an entity of the same kind with `template`, plus its own identity (`id`, `name`, `slug` or `alias`) and the fields that say where it appears:
+- **A template is any entity of the three kinds that declares `params`.** An instance is an entity of the same kind with `template`, plus its own identity (`id`, `name`, `slug` or `alias`) and the fields that say where it appears:
   - a component instance: `show` (§7.3)
   - a child: the controls it takes in its container (§8)
+  - a flow instance: `enabled`, `owner` (§2)
   - a composite instance: `enabled`
 - **An entity is a template or an instance, never both.** A template can't derive from another template (`templateIsInstance`). It can contain instances (§3).
-- **A template is usable itself where its kind can be** (a component with `show` is shown, a composite connects), with its params' defaults. One with a `required` param and no default is **abstract**: it can only be used through instances, and using it directly is `unboundParam`.
+- **A template is usable itself where its kind can be** (a component with `show` is shown, a composite connects, a flow runs), with its params' defaults. One with a `required` param and no default is **abstract**: it can only be used through instances, and using it directly is `unboundParam`.
 - **A param can be like an action's param.** Its def copies that param's schema (`type`, range, `enum`, `x-choices`) and says where it came from in `x-like: {conn, action, param}`, so it's checked as the action checks it, and offered as the action's form offers it: Videohub's `route` input as a list of the router's inputs by name, not a number. The core checks the copied schema and ignores `x-like`; it's the editor's, to show the choices. One kind covers every plugin's lists ([§11.15](#1115-a-param-can-be-like-an-actions-param)).
 - **Params are sources** ([dataflow §1](dataflow.md)), evaluated reactively in the placer's scope, so an instance can follow state: `camera: {ref: {root: "vars", path: ["selectedCam"]}}`. A param's value is state at `<home>.params.<name>`, where `<home>` is the instance's home (§1.1).
 - **Edits that span a template and its instances are saved together** as one batch, and cells keep their values through an edit when they still fit ([state spec §7.6](state-and-event-log.md#76-editing-a-running-show)).
@@ -61,12 +61,13 @@ Each instance has a home in the state tree. Its params, cells and owned flows' s
 |---|---|---|
 | Composite | `<alias>` | `<alias>.items[<key>]` |
 | Component | `component.<slug>` | `component.<slug>.items[<key>]` |
+| Flow | `flow.<slug>` | `flow.<slug>.items[<key>]` |
 | A child (§8) | `<container's home>.parts.<slug>` | `<container's home>.parts.<slug>.items[<key>]` |
 
 `component` replaces the `layer` root that M5 and M8 built (§7.4).
 
-### 1.2 Params that hold a component
-A component template can declare where its instances may differ by more than a value: a param of `kind: "component"` holds a component, and the body uses it wherever it would name one.
+### 1.2 Params that hold a component or a flow
+A template can declare where its instances may differ by more than a value: a param of `kind: "component"` or `kind: "flow"` holds a template, and the body uses it wherever it would name one.
 
 ```yaml
 name: Camera strip
@@ -82,12 +83,14 @@ children:
 
 Cam C's strip binds `recordKey` to another component. It keeps every later fix to "Camera strip", and only its record key differs.
 
-- **Where a body names a component, it can name a param instead:** `{param: <name>}` as a child's `template`.
+- **Where a body names a component or a flow, it can name a param instead:** `{param: <name>}` as a child's `template`, or a `call` step's `flow`.
 - **The binding is an ID, given as a literal.** It doesn't follow state: `{expr: …}` or `{ref: …}` is `templateNotLiteral`. Changing which component a key is made of rebuilds its cells and flows, so it's an edit, not a value that moves during the show.
-- **What's chosen must fit where it's used,** checked on save for every instance at every depth (`badInstance`): it has the controls the child maps, with the capabilities they need (`doesNotFit`); every param the use binds is one it declares, of a matching type (`unknownParam`, `badParam`); and its required params are all bound (`unboundParam`).
+- **What's chosen must fit where it's used,** checked on save for every instance at every depth (`badInstance`):
+  - a component: it has the controls the child maps, with the capabilities they need (`doesNotFit`); every param the use binds is one it declares, of a matching type (`unknownParam`, `badParam`); and its required params are all bound (`unboundParam`)
+  - a flow: it has a `call` trigger, and the `call` step's inputs fit its `inputs`, as for any call (flows §8.3)
 - **The instance chain names the template that was chosen** (§5), so `why` shows "Special record key, in Camera strip, camera = Cam C".
 - **`recursiveTemplate` and `tooDeep` follow the bindings,** so a component can't reach itself through a param either.
-- **A param holds a value, a target or a component.** **(M10)** `kind: "flow"` is `unsupported` on every template: a flow that should differ per instance branches on a param (§11.5).
+- **A component's params hold a value or a component.** Nothing in a component names a flow, so `kind: "flow"` on one is `unsupported`.
 - **Where it's checked:** a template's default with the template, an instance's or a child's binding with whatever binds it, and every use again when the template or the chosen component is saved: a change that breaks one is `badInstance` at `params`, naming it. A component a param holds can't be deleted (`409`, naming where it's chosen), as a template with instances can't.
 
 ---
@@ -113,20 +116,17 @@ Cam C's strip binds `recordKey` to another component. It keeps every later fix t
   - **A template owns them, never an instance** (`invalid` on `owner`): an instance's flows are its template's. A template runs them itself only where it's usable itself (§1): an abstract one runs them through its instances alone.
   - In `GET /runs`, an instance's run has `flow: "<flow>@<instance>"`; what identifies it is its `instance` chain, and the filters by `instance` and `template` find it (§5).
 - **The editor doesn't say "owned".** A component or composite lists its flows under "Flows", a flow with an owner says "Belongs to <owner>", and the flows list shows the owner beside the flow ([§11.16](#1116-the-ui-shows-one-kind-of-flow)).
-- **Free-standing flows have no `params`** **(M10)**. A free-standing flow triggered by a control event gets `trigger.component` and `trigger.instance` (§5), not the component's params. A flow that should handle every instance of a component is owned by it.
+- **Free-standing flows see only their own `params`.** A free-standing flow triggered by a control event gets `trigger.component` and `trigger.instance` (§5), not the component's params. A flow that should handle every instance of a component is owned by it.
 
 ### 2.1 Params and inputs
-A flow reads two kinds of value, with the same `ParamDef` shape, binding shape and editor:
+Flows have both, with the same `ParamDef` shape, binding shape and editor:
 
 | | `params` | `inputs` |
 |---|---|---|
-| Declared by | the flow's owner (§2) | the flow |
-| Bound | where the owner's instance is placed | each time it's invoked: `call`, a composite action, the API, OSC |
+| Bound | where an instance is placed | each time it's invoked: `call`, a composite action, the API, OSC |
 | Evaluated | reactively, for as long as the instance exists | once, when the run starts |
 | In scope as | `params` | `input` |
 | Gives | an identity and a home (§1.1) | a run, which already has a handle and a journal identity |
-
-**(M10)** A flow declares only `inputs`. One that needs values per instance belongs to the composite or component that has them (§11.2).
 
 ---
 
@@ -136,10 +136,9 @@ A flow reads two kinds of value, with the same `ParamDef` shape, binding shape a
 
   | Container | Can contain |
   |---|---|
-  | Component | children: component instances on its controls, one or one per item (§8) |
-  | Composite | **(Later)** composite instances |
-
-  A flow isn't a template (§9): it uses others with `call`.
+  | Component | children: component instances on its controls, one or one per item (§8); flow instances it owns |
+  | Composite | flow instances it owns. **(Later)** composite instances |
+  | Flow | nothing; a flow uses others with `call` |
 
 - **A nested instance binds its params in its container's scope.** `params` is always the innermost instance's own, so a value passes down one visible binding at a time: a "Camera strip" component's tally child gets `camera: {ref: {scope: "params", path: ["camera"]}}`, the strip's own camera.
 - **No recursion.** A template that contains itself, directly or through others, can't be saved (`recursiveTemplate`). Instances nest at most 16 deep (`tooDeep`).
@@ -173,7 +172,7 @@ type ForEach = (
   - **A composite with `forEach`** makes each item a target (§6.4).
   - **A shown component with `forEach`** is one shown component per item, each navigated by `{component, item: key}` ([core actions §3.1](core-actions.md)): a page per camera.
   - **A child with `forEach`** is one child per item, each on the next control of its `over` selector: a key per camera, a grid of ISO values (§8.2).
-  - **(M10) A flow per item** is a flow owned by a composite with `forEach`: each item runs it with its own `params`, runs and concurrency, as a watchdog per recorder does (§9).
+  - **A flow with `forEach`** is one flow per item, each with its own runs and concurrency: a watchdog per recorder.
 - **`forEach` instances nest.** Inside a per-item instance, a nested `forEach` sees its own `item`, not the outer one's. The outer item reaches it through a param.
 
 ---
@@ -197,7 +196,7 @@ type ForEach = (
   - `unknownTemplate`, `templateIsInstance`, `recursiveTemplate`, `tooDeep`.
   - `unboundParam`: an abstract template used directly.
   - `tooMany` is reported at run time, not at save.
-- **Detach** works the same for every kind. It turns an instance into a plain entity with its template's body copied in and its params left as they were bound, as sources: the template's params become the entity's own, each defaulting to the instance's binding, so the body reads `params` as before. A `forEach` instance detaches to one plain entity per current item, with each item's value written in as a literal (an expression that reads `item` is wrapped in a function that's given it). The editor warns that they won't follow the list anymore. Detach is one-way: for a component, `POST /components/{id}/detach` answers `{components, flows}`; for a composite, `POST /composites/{id}/detach` answers `{composites, flows}`.
+- **Detach** works the same for every kind. It turns an instance into a plain entity with its template's body copied in and its params left as they were bound, as sources: the template's params become the entity's own, each defaulting to the instance's binding, so the body reads `params` as before. A `forEach` instance detaches to one plain entity per current item, with each item's value written in as a literal (an expression that reads `item` is wrapped in a function that's given it). The editor warns that they won't follow the list anymore. Detach is one-way: for a flow, `POST /flows/{id}/detach` answers `{flows}`; for a component, `POST /components/{id}/detach` answers `{components, flows}`; for a composite, `POST /composites/{id}/detach` answers `{composites, flows}`.
   - A template's body includes the flows it owns (§2), so each plain entity gets copies of them, with IDs and slugs of their own and itself as `owner`.
   - A single instance keeps its ID, and a composite its alias. A `forEach` instance is deleted, and each item becomes a new entity named `<name> <key>`; a composite's item gets the alias `<alias>_<key>` (the key's letters, digits and `_`), numbered if that's taken.
 - **Detaching a child** copies its template into a new plain component, with no link back, and points the child at the copy, which nothing else uses. The child keeps its params and its controls. It's `POST /components/{id}/children/{slug}/detach`, answering `{component, flows}`: the copy, named `<template> for <container> <slug>`, and its copies of the template's owned flows. A child made of what a param holds (§1.2) can't be detached (`409`): the param is what to change.
@@ -358,7 +357,7 @@ interface ControlSpec {               // was a layer's LayerControl and a compon
 
 ### 7.2 Owned flows and events
 - **Owned flows run per instance,** children included (§2). Their event triggers name the component's own controls: `from: {controls: "key"}`.
-- **An event on a control carries `component`,** the shown component that controlled it when the input arrived (surfaces §5.2), and `instance`, the chain down to the child whose control it is (§5). A flow the component owns hears its controls with `{controls}` wherever the component is shown or used, so one flow on "Tally key" covers every tally key on every page, each run with its copy's `params`. **(M10)** There's no `{component, controls}` source: a flow the component doesn't own hears a control through its surface, `{surface, controls}`, and reads `trigger.component` (§11.18).
+- **An event on a control carries `component`,** the shown component that controlled it when the input arrived (surfaces §5.2), and `instance`, the chain down to the child whose control it is (§5). An event trigger `{component, controls?}` matches input on that component's controls wherever it's shown or used, so one trigger on "Tally key" covers every tally key on every page.
 - **The key editor edits what a key does when pressed,** beside its look. It's a flow the component owns, made with a `press` trigger on the control and one `action` step, so every copy of the component runs it with its own `params`. Each of the action's params is fixed or follows a param of the component, and "New param like this" adds a param like that action param (§1) for the copies to set. A press flow with more than one trigger, a condition or more than one step is edited in the flow editor, and the key links to it ([§11.14](#1114-a-key-is-made-directly-and-what-it-does-when-pressed-is-edited-on-it)).
 - **An instance can't add bindings** to controls its template leaves blank. A component shown over it does that (surfaces §5).
 
@@ -400,7 +399,7 @@ Components replace the `layer` and `control_binding` entities that M5 and M8 bui
 | The `layer` state root, `layer.<slug>…` | `component.<slug>…` |
 | `surface.<slug>.layers`, `.controls.<id>.layer`, `.look` | `surface.<slug>.shown`, `.controls.<id>.component`, `.look` naming components |
 | `startLayer` on a surface | `startComponent` |
-| `{layer, controls}`, `{slot}`, `{group}` event sources; `trigger.layer` | `{component, controls}`, which **(M10)** owned flows' `{controls}` replaces; `trigger.component` |
+| `{layer, controls}`, `{slot}`, `{group}` event sources; `trigger.layer` | `{component, controls}`; `trigger.component` |
 | `navigate {layer}`, `POST /surfaces/{id}/current {layer}` | `{component}` |
 | `/layers`, `/control-bindings` | `/components` (surfaces §9) |
 
@@ -507,13 +506,14 @@ children:
 
 ---
 
-## 9. Flows aren't templates (M10)
+## 9. Flow templates
 
-- **A flow takes values two ways:** its owner instance's `params` (§2) and its own `inputs`, per run (§2.1). It has no `params`, `template` or `forEach` of its own; a flow with any of them is `invalid`.
-- **A flow per item belongs to a composite with `forEach`.** A "Recorder" composite template with a `recorder` param owns a watchdog flow; one instance with `forEach: {targets: {plugin: "io.covalence.recsim"}}` and `params: {recorder: {ref: {scope: "item", path: []}}}` watches every recorder, including ones added during the show. Each item runs it as `<flow>@<instance>[<key>]` with its own runs and concurrency (§6.4), its status at `<alias>.items[<key>].flows.<slug>`. `<alias>.items[<key>].flows.watchdog:failed` is one recorder's watchdog failing, and `<alias>.items.*.flows.watchdog:failed` (dataflow §2) is any of them.
-- **A flow that should differ per instance** branches on one of its owner's params.
-- **A `call` step names a flow by ID** and binds its `inputs`.
-- **What this replaces:** flow templates and their instances, a flow's `forEach`, `kind: "flow"` params and `{param}` in a `call` step, `flow.<slug>.params` and `flow.<slug>.items`, `notCallable` for a `forEach` instance, and `POST /flows/{id}/detach` (§11.2).
+- **A flow with `params` is a template.** Its instances are flows with `template` and `params`, and their own `slug`, `enabled` and `owner`. Triggers, conditions, concurrency, inputs, outputs and steps come from the template; an instance that has any of its own is `invalid`. A template with no required param runs by itself too, with its defaults; an abstract one only runs through its instances.
+- **An instance's params are cells** at `flow.<slug>.params.<name>`, and its steps, triggers and conditions read them as `params`. `run.started` records them.
+- **`params` and `inputs` are different** (§2.1): params are bound once per instance and follow state, inputs are bound per run.
+- **A flow instance with `forEach`** is one flow per item: `template: recorderWatchdog`, `forEach: {targets: {plugin: "io.covalence.recsim"}}`, `params: {recorder: {ref: {scope: "item", path: []}}}` watches every recorder, including ones added during the show. A target item is `{conn}`, keyed by the connection's ID. Each item runs as the flow `<instance ID>[<key>]` (the key as in a state path's brackets), at `flow.<slug>.items[<key>]`: `POST /flows/{that}/run` starts it.
+- **Each instance has its own runs** and its own concurrency. `flow.<slug>.items[<key>]:failed` is one recorder's watchdog failing, and `flow.<slug>.items.*:failed` (dataflow §2) is any of them.
+- **A `call` step names a flow,** or `{param}` for the flow a `flow` param holds (§1.2). Calling a flow template binds its `inputs`. Its `params` take their defaults, and calling an abstract one is `unboundParam`. A `forEach` instance is a flow per item, so a call can't name it (`notCallable`).
 
 ---
 
@@ -522,9 +522,9 @@ children:
 1. ~~Should components nest?~~ Decided: yes, as children, with params bound in the outer component's scope (§8, §11.8).
 2. ~~Should an instance be allowed to add bindings to controls its template leaves unbound?~~ Decided: no. A component shown over it does that.
 3. ~~Do composites need their own run history and traffic view in the UI, or is the journal, filtered by `instance`, enough?~~ Decided: the journal filtered by `instance` (§5).
-4. Should surfaces, variables and sources become template kinds? A **source template** (a `Source` with `params`) would let a configured chain, such as "audio taper with a dead zone" or "seconds remaining → `MM:SS`, amber under 60 s", be named and reused without writing a project transform in JS. Or are composites and components enough until real projects ask?
+4. Should surfaces, variables and sources become template kinds? A **source template** (a `Source` with `params`) would let a configured chain, such as "audio taper with a dead zone" or "seconds remaining → `MM:SS`, amber under 60 s", be named and reused without writing a project transform in JS. Or are composites, components and flows enough until real projects ask?
 5. ~~Is 256 the right `forEach` limit, or should it follow the turn budget, as dataflow open question 4 asks for cell depth?~~ Decided: a fixed 256 (§11.3).
-6. ~~**Params that hold a template.** Should a `ParamDef` be able to hold a component, a flow or a source, so a template declares where it can vary?~~ Decided: a component (§1.2); **(M10)** flows went with flow templates (§11.2). A source waits on source templates (question 4).
+6. ~~**Params that hold a template.** Should a `ParamDef` be able to hold a component, a flow or a source, so a template declares where it can vary?~~ Decided: a component or a flow (§1.2). A source waits on source templates (question 4).
 7. ~~**How a `forEach` composite's items are targets** (§6.4).~~ Decided: each is a connection with an ID derived from the instance and the key, its home as its alias, listed with the connections (§6.4, §11.4).
 8. **Children that come and go.** Part of a page that changes while the rest stays (a folder in one region, Bitfocus Buttons' sections) is a separate shown component today: a section preset (surfaces §5.3). Should a child have a `when` instead? It would make visibility depend on nesting again, which §11.8 rejects, so it waits for a real deck that a shown component handles badly.
 
@@ -544,15 +544,14 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *Templates derived from templates:* each level becomes a partial override, and the chain comes back.
   - *Components as plain flows and bindings with a naming convention:* nothing ties them together, so neither the editor nor a plugin can treat them as one thing.
 
-### 11.2 One template primitive for two kinds
-- **Decided:** composites and components are templates the same way, and one module binds, validates and evaluates instances of both, with one identity in the journal (`instance` chains), one `badInstance`, one Detach and one UI panel. Owned flows run per instance with its params. **(M10)** Flows aren't templates: a flow reads its owner's `params`, bound where the owner's instance is placed, and its own `inputs`, bound per invocation. A free-standing flow has no `params`. There were four kinds until layers became components (§11.8), and three until M10 dropped flow templates.
-- **Why:** M9 had planned four mechanisms (layer templates, component placements, composite templates, flows with inputs) that would each build their own binding, scope, evaluation, identity, validation and Detach. That's the problem sources and selectors fixed for values (dataflow §10.1): the copies drift, and users learn four editors for one idea. Built once, nesting and per-item instances work for every kind, and a new kind only needs its body defined. **(M10)** Flow templates then duplicated what a composite that owns a flow already does, and gave flows two ways to take values and two meanings of `params`. A watchdog per recorder belongs to a "Recorder" composite, which is also where that recorder's state and actions go.
+### 11.2 One template primitive for three kinds
+- **Decided:** composites, components and flows are all templates the same way, and one module binds, validates and evaluates instances of every kind, with one identity in the journal (`instance` chains), one `badInstance`, one Detach and one UI panel. Owned flows run per instance with its params, and free-standing flows see only their own. Flows keep `inputs` beside `params`: params are bound where an instance is placed and follow state; inputs are bound per invocation, and a run isn't an instance. There were four kinds until layers became components (§11.8).
+- **Why:** M9 had planned four mechanisms (layer templates, component placements, composite templates, flows with inputs) that would each build their own binding, scope, evaluation, identity, validation and Detach. That's the problem sources and selectors fixed for values (dataflow §10.1): the copies drift, and users learn four editors for one idea. Built once, nesting and per-item instances work for every kind, and a new kind only needs its body defined.
 - **Rejected:**
   - *Four mechanisms:* each simpler alone, every later improvement built four times.
   - *A single `template` entity with kind-specific payloads:* each kind has its own store, API and editor, and an instance must be its kind's entity anyway to appear where that kind does.
-  - *Flow templates* (built in M9, dropped in M10): `params`, `template` and `forEach` on a free-standing flow, and `kind: "flow"` params. Every rule had a flow case (homes, Detach, `notCallable`, `unboundParam` on a call), for what a composite with an owned flow already does. The cost of dropping them: a flow per item shows up as a composite in the connections list.
-  - *`forEach` on a plain flow, without templates:* `item` in scope across a whole flow body, and a second way to make per-item instances beside composites.
   - *Merging flow `inputs` into `params`:* every call would create an instance with a state home and a lifetime, for something that already has a run.
+  - *Dropping flow templates, with a flow per item made by a composite that owns it* (considered for M10): the two do the same for one kind of device, but a composite's list can't pick composites (§6.4), so one watchdog over cameras and recorders would need a copy in each template; and turning connections into a composite only to give each a flow adds an alias and an entry per item in the connections list.
 - **Decided:** an owned flow is part of its owner's body (§2), so deleting the owner deletes it, as a component's bindings go with it.
 - **Why:** an owned flow has no meaning without its owner: its `params`, its `{controls}` sources and its home are the owner's.
 - **Rejected:**
@@ -582,14 +581,14 @@ Why composition works this way, and what was rejected. Keep these notes when the
 - **A composite's `forEach` over `targets` picks plugins' connections only** (§6.4). Components' and flows' lists can pick composites.
   - *Letting it pick composites:* composites would contain composites, which is out of scope, and a composite whose list picks its own template's instances would grow an item each time it listed one.
 
-### 11.5 Params that hold a component
-- **Decided:** a param can be `kind: "component"`, bound to a component's ID as a literal, and a body names it with `{param}` wherever it would name a component (§1.2). What's chosen is checked against where it's used, for every instance, on save.
+### 11.5 Params that hold a component or a flow
+- **Decided:** a param can be `kind: "component"` or `kind: "flow"`, bound to a template's ID as a literal, and a body names it with `{param}` wherever it would name a component or a flow (§1.2). What's chosen is checked against where it's used, for every instance, on save.
 - **Why:** reuse by params left Detach as the only way for one copy to differ, and Detach cuts it off from every later fix (§11.1). One camera with a different recorder shouldn't cost that. The template's author declares which parts may be swapped, so "what does this do?" is still answered by the template and the instance's params.
 - **Rejected:**
   - *Overriding a part in one instance:* the overrides §11.1 rejects, one part at a time.
   - *Bindings that follow state:* a key would change what it's made of mid-show, rebuilding its cells and flows on a value change, and it couldn't be checked on save.
   - *Source params:* a source isn't a template yet (§10, question 4).
-  - *Flow params* (built in M9, dropped in M10 with flow templates, §11.2): a composite action names its flow, and a key's press is a flow its component owns, so the only use left was a `call` to a flow chosen per instance, which a branch on a param does in the open.
+  - *Dropping flow params for a plain value and a branch* (considered for M10): the branch has to list every flow a copy might run, so adding one means editing the template, and the template's author decides the options where a flow param lets each copy bring its own.
   - *A second template for the copy that differs:* two templates to keep in step by hand, which is the drift §11.1 exists to stop.
 
 ### 11.6 Deleting a template
@@ -648,10 +647,10 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *A connection with `plugin: "core.composite"` and the definition in `config`:* connections are registered with the plugin host and have no update or delete, so every one of those would need a special case, and `config` would hold a second schema the connection API doesn't check.
 
 ### 11.13 One instance panel for every kind
-- **Decided:** the UI edits an instance of any kind with one panel: the template it uses, a binding per param, `forEach` with its live items read from `<home>.items`, Detach, and where else the template is used. A connection param picks a connection its constraint accepts, or follows state; a component param picks one by name, as its binding is a literal ID (§1.2). A template's params are edited with one params editor for both kinds, which offers only the kinds a template of that kind can hold.
+- **Decided:** the UI edits an instance of any kind with one panel: the template it uses, a binding per param, `forEach` with its live items read from `<home>.items`, Detach, and where else the template is used. A connection param picks a connection its constraint accepts, or follows state; a component or flow param picks one by name, as its binding is a literal ID (§1.2). A template's params are edited with one params editor for all three kinds, which offers only the kinds a template of that kind can hold.
 - **Why:** the model is one primitive (§11.2), so the user learns one way to bind a template, and a fix to the panel reaches every kind.
 - **Rejected:**
-  - *An editor per kind:* a way per kind to do the same thing, which would drift apart.
+  - *An editor per kind:* three ways to do the same thing, which would drift apart.
   - *Params as free source fields only:* a connection or a component chosen from a list is what's meant nearly every time, and an ID typed into a value field is easy to get wrong.
 
 ### 11.14 A key is made directly, and what it does when pressed is edited on it
@@ -661,6 +660,7 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *A press action as a binding property that isn't a flow:* bindings keep state in step and never run steps (bindings spec), and a press that's a flow has runs, `why` and a journal like any other.
   - *Plugins shipping ready-made keys for each device:* every plugin would carry UI content for its actions, and a key that differs a little from the shipped one would be a copy. One editor works for every plugin's actions.
   - *A free-standing flow on `{component, controls}`, as the key editor made before:* it fires for every copy but can't read their params (§2).
+  - *Removing the `{component, controls}` source* (considered for M10), since the key editor no longer makes it: it stays the one way to hear every copy of a component from outside it, such as a plugin's component the project can't add flows to, without wrapping it or filtering every control's input by `trigger.component`. A flow that needs the copy's params is owned by the component instead.
 
 ### 11.15 A param can be like an action's param
 - **Decided:** one param kind copies an action param's schema and records it in `x-like` (§1). Picking from a connection's live list comes from the copied `x-choices`.
@@ -678,14 +678,8 @@ Why composition works this way, and what was rejected. Keep these notes when the
 
 ### 11.17 What a composite action does is a flow (M10)
 - **Decided:** every composite action runs a flow its composite owns (§6.2). One that only passes on to another target is a one-action flow, edited as one action, as a key's press is (§11.14).
-- **Why:** `forward` was a one-step flow with its own shape, validation and editor, and no run, so `why` on a forwarded action had one hop fewer than on a flow action, and turning "recall the preset" into "recall, wait, open the iris" meant rewriting it. Keys already chose a flow for one action. With one shape there's one editor, and every composite action has a run, a status and a concurrency mode.
+- **Why:** `forward` was a one-step flow with its own shape, validation and editor, and no run, so `why` on a forwarded action had one hop fewer than on a flow action, and turning "recall the preset" into "recall, wait, open the iris" meant rewriting it. Keys already chose a flow for one action. With one shape there's one editor, and every composite action has a run, a status and a concurrency mode, so checks, branches per make, waits and retries are steps added to a flow that's already there.
 - **Cost:** a run per call, journaled as `run.started`, a step and `run.finished`. A sink driving a composite action at its default 20 ms rate limit makes 50 runs a second; M10 measures that against the journal and the turn budget before `forward` goes.
 - **Rejected:**
   - *Keeping `forward` beside flows:* two ways to say what an action does, chosen by how many steps it has today.
   - *A flow with no journaled run for one-action flows:* a flow that journals differently by its length, which is the second shape again.
-
-### 11.18 A component's controls are heard by its own flows (M10)
-- **Decided:** there's no `{component, controls}` event source. A component's flows hear its controls with `{controls}` (§2), and any other flow hears a control through its surface, `{surface, controls}`, or its path. Events keep `component` and `instance` in their context.
-- **Why:** a free-standing flow on `{component}` fired for every copy of a component but couldn't read the copy's `params`, so the key editor moved to owned flows (§11.14) and the spec already steered users away from it: two ways to hear a key, one of them a trap.
-- **Rejected:**
-  - *Keeping it for components a project can't add flows to, such as a plugin's:* place the plugin's component as a child of a component of your own, which owns the flow and binds the child's params. Its `{controls}` hears input on the child's controls, since the container is in the event's instance chain.

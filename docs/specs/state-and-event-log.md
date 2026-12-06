@@ -195,7 +195,7 @@ Ordering is defined **only** by `seq` within a log. `ts` is for display.
 
 ### 2.3 Project op log
 
-Entities: `connection` (**(M9)** including composites, plugin `core.composite`), `surface`, `surface_group` (Later), **(M9)** `component` (with its bindings and children; it replaces M8's `layer` and `control_binding`, which replaced M5's `page` and `value_mapping`, [composition §7.4](composition.md#74-what-components-replace)), `flow`, `variable` (**(M8)** declared, [dataflow §6](dataflow.md)), **(M9)** `transform` ([dataflow §4.4](dataflow.md)). Composite connections and components can be templates or instances of them; **(M10)** flows can't ([composition §11.2](composition.md#112-one-template-primitive-for-two-kinds)), `asset`, `user`, `role_assignment`, `setting`, `restore_point`.
+Entities: `connection` (**(M9)** including composites, plugin `core.composite`), `surface`, `surface_group` (Later), **(M9)** `component` (with its bindings and children; it replaces M8's `layer` and `control_binding`, which replaced M5's `page` and `value_mapping`, [composition §7.4](composition.md#74-what-components-replace)), `flow`, `variable` (**(M8)** declared, [dataflow §6](dataflow.md)), **(M9)** `transform` ([dataflow §4.4](dataflow.md)). Composite connections, components and flows can be templates or instances of them ([composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)), `asset`, `user`, `role_assignment`, `setting`, `restore_point`.
 
 ```ts
 interface ProjectOp extends Entry {

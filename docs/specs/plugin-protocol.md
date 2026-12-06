@@ -504,7 +504,7 @@ Why the protocol and the plugin host are the way they are, and what was rejected
 
 ### 13.8 What plugins can define
 - **Now:** connections (actions, state, events), surfaces, and content with no code: **(M9)** components and transforms.
-- **Later:** time sources, and pure functions such as transforms, key widgets and expression libraries. Pure functions run in the core's QuickJS sandbox, not the plugin host, so they fit the render budget (dataflow §4.4).
+- **Later:** time sources, flow templates, and pure functions such as transforms, key widgets and expression libraries. Pure functions run in the core's QuickJS sandbox, not the plugin host, so they fit the render budget (dataflow §4.4).
 - **Never:** flow step kinds, scheduling, gesture rules, helpers or deciding which component controls a control. Cancellation, `why`, replay and timing depend on these being the core's.
 
 ### 13.9 Dynamic targets (proposed)

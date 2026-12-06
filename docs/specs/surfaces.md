@@ -194,7 +194,7 @@ type OutputKind = OutputCap["kind"];
 
 - **Timing uses the device's `ts`**, so jitter between the device and the core doesn't change what a gesture is.
 - **`long` and `hold` need a timer,** because no input arrives while a key is held. The core starts one when the `down` arrives. If the `up` arrives first and its `ts` shows the key was held for `longAfter` or more (late delivery), `long` fires before `release`. A `hold` repeat that would fire after the `up`'s `ts` doesn't fire.
-- **Component-relative input is events, not state.** Two surfaces can each show one component and each hold its `k0`, so `component.<slug>` has no `pressed`. An owned flow's `{controls}` trigger is matched per surface (§7).
+- **Component-relative input is events, not state.** Two surfaces can each show one component and each hold its `k0`, so `component.<slug>` has no `pressed`. An event trigger on `{component, controls}` is matched per surface (§7).
 - **(M8)** The timing settings are configurable per control with `gestures` on its control binding (bindings §1). It configures events rather than computing a value, so it's a setting, not a helper. Each is a `Source`: a duration (`400ms`), a number of milliseconds, a `{ref}` or an `{expr}`. They're read when needed, from the binding that has the control's input on that surface: `longAfter` and `holdEvery` when it goes down, `doubleWindow` at the next press. A press keeps the timing it started with, even if the controlling component changes during it. A failure, or a value that isn't a duration, gives that setting its default and is reported as the binding's problem, `gestures.<setting>` ([§11.4](#114-level-outputs-echoes-gesture-timing-and-per-surface-helpers)).
 
 ### 4.3 Helpers (M8)
@@ -217,7 +217,7 @@ A **helper** builds on a control's input to give derived state, events, or both.
   - at `<component's home>.controls.<id>.<name>`, shared by every surface the component is on: `component.<slug>.controls.<id>.<name>` for a shown component, under `parts` for a child (composition §7.1)
   - with `scope: "surface"`, at `surface.<slug>.controls.<id>.helpers.<name>` instead, one value per surface. **(M8)** Its cell exists from the first time the surface shows the component until the binding or the surface is deleted, so a surface's value survives navigating away and back, and reattaching. Its `on` defaults to `{surface, controls: <id>}`, and only input that arrived while the helper's component had the control's input steps it ([§11.4](#114-level-outputs-echoes-gesture-timing-and-per-surface-helpers))
 - **`to`** sends the value on to a variable or an action parameter, as for any cell (dataflow §7).
-- **Events** from a helper (a `toggle`'s `on` and `off`, a `select`'s `select`, a `script`'s own) happen at its cell, `component.<slug>.controls.<id>.<name>:on`, and match an owned flow's `{controls}` triggers with the helper's event name. A surface-scoped helper's events also carry its surface, so they match `{surface, controls}` too.
+- **Events** from a helper (a `toggle`'s `on` and `off`, a `select`'s `select`, a `script`'s own) happen at its cell, `component.<slug>.controls.<id>.<name>:on`, and match event triggers on `{component, controls}` with the helper's event name. A surface-scoped helper's events also carry its surface, so they match `{surface, controls}` too.
 - **Options are `Source`s,** so a step, a bound or a list can follow state.
 - **`follow`, `holdoff` and `pickup`** are as in dataflow §4.3.
 - **Helpers run in the core,** as sandboxed transform definitions (dataflow §4.4). A plugin can suggest defaults for a control (`ControlDef.suggest`, plugin protocol §8), and **(M9)** ship transforms of its own, which also run in the core.
@@ -258,7 +258,7 @@ For each surface and each control, the **controlling component** is chosen from 
 
 The highest `level` wins, then the highest `rank`. A tie goes to the one that became active most recently, then to the oldest (by ID). A control none covers is blank and ignores input.
 
-- **The controlling component sets the control's look and gets its input,** through its binding on the control or the child that has it. Nothing is resolved per property, and nothing is inherited from components underneath. An input belongs to the component controlling its control as it arrives, before the input itself can change that, and a release to its press's component. That's the `component` in its events, whose owned flows' `{controls}` triggers hear it, and whose `gestures` time it.
+- **The controlling component sets the control's look and gets its input,** through its binding on the control or the child that has it. Nothing is resolved per property, and nothing is inherited from components underneath. An input belongs to the component controlling its control as it arrives, before the input itself can change that, and a release to its press's component. That's the `component` in its events and in `{component, controls}` triggers, and whose `gestures` time it.
 - **`rank`** is clamped to 0–99. One that isn't a number, or fails, counts as 0 and is reported as the component's problem, as are failing `on` and `when` sources (a failing `when` is inactive).
 - **A shown component becomes active** when its `when` goes from falsy to truthy, or when navigation selects it (§5.3). Becoming active again moves it to the top of its level and rank.
 - **Activation order is state:**
@@ -277,7 +277,7 @@ The highest `level` wins, then the highest `rank`. A tie goes to the one that be
 A `replace` component, the default, works as above: it sets the whole look of the controls it covers and gets their input. One with `cascade: "through"` sets only what it binds, and everything else comes from the components below.
 
 - **Each property is resolved on its own.** For each control and each `ControlProp` (bindings §1), the property comes from the highest shown component, by the order of §5.2, that either binds it or is `replace`. A `replace` component that doesn't bind a property leaves it blank, so a page never shows properties from components under it.
-- **Input is resolved the same way, as one more property.** A binding's `input` (bindings §1) is `claim`, `pass` or `block`. The highest component whose binding on the control claims or blocks it, or the highest `replace` component, gets the control's input, and that's the component in `.controls.<id>.component`, in events' `component` context and whose owned flows' `{controls}` triggers hear it. `block` takes the input and does nothing with it.
+- **Input is resolved the same way, as one more property.** A binding's `input` (bindings §1) is `claim`, `pass` or `block`. The highest component whose binding on the control claims or blocks it, or the highest `replace` component, gets the control's input, and that's the component in `.controls.<id>.component`, in events' `component` context and in `{component, controls}` triggers. `block` takes the input and does nothing with it.
 - **Defaults.** In a `replace` component, input is `claim`. In a `through` one it's `pass`. The editor sets `claim` when you add an action, a helper or a flow trigger to a key in a `through` component, so it's always stored, never inferred. A child's bindings take the default of the shown component they're in.
 - **Helpers and gestures belong to the input.** They run on the component that has the control's input.
 - **`why` explains each property.** `.controls.<id>.look` names the source component per bound property and is journaled, so "why is k3 red?" answers "background from Cameras, label from Shift".
@@ -345,18 +345,19 @@ Flows can start from a control in two ways (flows §1.1). **A control's binding 
 { kind: "event", from: EventSource, event: string | string[], filter?: Expr }
 
 // The control forms of EventSource:
+  | { component: string; controls?: Selector<ControlId> }  // that component's controls, wherever it's shown or used (M8: `layer`)
   | { surface: string; controls?: Selector<ControlId> }    // whatever component controls them
   | { controls: Selector<ControlId> }                      // (M9) in a flow a component owns: its controls (composition §2)
   | { path: Selector<Ref> }                                // any control by path: {match: "surface.*.controls.*"}
 ```
 
-- **Migration (M6).** `{kind: "control", control: {layer, control}, event}` becomes `{kind: "event", from: {layer, controls: control}, event}`. Stored flows are migrated when M6 loads them. **(M9)** `{layer}` becomes `{component}`, and `{slot}` and `{group}` aren't needed (composition §7.4). **(M10)** `{component}` goes: the component's own flows use `{controls}` ([composition §11.18](composition.md#1118-a-components-controls-are-heard-by-its-own-flows-m10)).
-- `event` is one of the events in §4.2, or a helper's. An owned flow's `{controls}` matches **on any surface where its component had the control** when the input arrived: as the shown component, or **(M9)** as a child of one, so one flow on "Tally key" covers every tally key.
-- **`controls` is a selector** over the component's own controls, or the surface's for `{surface}`, so one trigger covers a region, every encoder (`{has: {inputs: ["relative"]}}`) or a list. Absent, it's every control of the component.
+- **Migration (M6).** `{kind: "control", control: {layer, control}, event}` becomes `{kind: "event", from: {layer, controls: control}, event}`. Stored flows are migrated when M6 loads them. **(M9)** `{layer}` becomes `{component}`, and `{slot}` and `{group}` aren't needed (composition §7.4).
+- `event` is one of the events in §4.2, or a helper's. A `{component}` source matches **on any surface where that component had the control** when the input arrived: as the shown component, or **(M9)** as a child of one, so one trigger on "Tally key" covers every tally key. `component` is an ID; the editor shows its name.
+- **`controls` is a selector** over the component's own controls, so one trigger covers a region, every encoder (`{has: {inputs: ["relative"]}}`) or a list. Absent, it's every control of the component.
 - **The `trigger` payload** is the event payload of dataflow §3.1: `{path, event, payload, surface, component?, control, instance?}`, with `delta` and `value` in `payload`, plus **(M9)** `item`, `index` and `key` for a control of a repeated child. `surface` and `component` are entity IDs.
 - `trigger.matched` has `cause` → the control's `event` entry and the surface as its origin, so `why` on an action reaches the input's patch.
 - **Validation:**
-  - The surface must exist, and every control the selector names must be one of its owner component's listed controls, or the surface's (`unknownControl`).
+  - The component must exist (`unknownComponent`; M8: `unknownLayer`), and every control the selector names must be one of its listed controls (`unknownControl`).
   - An event none of the selected controls' inputs can give (a `turn` on keys) is `unsupported`.
 
 **`state` triggers** work on input state as they do on any state, for conditions and combinations:

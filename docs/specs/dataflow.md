@@ -135,14 +135,14 @@ interface EventSpec {
 type EventSource =
   | { path: Selector<Ref> }                                   // any node(s); {match} for patterns
   | { target: Selector<Target> }                              // connections, items, plugins, composite templates
+  | { component: string; controls?: Selector<ControlId> }     // a component's controls, wherever it's shown or used, per surface (M8: `layer`)
   | { surface: string; controls?: Selector<ControlId> }       // whatever component controls them
-  | { controls: Selector<ControlId> };                        // (M9) in a flow a component owns: its controls, wherever it's shown or used
+  | { controls: Selector<ControlId> };                        // (M9) in a flow a component owns: its controls
 ```
 
-- **(M10) There's no `{component, controls}` form.** A component's own flows hear its controls with `{controls}`, which carries their params, and other flows use `{surface, controls}` ([composition §11.18](composition.md#1118-a-components-controls-are-heard-by-its-own-flows-m10)). Until M10 lands, the core still accepts it.
-- **Every form reduces to a path pattern and a context filter.** `{controls: [k0]}` in a flow component `C` owns is `{path: {match: "surface.*.controls.*"}}` where `C` is the event's `component` or in its `instance` chain, on C's control `k0`. `{target: {template: T}}` is the roots of every instance of `T` and their items. The matcher indexes them, so a trigger costs nothing until its events happen.
+- **Every form reduces to a path pattern and a context filter.** `{component: C, controls: [k0]}` is `{path: {match: "surface.*.controls.*"}}` where `C` is the event's `component` or in its `instance` chain, on C's control `k0`. `{target: {template: T}}` is the roots of every instance of `T` and their items. The matcher indexes them, so a trigger costs nothing until its events happen.
 - **The `trigger` payload is the same for every event:** `{path, event, payload, captures?, source?, surface?, component?, control?, item?, index?, instance?}`. `source` is the target, for target events. `captures` are the pattern's matches. **(M9)** `instance` is the chain of instances the event came from ([composition §5](composition.md)).
-- **An owned flow's `{controls}` matches per surface,** on whichever surfaces its component had the control when the input arrived, as `control` triggers did (surfaces §7).
+- **A `component` source matches per surface,** on whichever surfaces that component had the control when the input arrived, as `control` triggers did (surfaces §7).
 
 ---
 
@@ -199,7 +199,7 @@ interface ReducerOptions {
 | `script` | `on`, `input` | `source: Expr` | whatever it returns | whatever it returns |
 
 - **A reducer needs a home.** Its value has to live somewhere for others to read, so it may only appear as a cell's source (§5): a variable, a control binding's helper, a composite's state, a component's helper. Inside a display binding or a step parameter it's `unsupported`.
-- **Defaults from the control.** As a control binding's helper, `on` defaults to that control's events and `input` to its input state, so `{value: {use: "toggle"}}` is enough for a latching key.
+- **Defaults from the control.** As a control binding's helper, `on` defaults to that control's events and `input` to its input state, so `{value: {use: "toggle"}}` (**(M10)**; `{use: "toggle"}` before) is enough for a latching key.
 - **Options can follow state:** every option is a `Source`, re-read when its reads change.
 - **Time** comes from the scheduler: a reducer gets `now` with each step and can ask to be woken at a time, which is how `velocity` decays. It never reads a clock itself.
 
@@ -363,7 +363,7 @@ What an expression or `{scope}` ref can name depends on where it's evaluated. **
 |---|---|---|
 | state roots | everywhere | `<alias>`, `vars`, `sys`, `surface`, `component`, `flow` |
 | `trigger`, `input`, `local`, `steps`, `error`, loop `<as>` and `index` | flows | flows §3 |
-| `params` | the body of a template: a composite or a component, and the flows they own; a shown component's `show` fields | the **own** instance's parameters ([composition §1](composition.md)). In a nested instance, the innermost one's. **(M10)** A free-standing flow has none |
+| `params` | the body of a template: a composite, a component, a flow, and the flows they own; a shown component's `show` fields | the **own** instance's parameters ([composition §1](composition.md)). In a nested instance, the innermost one's. A free-standing flow sees only its own |
 | `self` | a shown component's `controls` and `show` fields | the surface being resolved (surfaces §5.2) |
 | `self` | a control binding, a helper, a child's params | `{surface, component, control}`: where it's being evaluated |
 | `item`, `index`, `key` | an instance's `params` and `show`, when it has `forEach` | the item this instance is for ([composition §4](composition.md)). Not inside the body |
@@ -371,7 +371,7 @@ What an expression or `{scope}` ref can name depends on where it's evaluated. **
 - **`self` in `show` fields** is a name in expressions for `surface.<slug>` of the surface being resolved, and reads through it are tracked at their real paths. A connection alias can't be `self`.
 - **`{ref: {scope, path}}`** names one of these where it's in scope: `params`, `self` or `item`. `params` and `self` are state, read and tracked at their real paths (`params` at the instance's home, composition §1.1); `item`, `index` and `key` are values, not state, so an expression reading them re-evaluates when the list does. A scope ref where its name isn't in scope is `notInScope` on save, and naming a param that isn't declared is `unknownParam`.
 - **`params` replaces the `layer.params.<name>` shorthand** once planned in [bindings §6](bindings.md), which collided with a layer whose slug is `params`. The absolute path is `<home>.params.<name>`.
-- **Placing binds parameters in the placer's scope.** A child on a page gets `params: {camera: {ref: {scope: "params", path: ["camera"]}}}`, which reads the page's `camera`; inside the component, `params.camera` is its own. The same holds at every level of nesting, and for every template kind ([composition §11.2](composition.md#112-one-template-primitive-for-two-kinds)).
+- **Placing binds parameters in the placer's scope.** A child on a page gets `params: {camera: {ref: {scope: "params", path: ["camera"]}}}`, which reads the page's `camera`; inside the component, `params.camera` is its own. The same holds at every level of nesting, and for every template kind ([composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)).
 
 ---
 
