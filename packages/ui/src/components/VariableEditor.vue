@@ -1,35 +1,17 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import { api, ApiError } from "../api";
 import type { ShownProblem } from "../flows/model";
 import { useLiveState } from "../live/useLiveState";
 import { hrefOf, navigate } from "../nav";
 import type { Json, Source } from "../sources/model";
-import {
-  blankVariable,
-  kindNames,
-  kindOf,
-  omit,
-  reducerOf,
-  reducerOptions,
-  reducers,
-  reducerSource,
-  schemaTypes,
-  withKind,
-  type CellProblem,
-  type Kind,
-  type ReducerName,
-  type SchemaType,
-  type Sink,
-  type Variable,
-} from "../variables/model";
-import SinksEditor from "./SinksEditor.vue";
-import SourceInput from "./SourceInput.vue";
+import { blankVariable, omit, schemaTypes, type CellProblem, type SchemaType, type Sink, type Variable } from "../variables/model";
+import CellPanel from "./CellPanel.vue";
 
 /**
- * One variable (dataflow spec §6): writable, computed from a source, or
- * accumulated by a reducer, with sinks that keep other things in step with
- * a computed one (§7).
+ * One variable (dataflow spec §6): writable, or a cell (§5) computed from a
+ * source or accumulated by a reducer, with sinks that keep other things in
+ * step with it (§7). Its cell is edited in the panel a helper's is.
  */
 const props = defineProps<{ id: string; variables: readonly Variable[]; problem?: CellProblem }>();
 const emit = defineEmits<{ saved: [] }>();
@@ -55,14 +37,6 @@ watch(
 function patch(fields: Partial<Variable>) {
   if (draft.value !== null) draft.value = { ...draft.value, ...fields };
 }
-
-const kind = computed<Kind>({
-  get: () => (draft.value === null ? "writable" : kindOf(draft.value)),
-  set: (k) => {
-    if (draft.value !== null) draft.value = withKind(draft.value, k);
-  },
-});
-const kinds = Object.keys(kindNames) as Kind[];
 
 const type = computed<SchemaType>({
   get: () => draft.value?.schema?.type ?? "any",
@@ -109,34 +83,20 @@ const initial = jsonText(
   (v) => patch({ initial: v }),
 );
 
-const computedValue = computed<Source>({
-  get: () => draft.value?.value ?? { expr: "" },
-  set: (value) => patch({ value }),
+/** Its cell's fields; a cell has no initial value. */
+const cell = computed({
+  get: () => ({ value: draft.value?.value, to: draft.value?.to }),
+  set: (c: { value?: Source; to?: Sink[] }) =>
+    patch({ value: c.value, to: c.to, ...(c.value === undefined ? {} : { initial: undefined }) }),
 });
-
-const reducer = computed<ReducerName>({
-  get: () => reducerOf(draft.value?.value) ?? "toggle",
-  set: (name) => patch({ value: reducerSource(name, reducerOptions(draft.value?.value)) }),
-});
-const options = jsonText(
-  () => reducerOptions(draft.value?.value),
-  (v) =>
-    patch({
-      value: reducerSource(reducer.value, typeof v === "object" && v !== null && !Array.isArray(v) ? v : {}),
-    }),
-);
-
-const sinks = computed<Sink[]>({
-  get: () => draft.value?.to ?? [],
-  set: (to) => patch({ to: to.length === 0 ? undefined : to }),
-});
+const panel = ref<InstanceType<typeof CellPanel> | null>(null);
 
 // ---- Live value, saving ----
 
 const live = useLiveState(() => (draft.value?.slug ? `vars.${draft.value.slug}` : ""));
 const liveValue = computed(() => (live.leaf.value === undefined ? "—" : JSON.stringify(live.leaf.value.value)));
 
-const canSave = computed(() => !initial.bad.value && !options.bad.value);
+const canSave = computed(() => !initial.bad.value && !(panel.value?.anyBad ?? false));
 
 async function save() {
   const d = draft.value;
@@ -259,101 +219,36 @@ const otherProblems = computed(() => problems.value.filter((p) => p.path[0] !== 
       </div>
     </div>
 
-    <fieldset class="kind">
-      <legend>Its value</legend>
-      <label
-        v-for="k in kinds"
-        :key="k"
-      >
-        <input
-          v-model="kind"
-          type="radio"
-          name="kind"
-          :value="k"
-        >
-        {{ kindNames[k] }}
-      </label>
-    </fieldset>
-
-    <div
-      v-if="kind === 'writable'"
-      class="field"
-    >
-      <label for="var-initial">Initial value (JSON)</label>
-      <input
-        id="var-initial"
-        :value="initial.text.value"
-        autocomplete="off"
-        placeholder="none"
-        :aria-invalid="initial.bad.value"
-        @input="initial.input(($event.target as HTMLInputElement).value)"
-      >
-      <small
-        v-if="initial.bad.value"
-        class="error"
-      >Not JSON: <code>false</code>, <code>0</code>, <code>"text"</code>…</small>
-      <small
-        v-else
-        class="hint"
-      >Its value when the show loads, until a flow sets it.</small>
-    </div>
-    <SourceInput
-      v-else-if="kind === 'computed'"
-      v-model="computedValue"
-      label="Computed from"
+    <CellPanel
+      ref="panel"
+      v-model="cell"
+      id-prefix="var"
+      writable
+      :blank-reducer="{ use: 'toggle', on: { from: '' } }"
       :problems="valueProblems"
-      top
-    />
-    <div
-      v-else
-      class="row"
     >
-      <div class="field">
-        <label for="var-reducer">Reducer</label>
-        <select
-          id="var-reducer"
-          v-model="reducer"
-        >
-          <option
-            v-for="r in reducers"
-            :key="r"
-            :value="r"
+      <template #writable>
+        <div class="field">
+          <label for="var-initial">Initial value (JSON)</label>
+          <input
+            id="var-initial"
+            :value="initial.text.value"
+            autocomplete="off"
+            placeholder="none"
+            :aria-invalid="initial.bad.value"
+            @input="initial.input(($event.target as HTMLInputElement).value)"
           >
-            {{ r }}
-          </option>
-        </select>
-      </div>
-      <div class="field grow">
-        <label for="var-options">Options (JSON): <code>on</code>, <code>input</code>, <code>follow</code>…</label>
-        <textarea
-          id="var-options"
-          rows="5"
-          :value="options.text.value"
-          :aria-invalid="options.bad.value"
-          @input="options.input(($event.target as HTMLTextAreaElement).value)"
-        />
-        <small
-          v-if="options.bad.value"
-          class="error"
-        >Not a JSON object.</small>
-        <small
-          v-for="(p, i) in valueProblems"
-          :key="i"
-          :class="p.warning ? 'hint' : 'error'"
-        >{{ p.message }}</small>
-      </div>
-    </div>
-
-    <section
-      v-if="kind !== 'writable'"
-      class="sinks"
-    >
-      <h3>Sends its value to</h3>
-      <SinksEditor
-        v-model="sinks"
-        id-prefix="var-sink"
-      />
-    </section>
+          <small
+            v-if="initial.bad.value"
+            class="error"
+          >Not JSON: <code>false</code>, <code>0</code>, <code>"text"</code>…</small>
+          <small
+            v-else
+            class="hint"
+          >Its value when the show loads, until a flow sets it.</small>
+        </div>
+      </template>
+    </CellPanel>
 
     <ul
       v-if="otherProblems.length > 0"
@@ -399,28 +294,6 @@ const otherProblems = computed(() => problems.value.filter((p) => p.path[0] !== 
 
 .title h2 {
   margin: 0;
-}
-
-.kind {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1rem;
-  border: none;
-  padding: 0;
-  margin: 0.75rem 0;
-}
-
-.grow {
-  flex: 1;
-}
-
-.grow textarea {
-  width: 100%;
-  font-family: var(--mono, monospace);
-}
-
-.sinks {
-  margin: 1rem 0;
 }
 
 button.danger {

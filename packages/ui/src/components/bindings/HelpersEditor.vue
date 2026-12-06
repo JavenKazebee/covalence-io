@@ -3,14 +3,14 @@ import { computed, onBeforeUnmount, ref } from "vue";
 import { api } from "../../api";
 import { helperPath, type Helper } from "../../bindings/model";
 import { useLiveState } from "../../live/useLiveState";
-import type { Json } from "../../sources/model";
+import type { Source } from "../../sources/model";
 import type { Component } from "../../surfaces/model";
-import { omit, reducers, type CellProblem, type Sink } from "../../variables/model";
-import SinksEditor from "../SinksEditor.vue";
+import { omit, type CellProblem, type Sink } from "../../variables/model";
+import CellPanel from "../CellPanel.vue";
 
 /**
- * A control's helpers (bindings spec §5): reducers on its input, each with a
- * live readout of its cell, its options and its sinks.
+ * A control's helpers (bindings spec §5): cells on the control, each with a
+ * live readout. Each cell is edited in the panel a variable's is.
  */
 const props = defineProps<{ component: Component; control: string; binding: string }>();
 const helpers = defineModel<Record<string, Helper> | undefined>({ required: true });
@@ -31,7 +31,7 @@ function add() {
   const taken = new Set(Object.keys(helpers.value ?? {}));
   let key = "toggle";
   for (let n = 2; taken.has(key); n++) key = `toggle${n}`;
-  set({ ...(helpers.value ?? {}), [key]: { use: "toggle" } });
+  set({ ...(helpers.value ?? {}), [key]: { value: { use: "toggle" } } });
 }
 function remove(key: string) {
   set(Object.fromEntries(entries.value.filter(([k]) => k !== key)));
@@ -42,32 +42,14 @@ function rename(key: string, helper: Helper, next: string) {
   replace(key, helper, name);
 }
 
-// Options: everything but the fields the editor shows on their own.
-const own = ["use", "as", "scope", "to", "journal"] as const;
-const optionsText = ref(new Map<string, { text: string; bad: boolean }>());
-const textOf = (key: string, h: Helper) => {
-  const kept = optionsText.value.get(key);
-  if (kept?.bad) return kept.text;
-  const o = omit(h as Record<string, unknown>, own);
-  return Object.keys(o).length === 0 ? "" : JSON.stringify(o, null, 2);
-};
-const badOf = (key: string) => optionsText.value.get(key)?.bad ?? false;
-function editOptions(key: string, h: Helper, text: string) {
-  let parsed: Record<string, Json> = {};
-  try {
-    const v = text.trim() === "" ? {} : (JSON.parse(text) as Json);
-    if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error("not an object");
-    parsed = v;
-  } catch {
-    optionsText.value = new Map(optionsText.value).set(key, { text, bad: true });
-    return;
-  }
-  optionsText.value = new Map(optionsText.value).set(key, { text, bad: false });
-  const kept = Object.fromEntries(own.filter((k) => h[k] !== undefined).map((k) => [k, h[k]]));
-  replace(key, { ...parsed, ...kept } as Helper);
+/** A helper's cell changed in its panel: its scope stays. */
+function setCell(key: string, h: Helper, cell: { value?: Source; to?: Sink[] }) {
+  if (cell.value === undefined) return;
+  replace(key, { ...omit(h, ["value", "to"]), value: cell.value, ...(cell.to ? { to: cell.to } : {}) });
 }
-/** Whether an options field doesn't parse, so the binding shouldn't be saved. */
-const anyBad = computed(() => [...optionsText.value.values()].some((o) => o.bad));
+const panels = ref<InstanceType<typeof CellPanel>[]>([]);
+/** Whether a helper's options don't parse, so the binding shouldn't be saved. */
+const anyBad = computed(() => panels.value.some((p) => p.anyBad));
 defineExpose({ anyBad });
 
 // ---- Live values ----
@@ -80,7 +62,7 @@ function valuesOf(key: string, h: Helper): { where: string; value: string }[] {
     const leaf = componentLive.leaves.value.find((l) => l.path === path);
     return [{ where: path, value: leaf === undefined ? "no value yet" : JSON.stringify(leaf.value) }];
   }
-  const suffix = `.controls.${props.control}.helpers.${h.as ?? key}`;
+  const suffix = `.controls.${props.control}.helpers.${key}`;
   return surfaceLive.leaves.value
     .filter((l) => l.path.endsWith(suffix))
     .map((l) => ({ where: l.path, value: JSON.stringify(l.value) }));
@@ -103,10 +85,6 @@ const problemOf = (key: string) => {
   return problems.value.find((p) => p.cell === cell || p.cell.startsWith(`${cell}@`));
 };
 
-const sinksOf = (h: Helper) => h.to ?? [];
-function setSinks(key: string, h: Helper, to: Sink[]) {
-  replace(key, to.length === 0 ? (omit(h, ["to"]) as Helper) : { ...h, to });
-}
 </script>
 
 <template>
@@ -116,8 +94,8 @@ function setSinks(key: string, h: Helper, to: Sink[]) {
       v-if="entries.length === 0"
       class="muted"
     >
-      None. A helper turns this control's input into a value: a latch, a position, a selection. Its value is state
-      bindings and flows can read, and it can send it on.
+      None. A helper is a value on this control: a latch, a position or a selection made from its input, or one
+      computed from other state. Its value is state bindings and flows can read, and it can send it on.
     </p>
     <div
       v-for="[key, h] in entries"
@@ -134,22 +112,6 @@ function setSinks(key: string, h: Helper, to: Sink[]) {
             autocomplete="off"
             @change="rename(key, h, ($event.target as HTMLInputElement).value)"
           >
-        </div>
-        <div class="field">
-          <label :for="`helper-${key}-use`">Reducer</label>
-          <select
-            :id="`helper-${key}-use`"
-            :value="h.use.split('@')[0]"
-            @change="replace(key, { ...h, use: ($event.target as HTMLSelectElement).value })"
-          >
-            <option
-              v-for="r in reducers"
-              :key="r"
-              :value="r"
-            >
-              {{ r }}
-            </option>
-          </select>
         </div>
         <div class="field">
           <label :for="`helper-${key}-scope`">One value</label>
@@ -200,26 +162,13 @@ function setSinks(key: string, h: Helper, to: Sink[]) {
           class="error"
         >{{ problemOf(key)!.code }}: {{ problemOf(key)!.message }}</span>
       </p>
-      <div class="field">
-        <label :for="`helper-${key}-options`">Options (JSON): <code>max</code>, <code>items</code>, <code>follow</code>…</label>
-        <textarea
-          :id="`helper-${key}-options`"
-          rows="3"
-          :value="textOf(key, h)"
-          :aria-invalid="badOf(key)"
-          placeholder="none: it steps on this control's input"
-          @input="editOptions(key, h, ($event.target as HTMLTextAreaElement).value)"
-        />
-        <small
-          v-if="badOf(key)"
-          class="error"
-        >Not a JSON object.</small>
-      </div>
-      <h4>Sends its value to</h4>
-      <SinksEditor
-        :model-value="sinksOf(h)"
-        :id-prefix="`helper-${key}-sink`"
-        @update:model-value="setSinks(key, h, $event)"
+      <CellPanel
+        ref="panels"
+        :model-value="h"
+        :id-prefix="`helper-${key}`"
+        :blank-reducer="{ use: 'toggle' }"
+        options-hint="max, items, follow… (on and input default to this control)"
+        @update:model-value="setCell(key, h, $event)"
       />
     </div>
     <button
@@ -246,16 +195,7 @@ function setSinks(key: string, h: Helper, to: Sink[]) {
   margin-bottom: 0.75rem;
 }
 
-.helper textarea {
-  width: 100%;
-  font-family: var(--mono, monospace);
-}
-
 .readout {
   font-size: 0.9em;
-}
-
-h4 {
-  margin: 0.5rem 0 0.25rem;
 }
 </style>

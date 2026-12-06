@@ -40,7 +40,7 @@ const showSim: Plugin = definePlugin({
       id: "look",
       control: "key",
       props: { label: "Contact" },
-      helpers: { count: { use: "io.covalence.test.showsim/latchCount" } },
+      helpers: { count: { value: { use: "io.covalence.test.showsim/latchCount" } } },
     }],
   }],
 

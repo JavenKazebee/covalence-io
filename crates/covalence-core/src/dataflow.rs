@@ -72,6 +72,40 @@ pub const MAX_EVALS: usize = 16;
 /// `variable:<id>`, or `helper:<binding id>/<key>`.
 pub type CellId = String;
 
+/// A declared cell's own fields (dataflow §5): what a variable with a
+/// `value` and a control binding's helper share.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cell {
+    /// A stateless source or a reducer.
+    pub value: Source<Json>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<Sink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal: Option<crate::variable::Journaling>,
+}
+
+impl Cell {
+    /// The cell at `home`, with its sinks and journaling.
+    pub fn def(&self, id: impl Into<CellId>, home: StatePath) -> CellDef {
+        CellDef {
+            journal: journal_mode(self.journal.as_ref()),
+            to: self.to.clone(),
+            ..CellDef::new(id, home, self.value.clone())
+        }
+    }
+}
+
+/// How a cell's changes are journaled (§5.1).
+pub fn journal_mode(journal: Option<&crate::variable::Journaling>) -> JournalMode {
+    match journal {
+        Some(crate::variable::Journaling::Sampled { sampled }) => {
+            JournalMode::Sampled(sampled.get())
+        }
+        _ => JournalMode::Full,
+    }
+}
+
 /// What a cell is: where it lives, what gives its value, and where its
 /// value goes.
 #[derive(Clone, Debug, PartialEq)]
@@ -616,7 +650,7 @@ impl Graph {
 }
 
 struct Inner {
-    cells: BTreeMap<CellId, Cell>,
+    cells: BTreeMap<CellId, Live>,
     aliases: Arc<BTreeMap<String, ConnId>>,
     /// The turn's own runtime (state spec §7.3).
     evaluator: QuickJs,
@@ -631,7 +665,8 @@ struct Inner {
     removed: Vec<(StatePath, Option<Seq>)>,
 }
 
-struct Cell {
+/// A cell as the graph runs it.
+struct Live {
     def: CellDef,
     /// What its last evaluation read: its source's reads, or a reducer's
     /// input, follow and options.
@@ -693,7 +728,7 @@ impl Inner {
 
     fn put(&mut self, def: CellDef, cause: Option<Seq>) {
         let id = def.id.clone();
-        let mut cell = Cell {
+        let mut cell = Live {
             def: def.clone(),
             reads: BTreeSet::new(),
             run: None,

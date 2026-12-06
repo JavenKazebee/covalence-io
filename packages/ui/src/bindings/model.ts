@@ -3,7 +3,7 @@
 // crates/covalence-core/fixtures/bindings/ catch drift (overview spec: project entities).
 
 import type { Problem } from "../flows/model";
-import type { Sink } from "../variables/model";
+import type { Cell } from "../variables/model";
 import {
   copyJson,
   fallbackOf,
@@ -15,7 +15,6 @@ import {
   type Aliases,
   type Expect,
   type Format,
-  type Json,
   type Parsed,
   type Ref,
   type Source,
@@ -71,7 +70,7 @@ export interface ControlBinding {
   control: string;
   /** The editor's properties, and any others (`value`), kept as they are. */
   props: Partial<Record<Prop, Binding>> & Record<string, Binding | undefined>;
-  /** Reducers on the control's input, by key (bindings spec §5). */
+  /** Cells on the control, by name (bindings spec §5). */
   helpers?: Record<string, Helper>;
   /** Per-control gesture timing (surfaces spec §4.2), kept as it is. */
   gestures?: Record<string, Source>;
@@ -92,24 +91,20 @@ export const inputModeNames: Record<InputMode, string> = {
 };
 
 /**
- * A helper (bindings spec §5): a reducer whose `on` and `input` default to
- * its control, its value a cell under its component or, with `scope: "surface"`,
- * per surface.
+ * A helper (bindings spec §5): a cell on the control, named by its key. A
+ * reducer's `on` and `input` default to the control; a stateless source is a
+ * computed value there. Its value is under its component or, with
+ * `scope: "surface"`, per surface.
  */
-export type Helper = {
-  use: string;
-  as?: string;
+export interface Helper extends Cell {
   scope?: "component" | "surface";
-  to?: Sink[];
-  journal?: "full" | { sampled: string };
-} & { [option: string]: Json | Sink[] | undefined };
+}
 
-/** Where a helper's value is: `component.<slug>.controls.<id>.<as>`, or per surface. */
+/** Where a helper's value is: `component.<slug>.controls.<id>.<key>`, or per surface. */
 export function helperPath(componentSlug: string, control: string, key: string, helper: Helper, surfaceSlug?: string): string {
-  const name = helper.as ?? key;
   return helper.scope === "surface"
-    ? `surface.${surfaceSlug ?? "*"}.controls.${control}.helpers.${name}`
-    : `component.${componentSlug}.controls.${control}.${name}`;
+    ? `surface.${surfaceSlug ?? "*"}.controls.${control}.helpers.${key}`
+    : `component.${componentSlug}.controls.${control}.${key}`;
 }
 
 export interface SavedBinding {

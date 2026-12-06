@@ -155,13 +155,13 @@ The shapes above, with these rules, which the native evaluator and the compiled 
 A helper turns a control's input into derived state, events, or both (surfaces §4.3). **A helper is a reducer** (dataflow §4.2) whose `on` and `input` default to its control, and whose value is a cell under its component or the surface ([dataflow §10.3](dataflow.md#103-sources-transforms-and-sinks-helpers-are-transforms)). Helpers replace value mappings ([surfaces §11.2](surfaces.md#112-surfaces-are-two-way-devices-and-control-input-is-state)). A fader or encoder driving a mixer volume or a camera's zoom speed is a helper with a `to` sink.
 
 ```ts
-interface Helper extends Cell {                 // (M10) dataflow §5: value, to?, journal?
+interface Helper extends Cell {                 // dataflow §5: value, to?, journal?
   scope?: "component" | "surface";              // where the cell lives; default "component" (M8: "layer")
 }
 // e.g. helpers: { on: { value: { use: "toggle" }, to: [{ set: vars.armed }] } }
 ```
 
-- **(M10) A helper is a `Cell`** (dataflow §5), named by its key in `helpers`. Its source is its `value`, not spread beside `scope` and `to`, so a project or plugin transform's options can have any name. The `value` is usually a reducer, whose `on` and `input` default to the control; a stateless source gives the component a computed value at the same home. Until M10 lands, a helper is `{use, …options, as?, scope?, to?, journal?}`, named by `as` or its key.
+- **A helper is a `Cell`** (dataflow §5), named by its key in `helpers`. Its source is its `value`, not spread beside `scope` and `to`, so a project or plugin transform's options can have any name. The `value` is usually a reducer, whose `on` and `input` default to the control; a stateless source gives the component a computed value at the same home. A helper with `as`, or with its reducer's options beside `to` and `scope`, is `invalid`. The editor edits it in the same cell panel as a variable.
 
 - **Options are `Source`s,** so `min`, `max`, `count` or `items` can follow state. `follow`, `holdoff` and `pickup` are in dataflow §4.3.
 - **`to` is a list of sinks** (dataflow §7): `{set}` to a writable variable, or `{action: {target, action, param, params?, rateLimit?}}`. Scaling on the way out is a `map` on the cell's value, not an option of the route: `to: {action: {…, param: "level"}}` reads the cell, and a `map` helper can sit in between if the units differ.

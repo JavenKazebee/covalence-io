@@ -193,7 +193,7 @@ async fn a_velocity_sink_drives_a_composite_action_within_the_budget() {
     server
         .bind(
             id(&page),
-            json!({ "control": "e0", "helpers": { "speed": { "use": "velocity",
+            json!({ "control": "e0", "helpers": { "speed": { "value": { "use": "velocity" },
                 "to": [{ "action": { "target": { "conn": cam }, "action": "zoom", "param": "speed" } }] } } }),
         )
         .await;

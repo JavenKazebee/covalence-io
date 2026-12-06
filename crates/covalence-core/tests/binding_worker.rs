@@ -611,7 +611,7 @@ async fn a_toggle_helper_latches_a_key_and_its_events_start_flows() {
     let helper = json!({ "root": "component", "path": ["cams", "controls", "k3", "latched"] });
     let b = common::placed(&json!({
         "id": "b3", "component": CAMS, "control": "k3",
-        "helpers": { "latched": { "use": "toggle" } },
+        "helpers": { "latched": { "value": { "use": "toggle" } } },
         "props": { "background": {
             "use": "rules",
             "rules": [{ "when": { "ref": helper }, "value": "#e02020" }],
@@ -852,7 +852,7 @@ async fn a_surface_scoped_helper_keeps_one_value_per_surface() {
     let dataflow = Dataflow::start(&w.shared);
     let b = common::placed(&json!({
         "id": "b3", "component": CAMS, "control": "k3",
-        "helpers": { "latched": { "use": "toggle", "scope": "surface" } },
+        "helpers": { "latched": { "value": { "use": "toggle" }, "scope": "surface" } },
     }))
     .unwrap();
     assert!(b.helper_cells("cams").is_empty());
@@ -1002,9 +1002,12 @@ fn a_blocking_binding_has_no_helpers() {
             .collect::<Vec<_>>()
     };
     assert!(codes(json!({ "input": "block", "props": { "label": "Locked" } })).is_empty());
-    assert!(codes(json!({ "input": "pass", "helpers": { "on": { "use": "toggle" } } })).is_empty());
+    assert!(
+        codes(json!({ "input": "pass", "helpers": { "on": { "value": { "use": "toggle" } } } }))
+            .is_empty()
+    );
     assert_eq!(
-        codes(json!({ "input": "block", "helpers": { "on": { "use": "toggle" } } })),
+        codes(json!({ "input": "block", "helpers": { "on": { "value": { "use": "toggle" } } } })),
         [json!("invalid")]
     );
 }

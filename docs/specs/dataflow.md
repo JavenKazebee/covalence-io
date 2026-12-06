@@ -199,7 +199,7 @@ interface ReducerOptions {
 | `script` | `on`, `input` | `source: Expr` | whatever it returns | whatever it returns |
 
 - **A reducer needs a home.** Its value has to live somewhere for others to read, so it may only appear as a cell's source (§5): a variable, a control binding's helper, a composite's state, a component's helper. Inside a display binding or a step parameter it's `unsupported`.
-- **Defaults from the control.** As a control binding's helper, `on` defaults to that control's events and `input` to its input state, so `{value: {use: "toggle"}}` (**(M10)**; `{use: "toggle"}` before) is enough for a latching key.
+- **Defaults from the control.** As a control binding's helper, `on` defaults to that control's events and `input` to its input state, so `{value: {use: "toggle"}}` is enough for a latching key.
 - **Options can follow state:** every option is a `Source`, re-read when its reads change.
 - **Time** comes from the scheduler: a reducer gets `now` with each step and can ask to be woken at a time, which is how `velocity` decays. It never reads a clock itself.
 
@@ -252,14 +252,14 @@ A **cell** is a source with a home in the state tree. It's how a computed or acc
 | A composite's state (M9) | `<alias>.<path>`, or per item `<alias>.items[<key>].<path>` | the composite's `state` (composition §6) |
 
 ```ts
-interface Cell {                      // (M10) a declared cell's own fields
+interface Cell {                      // a declared cell's own fields
   value: Source<Value>;               // a stateless source or a reducer (§4)
   to?: Sink[];                        // §7
   journal?: "full" | { sampled: Duration };   // §5.1
 }
 ```
 
-- **(M10) One shape for a declared cell.** A variable (§6) and a helper (bindings §5) are each a `Cell` plus where it lives: a variable adds `slug`, `schema`, `initial` and `persist`, and a helper `scope`. One validator and one editor panel serve both. The source is nested under `value`, so a transform's options never share an object with `to` or `scope`, and a project or plugin transform can have options by any name. A composite's state leaves are sources with no sinks, so they stay plain sources (composition §6.1). Until M10 lands, a helper spreads its reducer's options beside its own fields and is named by `as` or its key.
+- **One shape for a declared cell.** A variable (§6) and a helper (bindings §5) are each a `Cell` plus where it lives: a variable adds `slug`, `schema`, `initial` and `persist`, and a helper `scope`. One editor panel serves both. The source is nested under `value`, so a transform's options never share an object with `to` or `scope`, and a project or plugin transform can have options by any name. A composite's state leaves are sources with no sinks, so they stay plain sources (composition §6.1). A helper in the shape before this, with its reducer's options beside its own fields or a name in `as`, is `invalid`.
 
 ### 5.1 Writing
 - **A cell's value is state.** A change is journaled as a `state.patch` with origin `{core: "dataflow"}`, `cause` → the latest entry among its reads that changed (or the event that stepped it), so `why` on anything that read a cell reaches the input that moved it.
@@ -309,7 +309,7 @@ How [state spec §7.6](state-and-event-log.md#76-editing-a-running-show)'s rule 
 Variables become a declared entity. The `vars` root stays.
 
 ```ts
-interface Variable extends Partial<Cell> {   // project entity `variable`; (M10) its cell fields are a Cell's
+interface Variable extends Partial<Cell> {   // project entity `variable`; its cell fields are a Cell's
   id: string;
   name: string;
   slug: string;                       // state: vars.<slug>
@@ -381,7 +381,7 @@ What an expression or `{scope}` ref can name depends on where it's evaluated. **
 2. Should `Selector<Entities>` get tags (`{tag: "foh"}`) for surfaces and components, and are tags their own entity?
 3. Should sinks support `when` (only send while armed), or is a `rules` source that gives `undefined` (which sends nothing) enough?
 4. Is 16 levels of cell depth a sensible limit, or should depth only be bounded by the turn budget?
-5. **(M10)** A helper's `value` can be a stateless source, which gives a component a computed value at its home, but only on one of its controls. Should a component declare cells of its own, apart from any control, and if so, under what name do its bindings read them?
+5. A helper's `value` can be a stateless source, which gives a component a computed value at its home, but only on one of its controls. Should a component declare cells of its own, apart from any control, and if so, under what name do its bindings read them?
 
 ---
 
@@ -413,7 +413,7 @@ Why dataflow has these primitives, and what was rejected. Keep these notes when 
   - *Helpers only on controls:* a workaround for every other input, and value mappings back as a second entity.
   - *Flows for everything continuous* (`state` trigger → `set`): a run per fader movement, no rate limiting, and nothing in the state tree to say a value is computed.
   - *A node-graph dataflow with wires:* flows already chose expressions over wires for readability (flows §11.1), and sources name what they read.
-- **(M10) A declared cell is one shape,** `Cell` (§5): `value`, `to` and `journal`. A variable adds where it lives and its type, a helper its `scope`, and a helper's source is nested under `value`.
+- **A declared cell is one shape,** `Cell` (§5): `value`, `to` and `journal`. A variable adds where it lives and its type, a helper its `scope`, and a helper's source is nested under `value`.
 - **Why:** variables and helpers were the same idea written two ways, and a helper spread its reducer's options beside `as`, `scope`, `to` and `journal`, so a project or plugin transform with an option of one of those names couldn't be a helper, and a helper had two names (`as` and its key).
 - **Rejected:**
   - *Helpers as variables declared on a component, with the control named inside the reducer:* helpers would leave their binding, and with it the rules that tie them to whichever component has the control's input (surfaces §5.2.1) and their identity through a binding's move (§5.4).

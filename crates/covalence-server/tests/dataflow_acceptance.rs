@@ -357,7 +357,7 @@ async fn an_encoder_and_a_motor_fader_keep_in_step_with_a_volume() {
     let volume = json!({ "ref": { "conn": vh, "path": ["volume"] } });
     let to = json!([{ "action": { "target": { "conn": vh }, "action": "setVolume", "param": "level", "rateLimit": "50ms" } }]);
     server.bind(id(&component), json!({ "control": "e0",
-            "helpers": { "vol": { "use": "position", "max": 1, "step": 0.0625, "follow": volume, "to": to } },
+            "helpers": { "vol": { "value": { "use": "position", "max": 1, "step": 0.0625, "follow": volume }, "to": to } },
         }),
     )
     .await;
@@ -366,7 +366,7 @@ async fn an_encoder_and_a_motor_fader_keep_in_step_with_a_volume() {
             id(&component),
             json!({ "control": "f0",
                 "props": { "value": volume },
-                "helpers": { "level": { "use": "absolute", "follow": volume, "to": to } },
+                "helpers": { "level": { "value": { "use": "absolute", "follow": volume }, "to": to } },
             }),
         )
         .await;
@@ -492,7 +492,7 @@ async fn an_encoder_pages_a_deck_through_navigate() {
     // The same encoder binding on each page, so it keeps paging.
     for component in [&cams, &audio, &lights] {
         server.bind(id(component), json!({ "control": "e0",
-                "helpers": { "page": { "use": "select", "items": pages, "scope": "surface",
+                "helpers": { "page": { "value": { "use": "select", "items": pages }, "scope": "surface",
                     "to": [{ "action": { "target": "core", "action": "navigate", "param": "component",
                                          "params": { "surface": id(&surface) } } }] } },
             }),
@@ -582,7 +582,7 @@ async fn a_shift_layer_takes_three_keys_while_held_and_a_latching_one_on_a_toggl
     server
         .bind(
             id(&cams),
-            json!({ "control": "k14", "helpers": { "latched": { "use": "toggle" } } }),
+            json!({ "control": "k14", "helpers": { "latched": { "value": { "use": "toggle" } } } }),
         )
         .await;
     for wide in [true, false] {

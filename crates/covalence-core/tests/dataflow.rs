@@ -813,9 +813,9 @@ async fn an_encoder_follows_the_volume_and_sends_only_its_own_turns() {
     let cells = helper_cells(json!({
         "id": "b1", "component": LAYER, "control": "e1",
         "helpers": { "vol": {
-            "use": "position", "max": 100,
-            "follow": { "ref": { "conn": "c1", "path": ["volume"] } },
-            "to": { "action": { "target": "c1", "action": "setVolume", "param": "level" } }
+            "value": { "use": "position", "max": 100,
+                       "follow": { "ref": { "conn": "c1", "path": ["volume"] } } },
+            "to": [{ "action": { "target": "c1", "action": "setVolume", "param": "level" } }]
         } }
     }));
     df.replace("helper:b1/", cells, None);
@@ -862,8 +862,8 @@ async fn a_select_helper_pages_through_a_list() {
     let df = Dataflow::start(&shared);
     let cells = helper_cells(json!({
         "id": "b2", "component": LAYER, "control": "e2",
-        "helpers": { "page": { "use": "select", "items": ["cams", "audio", "lights"],
-                               "to": { "set": { "root": "vars", "path": ["page"] } } } }
+        "helpers": { "page": { "value": { "use": "select", "items": ["cams", "audio", "lights"] },
+                               "to": [{ "set": { "root": "vars", "path": ["page"] } }] } }
     }));
     df.replace("helper:b2/", cells, None);
     let page = path("component", &["cams", "controls", "e2", "page"]);
