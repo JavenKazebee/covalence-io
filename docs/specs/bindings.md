@@ -22,7 +22,7 @@ interface ControlBinding {        // (M9) in a component's `bindings` (compositi
   id: string;                     // unique in its component; a helper's cell keeps it (dataflow §5.4)
   control: string;                // one of the component's controls (M8: `layer` and its LayerControl ID)
   props: { [prop in ControlProp]?: Source<Value> };   // (M6) was `Binding`, §2
-  helpers?: Helper[];             // (M8) §5
+  helpers?: { [name: string]: Helper };   // (M8) §5; the key is the cell's name
   gestures?: GestureTiming;       // (M8) surfaces §4.2: doubleWindow, longAfter, holdEvery, as Sources
   input?: "claim" | "pass" | "block";   // (M8) surfaces §5.2.1; default "claim" in a replace component, "pass" in a through one
 }
@@ -155,13 +155,13 @@ The shapes above, with these rules, which the native evaluator and the compiled 
 A helper turns a control's input into derived state, events, or both (surfaces §4.3). **A helper is a reducer** (dataflow §4.2) whose `on` and `input` default to its control, and whose value is a cell under its component or the surface ([dataflow §10.3](dataflow.md#103-sources-transforms-and-sinks-helpers-are-transforms)). Helpers replace value mappings ([surfaces §11.2](surfaces.md#112-surfaces-are-two-way-devices-and-control-input-is-state)). A fader or encoder driving a mixer volume or a camera's zoom speed is a helper with a `to` sink.
 
 ```ts
-type Helper = ReducerSource & {                 // {use: "toggle" | "position" | …, …options}, dataflow §4.2
-  as?: string;                                  // the cell's name; default the `use`
+interface Helper extends Cell {                 // (M10) dataflow §5: value, to?, journal?
   scope?: "component" | "surface";              // where the cell lives; default "component" (M8: "layer")
-  to?: Sink[];                                  // dataflow §7
-  journal?: "full" | { sampled: Duration };
-};
+}
+// e.g. helpers: { on: { value: { use: "toggle" }, to: [{ set: vars.armed }] } }
 ```
+
+- **(M10) A helper is a `Cell`** (dataflow §5), named by its key in `helpers`. Its source is its `value`, not spread beside `scope` and `to`, so a project or plugin transform's options can have any name. The `value` is usually a reducer, whose `on` and `input` default to the control; a stateless source gives the component a computed value at the same home. Until M10 lands, a helper is `{use, …options, as?, scope?, to?, journal?}`, named by `as` or its key.
 
 - **Options are `Source`s,** so `min`, `max`, `count` or `items` can follow state. `follow`, `holdoff` and `pickup` are in dataflow §4.3.
 - **`to` is a list of sinks** (dataflow §7): `{set}` to a writable variable, or `{action: {target, action, param, params?, rateLimit?}}`. Scaling on the way out is a `map` on the cell's value, not an option of the route: `to: {action: {…, param: "level"}}` reads the cell, and a `map` helper can sit in between if the units differ.
@@ -181,8 +181,8 @@ type Helper = ReducerSource & {                 // {use: "toggle" | "position" |
 | A 3D mouse's axes as pan and tilt | `script` returning `{values: {pan, tilt}}` |
 
 - **No helper is needed for input state and edge events.** They exist for every control (surfaces §4.1, §4.2).
-- **Validation:** a helper must read an input the control has (`noInput`), `as` names are unique on the control, a `set` sink must be a writable variable (`readOnly`), a `script` must compile (`exprSyntax`), and an action sink's action and parameters are checked as an `action` step's are (flows §4).
-- **A value is state first.** It's written under `as` (surfaces §3) whether or not it has a sink, so bindings and `state` triggers can use it. `scope: "surface"` gives each surface the component is on its own value.
+- **Validation:** a helper must read an input the control has (`noInput`), a `set` sink must be a writable variable (`readOnly`), a `script` must compile (`exprSyntax`), and an action sink's action and parameters are checked as an `action` step's are (flows §4).
+- **A value is state first.** It's written under its name (surfaces §3) whether or not it has a sink, so bindings and `state` triggers can use it. `scope: "surface"` gives each surface the component is on its own value.
 - **`follow`** replaces value mappings' `feedback`; the output side is a display binding on `value`.
 - **`script`** gets `{input, event?, previous}` and returns `{values?, events?}`, under the bindings' 10 ms limit. A failure keeps the previous values and is reported like a binding error.
 - **Actions from a sink** go through the output gate and the journal like any other action, with `cause` → the cell's patch, rate-limited with the latest value winning (dataflow §7). High-rate cells are journaled sampled (dataflow §5.1).
@@ -191,7 +191,7 @@ type Helper = ReducerSource & {                 // {use: "toggle" | "position" |
 
 ## 6. Parameters and templates (M9)
 
-- **A component can declare parameters:** `params: { camera: { kind: "target", constraint: { template: "<Camera's ID>" } } }`. Their values live at `<home>.params.<name>`, and the component's own bindings, helpers, children's params and owned flows read them as `params.<name>` (dataflow §8). Nothing reads them implicitly from a container or from a free-standing flow ([composition §11.1](composition.md#111-reuse-is-by-parameters-never-by-copying-or-overriding), [composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)).
+- **A component can declare parameters:** `params: { camera: { kind: "target", constraint: { template: "<Camera's ID>" } } }`. Their values live at `<home>.params.<name>`, and the component's own bindings, helpers, children's params and owned flows read them as `params.<name>` (dataflow §8). Nothing reads them implicitly from a container or from a free-standing flow ([composition §11.1](composition.md#111-reuse-is-by-parameters-never-by-copying-or-overriding), [composition §11.2](composition.md#112-one-template-primitive-for-two-kinds)).
 - **One page, a selector row.** A page's `camera` parameter defaults to `{ref: vars.selectedCam}`, and buttons at the top set that variable. Every binding, child and action on the page that uses `params.camera` follows the selection. This is the main "control any camera" layout. Cameras from one plugin can be constrained by plugin instead; cameras from several meet in a composite template ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)).
 - **Or instances.** "Create from template" makes an **instance** ([composition §1](composition.md)), and one shown instance with `forEach: {targets: {template: "<Camera's ID>"}}` makes a page per camera, including cameras added during the show ([composition §4](composition.md)). Instances follow their template: there are no copies to drift. To spread a list over the controls of one page, a child with `forEach` does it instead ([composition §8.2](composition.md#82-one-child-per-item)).
 

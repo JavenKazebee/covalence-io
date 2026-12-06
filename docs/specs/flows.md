@@ -28,10 +28,7 @@ interface Flow {
   inputs?: { [name: string]: ParamDef };          // (M9) bound per run: call-flow, API, OSC and composite actions
   outputs?: { [name: string]: StateSchemaNode };  // (M9) returned by `stop` (§2.3) to a caller
 
-  params?: { [name: string]: ParamDef };          // (M9) a template (composition §9); or, with `template`, an instance's bindings
-  template?: string;                              // (M9) an instance of a flow template; it then has no triggers or body of its own
-  forEach?: ForEach;                              // (M9) one instance per item (composition §4)
-  owner?: string;                                 // (M9) a component or composite that owns it (composition §2)
+  owner?: string;                                 // (M9) a component or composite that owns it: its `params` are the owner instance's (composition §2)
 
   body: Step[];                       // a sequence
   editor?: EditorMeta;                // view-only metadata (§6); ignored by the runtime
@@ -40,6 +37,7 @@ interface Flow {
 type Expr = string;                   // JS expression source (§11.2)
 ```
 
+- **(M10) A flow isn't a template.** It has no `params`, `template` or `forEach` of its own: an owned flow reads its owner's `params`, and a flow per item belongs to a composite with `forEach` ([composition §9](composition.md#9-flows-arent-templates-m10)). Until M10 lands, flows still have all three.
 - `concurrency` decides what happens when a trigger fires while a run is already active:
   - `parallel`: start another run
   - `queue`: start it after the active run finishes
@@ -59,12 +57,12 @@ type Expr = string;                   // JS expression source (§11.2)
 | `api` / `osc` | `address?` for OSC | `{args}` |
 | `action` **(M9)** | none: a flow its composite owns declares it, and that composite's action names the flow ([composition §6.2](composition.md)) | `{kind: "action", conn, call}`; the action's params are `input`, and `params` are the composite instance's. Only a flow a composite owns may have it |
 
-- **(M6) One trigger kind for every event** ([dataflow §10.2](dataflow.md#102-events-are-addressed-by-state-path)). Events happen at a node in the state tree and have a name (`pp:timerEnded`, `surface.deck.controls.k3:press`, `flow.preService:finished`, `sys:startup`). `from` picks the nodes with a path selector, a target selector, a component or surface with a control selector. The M5 `control` and the planned `startup` kinds are event triggers now: `{from: {component, controls}, event: "press"}` (M8: `layer`) and `{from: {path: "sys"}, event: "startup"}`.
+- **(M6) One trigger kind for every event** ([dataflow §10.2](dataflow.md#102-events-are-addressed-by-state-path)). Events happen at a node in the state tree and have a name (`pp:timerEnded`, `surface.deck.controls.k3:press`, `flow.preService:finished`, `sys:startup`). `from` picks the nodes with a path selector, a target selector, a surface with a control selector, or **(M9)** in an owned flow, its owner's controls. The M5 `control` and the planned `startup` kinds are event triggers now: `{from: {surface, controls}, event: "press"}`, or `{from: {controls}, event: "press"}` in a flow a component owns, and `{from: {path: "sys"}, event: "startup"}`. **(M10)** The `{component, controls}` source goes ([composition §11.18](composition.md#1118-a-components-controls-are-heard-by-its-own-flows-m10)).
 - An `event` trigger can listen to many targets instead of one connection. `from: {target: {template: <Camera's ID>}}` fires for every instance of a composite template, and `{target: {plugin: …}}` for every connection of a plugin; `trigger.source` says which ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)).
 - `state` triggers are edge-triggered. Their dependencies are tracked at run time, like bindings. **(M6)** `when` can be a structured source (`{use: "compare", …}`), as well as an expression string.
-- **A control's input is state, and its events are derived from that state** ([surfaces §11.2](surfaces.md#112-surfaces-are-two-way-devices-and-control-input-is-state), [surfaces spec §4](surfaces.md)). An event trigger is the quick way in for them: a press, a double, a turn. A component source matches per surface, on whichever surfaces that component has the control.
+- **A control's input is state, and its events are derived from that state** ([surfaces §11.2](surfaces.md#112-surfaces-are-two-way-devices-and-control-input-is-state), [surfaces spec §4](surfaces.md)). An event trigger is the quick way in for them: a press, a double, a turn. An owned flow's `{controls}` matches per surface, on whichever surfaces its component has the control.
 - **(M6) Flows emit events** at `flow.<slug>`: `started`, `finished` and `failed`, with `{run, status, error?}`. "When that flow finishes" is an event trigger.
-- **(M9) `params`** is the flow's own instance's parameters, or for an owned flow its owner instance's ([composition §2](composition.md)). A free-standing flow triggered by a control event doesn't get the component's: it gets `trigger.component` and `trigger.instance`, and a flow that should handle every instance of a component is owned by it ([composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)).
+- **(M9) `params`** is an owned flow's owner instance's parameters ([composition §2](composition.md)); **(M10)** a free-standing flow has none. A free-standing flow triggered by a control event doesn't get the component's: it gets `trigger.component` and `trigger.instance`, and a flow that should handle every instance of a component is owned by it ([composition §11.2](composition.md#112-one-template-primitive-for-two-kinds)).
 - **`state` triggers cover conditions and combinations** over input state: a press that only counts while armed, a shift key, a helper's position crossing a threshold.
 - **A `state` trigger with `match`** fires for each path matching the pattern, with `*` matching one segment: `surface.*.controls.*.pressed`. `trigger.path` is the path that changed, and `trigger.captures` the segments `*` matched. `when` is optional, and sees `trigger.value`. It works on any state, so a GPIO contact from a plugin and a key on a surface can drive the same flow.
 
@@ -155,7 +153,7 @@ Steps read data through expressions. These names are in scope:
 | `error` | The error, inside a `catch` | no |
 | state roots | `<alias>`, `vars`, `sys`, `surface`, `component` (M5: `page`, M8: `layer`), `flow` ([state spec §1.1](state-and-event-log.md)) | `vars` via `set` and scripts |
 | `target(t)` | A target's state ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)) | no |
-| `params` **(M9)** | The flow instance's parameters, or its owner instance's for an owned flow: a component's or a composite's ([composition §2](composition.md)) | no |
+| `params` **(M9)** | An owned flow's owner instance's parameters: a component's or a composite's ([composition §2](composition.md)). **(M10)** A free-standing flow has none | no |
 
 - **Steps in a branch that didn't run are absent** from `steps`. Reading them gives `undefined`, like any missing value ([§11.2](#112-expressions-and-scripts-one-language-sandboxed-by-where-code-runs)).
 - **Inside a `parallel` block,** a branch can only see its own steps and those that finished before the block started. Other branches' steps become visible after the join.
@@ -283,7 +281,7 @@ This section is what the core accepts today.
 | `conditions` | **(M4)** Optional list of expressions. All must be truthy when a trigger matches, or no run starts (§8.2) |
 | `inputs` | Optional. `{[name]: ParamDef}`: a state schema node (`type`, `minimum` …, checked as action params are) with `default?` (a source, evaluated when the run is fired) and `required?`. Names are identifiers. Steps read the bound values as `input.<name>` (§3) |
 | `outputs` | Optional. `{[name]: StateSchemaNode}`: what a `stop` step may hand back |
-| `owner` | **(M9)** Optional. A component's ID ([composition §2](composition.md#2-bodies-and-owned-flows)): the flow's status is at `component.<slug>.flows.<slug>`, its `params` are the component's, its event triggers can use `from: {controls}` with the component implied, and it's deleted with the component. An owned flow declares no `params`, and isn't an instance of a template yet |
+| `owner` | **(M9)** Optional. A component's or a composite's ID ([composition §2](composition.md#2-bodies-and-owned-flows)): the flow's status is under its owner's home (`component.<slug>.flows.<slug>`), its `params` are the owner's, a component's flow can use `from: {controls}` with the component implied, and it's deleted with its owner. An owned flow declares no `params`; **(M10)** nor does any other |
 | `concurrency` | Required. All four modes |
 | `failover` | Optional; only `abort` (the default) |
 | `body` | `action`, `wait`, `call`, `stop` and **(M4)** `waitUntil`, `set` and `branch` steps (§8.3). `branch` is the only block |
@@ -334,7 +332,7 @@ Common fields: `id`, `kind`, `name?`, `enabled?`, `timeout?`, `onError?`. `retry
 | `waitUntil` **(M4)** | `until: Expr`, `timeout?` | `{value}` | Evaluated when the step starts, and done straight away if truthy (level, not edge). Otherwise re-evaluated whenever its read set changes, until truthy. `timeout` fails it with `timeout` |
 | `set` **(M4)** | `path: "local.<name>" \| "vars.<name>"`, `value: Expr` | none | `<name>` is one segment, `[A-Za-z_][A-Za-z0-9_]*`. See below |
 | `branch` **(M4)** | `arms: {when: Expr, steps: Step[]}[]`, `else?: Step[]` | `{status}` | See below |
-| `call` | `flow` (an ID, or **(M9)** `{param}`: [composition §1.2](composition.md#12-params-that-hold-a-component-or-a-flow)), `inputs?: {[name]: Source}`, `wait?: boolean` (default `true`) | The callee's outputs (`{}` if it hands back none), or `{run}` without `wait` | See below |
+| `call` | `flow` (an ID; **(M10)** no longer `{param}`, [composition §9](composition.md#9-flows-arent-templates-m10)), `inputs?: {[name]: Source}`, `wait?: boolean` (default `true`) | The callee's outputs (`{}` if it hands back none), or `{run}` without `wait` | See below |
 | `stop` | `status?: "ok" \| "failed"` (default `ok`), `outputs?: {[name]: Source}`, `error?: Expr` | none: the run ends | See below |
 
 - **Durations** match `^(\d+h)?(\d+m)?(\d+s)?(\d+ms)?$`, are not empty, and are greater than zero: `500ms`, `2s`, `1m30s`. A literal `wait` must be greater than zero. An expression may give zero, which doesn't wait.
@@ -375,7 +373,7 @@ Errors block the save; warnings don't.
   - a bad literal duration
   - **(M4)** an expression that doesn't compile, a malformed `set` path, a `branch` with no arms
   - a `call` step on a flow that doesn't exist (`unknownFlow`) or has no `call` trigger (`notCallable`), an input the callee doesn't declare (`unknownInput`), or a required input with no default left out (`missingInput`); an `event` or `state` trigger on a flow with such an input (`missingInput`); a `stop` output the flow doesn't declare (`unknownOutput`); an input or output name that isn't an identifier (`badId`); a literal input, default or output that fails its schema (`badValue`)
-  - **(M9)** an `owner` that isn't a component (`unknownComponent`), an owned flow that declares `params` (`invalid`) or is an instance (`unsupported`), and a `{controls}` source in a flow with no owner (`notInScope`)
+  - **(M9)** an `owner` that isn't a component (`unknownComponent`), an owned flow that declares `params` (`invalid`) or is an instance (`unsupported`), and a `{controls}` source in a flow with no owner (`notInScope`). **(M10)** Any flow with `params`, `template` or `forEach` is `invalid`, and so is a `{component}` event source
   - **(M5)** a `gesture` trigger on a page that doesn't exist (`unknownPage`), or a control outside its layout (`unknownControl`). **(Now)** The same for a `control` trigger, with `unknownLayer` (**(M9)** `unknownComponent`), `unknownControl` for a control the layer doesn't list, and `unsupported` for an event its control's inputs can't give
 - **Warnings:**
   - no triggers

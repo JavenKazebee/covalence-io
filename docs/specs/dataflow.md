@@ -135,14 +135,14 @@ interface EventSpec {
 type EventSource =
   | { path: Selector<Ref> }                                   // any node(s); {match} for patterns
   | { target: Selector<Target> }                              // connections, items, plugins, composite templates
-  | { component: string; controls?: Selector<ControlId> }     // a component's controls, wherever it's shown or used, per surface (M8: `layer`)
   | { surface: string; controls?: Selector<ControlId> }       // whatever component controls them
-  | { controls: Selector<ControlId> };                        // (M9) in a flow a component owns: its controls
+  | { controls: Selector<ControlId> };                        // (M9) in a flow a component owns: its controls, wherever it's shown or used
 ```
 
-- **Every form reduces to a path pattern and a context filter.** `{component: C, controls: [k0]}` is `{path: {match: "surface.*.controls.*"}}` where `C` is the event's `component` or in its `instance` chain, on C's control `k0`. `{target: {template: T}}` is the roots of every instance of `T` and their items. The matcher indexes them, so a trigger costs nothing until its events happen.
+- **(M10) There's no `{component, controls}` form.** A component's own flows hear its controls with `{controls}`, which carries their params, and other flows use `{surface, controls}` ([composition §11.18](composition.md#1118-a-components-controls-are-heard-by-its-own-flows-m10)). Until M10 lands, the core still accepts it.
+- **Every form reduces to a path pattern and a context filter.** `{controls: [k0]}` in a flow component `C` owns is `{path: {match: "surface.*.controls.*"}}` where `C` is the event's `component` or in its `instance` chain, on C's control `k0`. `{target: {template: T}}` is the roots of every instance of `T` and their items. The matcher indexes them, so a trigger costs nothing until its events happen.
 - **The `trigger` payload is the same for every event:** `{path, event, payload, captures?, source?, surface?, component?, control?, item?, index?, instance?}`. `source` is the target, for target events. `captures` are the pattern's matches. **(M9)** `instance` is the chain of instances the event came from ([composition §5](composition.md)).
-- **A `component` source matches per surface,** on whichever surfaces that component had the control when the input arrived, as `control` triggers did (surfaces §7).
+- **An owned flow's `{controls}` matches per surface,** on whichever surfaces its component had the control when the input arrived, as `control` triggers did (surfaces §7).
 
 ---
 
@@ -168,7 +168,8 @@ A **stateless** transform computes a value from its sources and nothing else. Th
 | `not` | `input: Source<boolean>` | boolean |
 | `map` | `input: Source<number>`, `from`, `to`, `curve?`, `clamp?` | a number, or an item of a list |
 
-- **Each has a compiled expression,** shown in the editor and used as its specification ([bindings §9.2](bindings.md#92-the-structured-kinds-are-evaluated-natively)): `rules` compiles to a chain of `?:`. They're evaluated natively in Rust, with tests that require the native result to equal the expression's.
+- **Each has a definition** (§4.4), which is its specification, as for every transform, and they're evaluated natively in Rust ([bindings §9.2](bindings.md#92-the-structured-kinds-are-evaluated-natively)), with the conformance suite requiring the native result to equal the definition's.
+- **Each also compiles to an expression** (`rules` to a chain of `?:`), which the editor shows and "Edit as expression" starts from. Tests require the expression to give the native result, but it's a translation, not the specification.
 - **The rules of [bindings §2.1](bindings.md)** (strict `==`, JavaScript relational comparison, `map`'s formula) carry over unchanged.
 - **"Edit as expression" is one-way,** as now.
 
@@ -198,7 +199,7 @@ interface ReducerOptions {
 | `script` | `on`, `input` | `source: Expr` | whatever it returns | whatever it returns |
 
 - **A reducer needs a home.** Its value has to live somewhere for others to read, so it may only appear as a cell's source (§5): a variable, a control binding's helper, a composite's state, a component's helper. Inside a display binding or a step parameter it's `unsupported`.
-- **Defaults from the control.** As a control binding's helper, `on` defaults to that control's events and `input` to its input state, so `{use: "toggle"}` is enough for a latching key.
+- **Defaults from the control.** As a control binding's helper, `on` defaults to that control's events and `input` to its input state, so `{value: {use: "toggle"}}` is enough for a latching key.
 - **Options can follow state:** every option is a `Source`, re-read when its reads change.
 - **Time** comes from the scheduler: a reducer gets `now` with each step and can ask to be woken at a time, which is how `velocity` decays. It never reads a clock itself.
 
@@ -250,6 +251,16 @@ A **cell** is a source with a home in the state tree. It's how a computed or acc
 | A control's helper | `<component's home>.controls.<id>.<name>`, or with `scope: "surface"`, `surface.<slug>.controls.<id>.helpers.<name>` | a control binding's `helpers` (bindings §5) |
 | A composite's state (M9) | `<alias>.<path>`, or per item `<alias>.items[<key>].<path>` | the composite's `state` (composition §6) |
 
+```ts
+interface Cell {                      // (M10) a declared cell's own fields
+  value: Source<Value>;               // a stateless source or a reducer (§4)
+  to?: Sink[];                        // §7
+  journal?: "full" | { sampled: Duration };   // §5.1
+}
+```
+
+- **(M10) One shape for a declared cell.** A variable (§6) and a helper (bindings §5) are each a `Cell` plus where it lives: a variable adds `slug`, `schema`, `initial` and `persist`, and a helper `scope`. One validator and one editor panel serve both. The source is nested under `value`, so a transform's options never share an object with `to` or `scope`, and a project or plugin transform can have options by any name. A composite's state leaves are sources with no sinks, so they stay plain sources (composition §6.1). Until M10 lands, a helper spreads its reducer's options beside its own fields and is named by `as` or its key.
+
 ### 5.1 Writing
 - **A cell's value is state.** A change is journaled as a `state.patch` with origin `{core: "dataflow"}`, `cause` → the latest entry among its reads that changed (or the event that stepped it), so `why` on anything that read a cell reaches the input that moved it.
 - **Read-only.** Only the core writes a cell. A `set` step on one is a save error (`readOnly`).
@@ -298,7 +309,7 @@ How [state spec §7.6](state-and-event-log.md#76-editing-a-running-show)'s rule 
 Variables become a declared entity. The `vars` root stays.
 
 ```ts
-interface Variable {                  // project entity `variable`
+interface Variable extends Partial<Cell> {   // project entity `variable`; (M10) its cell fields are a Cell's
   id: string;
   name: string;
   slug: string;                       // state: vars.<slug>
@@ -352,7 +363,7 @@ What an expression or `{scope}` ref can name depends on where it's evaluated. **
 |---|---|---|
 | state roots | everywhere | `<alias>`, `vars`, `sys`, `surface`, `component`, `flow` |
 | `trigger`, `input`, `local`, `steps`, `error`, loop `<as>` and `index` | flows | flows §3 |
-| `params` | the body of a template: a composite, a component, a flow, and the flows they own; a shown component's `show` fields | the **own** instance's parameters ([composition §1](composition.md)). In a nested instance, the innermost one's. A free-standing flow sees only its own |
+| `params` | the body of a template: a composite or a component, and the flows they own; a shown component's `show` fields | the **own** instance's parameters ([composition §1](composition.md)). In a nested instance, the innermost one's. **(M10)** A free-standing flow has none |
 | `self` | a shown component's `controls` and `show` fields | the surface being resolved (surfaces §5.2) |
 | `self` | a control binding, a helper, a child's params | `{surface, component, control}`: where it's being evaluated |
 | `item`, `index`, `key` | an instance's `params` and `show`, when it has `forEach` | the item this instance is for ([composition §4](composition.md)). Not inside the body |
@@ -360,7 +371,7 @@ What an expression or `{scope}` ref can name depends on where it's evaluated. **
 - **`self` in `show` fields** is a name in expressions for `surface.<slug>` of the surface being resolved, and reads through it are tracked at their real paths. A connection alias can't be `self`.
 - **`{ref: {scope, path}}`** names one of these where it's in scope: `params`, `self` or `item`. `params` and `self` are state, read and tracked at their real paths (`params` at the instance's home, composition §1.1); `item`, `index` and `key` are values, not state, so an expression reading them re-evaluates when the list does. A scope ref where its name isn't in scope is `notInScope` on save, and naming a param that isn't declared is `unknownParam`.
 - **`params` replaces the `layer.params.<name>` shorthand** once planned in [bindings §6](bindings.md), which collided with a layer whose slug is `params`. The absolute path is `<home>.params.<name>`.
-- **Placing binds parameters in the placer's scope.** A child on a page gets `params: {camera: {ref: {scope: "params", path: ["camera"]}}}`, which reads the page's `camera`; inside the component, `params.camera` is its own. The same holds at every level of nesting, and for every template kind ([composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)).
+- **Placing binds parameters in the placer's scope.** A child on a page gets `params: {camera: {ref: {scope: "params", path: ["camera"]}}}`, which reads the page's `camera`; inside the component, `params.camera` is its own. The same holds at every level of nesting, and for every template kind ([composition §11.2](composition.md#112-one-template-primitive-for-two-kinds)).
 
 ---
 
@@ -370,6 +381,7 @@ What an expression or `{scope}` ref can name depends on where it's evaluated. **
 2. Should `Selector<Entities>` get tags (`{tag: "foh"}`) for surfaces and components, and are tags their own entity?
 3. Should sinks support `when` (only send while armed), or is a `rules` source that gives `undefined` (which sends nothing) enough?
 4. Is 16 levels of cell depth a sensible limit, or should depth only be bounded by the turn budget?
+5. **(M10)** A helper's `value` can be a stateless source, which gives a component a computed value at its home, but only on one of its controls. Should a component declare cells of its own, apart from any control, and if so, under what name do its bindings read them?
 
 ---
 
@@ -401,11 +413,18 @@ Why dataflow has these primitives, and what was rejected. Keep these notes when 
   - *Helpers only on controls:* a workaround for every other input, and value mappings back as a second entity.
   - *Flows for everything continuous* (`state` trigger → `set`): a run per fader movement, no rate limiting, and nothing in the state tree to say a value is computed.
   - *A node-graph dataflow with wires:* flows already chose expressions over wires for readability (flows §11.1), and sources name what they read.
+- **(M10) A declared cell is one shape,** `Cell` (§5): `value`, `to` and `journal`. A variable adds where it lives and its type, a helper its `scope`, and a helper's source is nested under `value`.
+- **Why:** variables and helpers were the same idea written two ways, and a helper spread its reducer's options beside `as`, `scope`, `to` and `journal`, so a project or plugin transform with an option of one of those names couldn't be a helper, and a helper had two names (`as` and its key).
+- **Rejected:**
+  - *Helpers as variables declared on a component, with the control named inside the reducer:* helpers would leave their binding, and with it the rules that tie them to whichever component has the control's input (surfaces §5.2.1) and their identity through a binding's move (§5.4).
+  - *Composite state leaves as `Cell`s:* nothing needs a composite's state to drive a sink yet, and a leaf's `{value}` would collide with a source's `{value}` literal form (§1.1).
 
 ### 10.4 Transforms are sandboxed definitions
 - **Decided:** every transform has a definition (§4.4): a pure JavaScript module (`defineTransform`) with options, result type and events, and `compute` or `init` and `step`, run in the core's QuickJS under the bindings' limits, with time passed in and no host API. The built-ins are written this way first, so the definition is the specification; a native implementation is allowed when the conformance suite shows the same states, values and events. Plugins ship transforms in their manifest and projects define their own (M9). They run in the core, so timing, replay and `why` are unaffected.
 - **Why:** keeping helpers out of plugins protected timing, replay and `why`, but meant every new curve or accumulator needed a core release. Running plugin-shipped definitions in the core's sandbox keeps those guarantees.
+- **The definition is the only specification,** stateless built-ins included. Their compiled expressions (§4.1) are what the editor shows and converts from, tested to agree, but they don't define the transform.
 - **Rejected:** plugin-defined helpers in the plugin host; every input would cross IPC, and timing would depend on the host (plugin protocol §13.6).
+- **Rejected:** *the compiled expression as the stateless transforms' specification,* as §4.1 once said: two specifications for one transform, which disagree the first time a definition's edge case isn't in the expression.
 
 ### 10.5 The test bench runs in the core
 - **Decided:** the transform editor's test bench sends the module and its steps to the server, which steps it in the core's sandbox the way a cell is stepped, through the conformance suites' runner.
