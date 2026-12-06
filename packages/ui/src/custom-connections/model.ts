@@ -12,10 +12,14 @@ import {
   type ParamDef,
   type Problem,
 } from "../flows/model";
-import { looksLikeSource, type Json, type Source } from "../sources/model";
+import type { Source } from "../sources/model";
+import type { CellFields } from "../variables/model";
 
-/** A tree of sources: its state at `<alias>.<path>` (composition spec §6.1). */
-export type StateSources = { [segment: string]: Source | StateSources };
+/**
+ * One leaf of its state, at `<alias>.<path>` (composition spec §6.1): a cell
+ * (dataflow §5), or with no `value`, writable by the flows it owns.
+ */
+export type StateCell = CellFields & { journal?: "full" | { sampled: string } };
 
 export interface DeclaredAction {
   name?: string;
@@ -49,7 +53,8 @@ export interface CustomConnection {
   template?: string;
   /** A template's param definitions, or an instance's bindings of them. */
   params?: Record<string, ParamDef | Source>;
-  state?: StateSources;
+  /** By dotted path: `tally.program`. */
+  state?: Record<string, StateCell>;
   connected?: Source;
   actions?: Record<string, DeclaredAction>;
   events?: Record<string, DeclaredEvent>;
@@ -64,50 +69,26 @@ export interface SavedCustomConnection {
 /** The plugin custom connections are listed under with the connections. */
 export const CUSTOM_CONNECTION_PLUGIN = "core.custom";
 
-/** One leaf of a state tree: its path below the alias, and its source. */
+/** One leaf of its state as it's edited: its dotted path and its cell. */
 export interface StateLeaf {
   path: string;
-  source: Source;
+  cell: StateCell;
 }
 
-const isBranch = (v: unknown): v is StateSources =>
-  typeof v === "object" && v !== null && !Array.isArray(v) && !looksLikeSource(v);
-
-/** The tree's leaves, `tally.program` and so on, in tree order. */
-export function stateLeaves(tree: StateSources | undefined, prefix = ""): StateLeaf[] {
-  return Object.entries(tree ?? {}).flatMap(([k, v]) => {
-    const path = prefix === "" ? k : `${prefix}.${k}`;
-    return isBranch(v) && Object.keys(v).length > 0 ? stateLeaves(v, path) : [{ path, source: v as Source }];
-  });
-}
+/** What else is at a custom connection's home, so no state path starts with it. */
+export const reservedState = ["params", "flows", "items", "parts"] as const;
 
 /**
- * The tree the leaves make. A plain object as a leaf's literal would read as
- * a branch, so it's kept as `{value}`. Paths that collide (`a` and `a.b`)
- * keep the deeper one.
+ * Whether a state path is names joined by dots (each a lowercase letter, then
+ * letters, digits and `_`), not starting with what else is at the home, and
+ * not inside another leaf.
  */
-export function stateTree(leaves: readonly StateLeaf[]): StateSources {
-  const out: StateSources = {};
-  for (const { path, source } of leaves) {
-    const segments = path.split(".").filter((s) => s !== "");
-    if (segments.length === 0) continue;
-    let node = out;
-    for (const s of segments.slice(0, -1)) {
-      if (!isBranch(node[s])) node[s] = {};
-      node = node[s] as StateSources;
-    }
-    const last = segments[segments.length - 1]!;
-    const plain = typeof source === "object" && source !== null && !Array.isArray(source) && !looksLikeSource(source);
-    node[last] = plain ? { value: source as Json } : source;
-  }
-  return out;
-}
-
-/** Whether a state path is segments of letters, digits and `_`, none of them `params` at the top. */
-export function badStatePath(path: string): string | null {
+export function badStatePath(path: string, others: readonly string[] = []): string | null {
   const segments = path.split(".");
-  if (segments.some((s) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(s))) return "Use names of letters, digits and _, joined by dots.";
-  if (segments[0] === "params") return "params is where the params are; pick another name.";
+  if (segments.some((s) => !/^[a-z][A-Za-z0-9_]*$/.test(s))) return "Use names (a lowercase letter, then letters, digits and _), joined by dots.";
+  if ((reservedState as readonly string[]).includes(segments[0]!)) return `${segments[0]} is where its ${segments[0]} are; pick another name.`;
+  const outer = others.find((o) => o !== path && path.startsWith(`${o}.`));
+  if (outer !== undefined) return `${outer} is a value, so nothing can be inside it.`;
   return null;
 }
 
@@ -183,7 +164,7 @@ export function newEventDraft(id: string): EventDraft {
   return { key: nextKey++, id, name: "", trigger: { kind: "event", from: { target: { expr: "params." } as never }, event: "" }, payload: null };
 }
 
-export const newStateLeaf = (path: string): StateLeaf & { key: number } => ({ key: nextKey++, path, source: { expr: "" } });
+export const newStateLeaf = (path: string): StateLeaf & { key: number } => ({ key: nextKey++, path, cell: { value: { expr: "" } } });
 
 export function newCustomConnectionDraft(): CustomConnectionDraft {
   return {
@@ -214,7 +195,7 @@ export function customConnectionToDraft(c: CustomConnection): CustomConnectionDr
     bindings: instance ? copy((c.params ?? {}) as Record<string, Source>) : {},
     forEach: c.forEach === undefined ? undefined : copy(c.forEach),
     params: instance ? {} : copy((c.params ?? {}) as Record<string, ParamDef>),
-    state: stateLeaves(copy(c.state)).map((l) => ({ ...l, key: nextKey++ })),
+    state: Object.entries(copy(c.state) ?? {}).map(([path, cell]) => ({ key: nextKey++, path, cell })),
     connected: c.connected === undefined ? null : copy(c.connected),
     actions: Object.entries(c.actions ?? {}).map(([id, a]) => ({
       key: nextKey++,
@@ -248,11 +229,13 @@ export function customConnectionFromDraft(d: CustomConnectionDraft, instance: bo
     return { ok: true, customConnection: c };
   }
   if (Object.keys(d.params).length > 0) c.params = copy(d.params);
+  const paths = d.state.map((l) => l.path);
+  const state: Record<string, StateCell> = {};
   for (const leaf of d.state) {
-    const bad = badStatePath(leaf.path);
+    const bad = paths.filter((p) => p === leaf.path).length > 1 ? "Another value has this path." : badStatePath(leaf.path, paths);
     if (bad !== null) errors[`state/${leaf.key}`] = bad;
+    else state[leaf.path] = copy(leaf.cell);
   }
-  const state = stateTree(d.state);
   if (Object.keys(state).length > 0) c.state = state;
   if (d.connected !== null) c.connected = copy(d.connected);
   const actions: Record<string, DeclaredAction> = {};

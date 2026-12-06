@@ -4,8 +4,7 @@ import { api, ApiError } from "../api";
 import type { ShownProblem } from "../flows/model";
 import { useLiveState } from "../live/useLiveState";
 import { hrefOf, navigate } from "../nav";
-import type { Json, Source } from "../sources/model";
-import { blankVariable, omit, schemaTypes, type CellProblem, type SchemaType, type Sink, type Variable } from "../variables/model";
+import { blankVariable, type CellFields, type CellProblem, type Variable } from "../variables/model";
 import CellPanel from "./CellPanel.vue";
 
 /**
@@ -38,56 +37,10 @@ function patch(fields: Partial<Variable>) {
   if (draft.value !== null) draft.value = { ...draft.value, ...fields };
 }
 
-const type = computed<SchemaType>({
-  get: () => draft.value?.schema?.type ?? "any",
-  set: (t) => {
-    const rest = omit(draft.value?.schema ?? {}, ["type"]);
-    patch({ schema: t === "any" ? (Object.keys(rest).length > 0 ? rest : undefined) : { ...rest, type: t } });
-  },
-});
-
-/** A JSON text field: what was typed, and whether it parses. */
-function jsonText(get: () => Json | undefined, set: (v: Json | undefined) => void) {
-  const text = shallowRef("");
-  const bad = shallowRef(false);
-  watch(
-    () => draft.value,
-    () => {
-      if (!bad.value) {
-        const v = get();
-        text.value = v === undefined ? "" : JSON.stringify(v, null, 2);
-      }
-    },
-    { immediate: true },
-  );
-  function input(next: string) {
-    text.value = next;
-    if (next.trim() === "") {
-      bad.value = false;
-      set(undefined);
-      return;
-    }
-    try {
-      const parsed = JSON.parse(next) as Json;
-      bad.value = false;
-      set(parsed);
-    } catch {
-      bad.value = true;
-    }
-  }
-  return { text, bad, input };
-}
-
-const initial = jsonText(
-  () => draft.value?.initial,
-  (v) => patch({ initial: v }),
-);
-
-/** Its cell's fields; a cell has no initial value. */
+/** What its panel edits: its cell, or its type and initial value. */
 const cell = computed({
-  get: () => ({ value: draft.value?.value, to: draft.value?.to }),
-  set: (c: { value?: Source; to?: Sink[] }) =>
-    patch({ value: c.value, to: c.to, ...(c.value === undefined ? {} : { initial: undefined }) }),
+  get: (): CellFields => ({ value: draft.value?.value, to: draft.value?.to, schema: draft.value?.schema, initial: draft.value?.initial }),
+  set: (c: CellFields) => patch({ value: c.value, to: c.to, schema: c.schema, initial: c.initial }),
 });
 const panel = ref<InstanceType<typeof CellPanel> | null>(null);
 
@@ -96,7 +49,7 @@ const panel = ref<InstanceType<typeof CellPanel> | null>(null);
 const live = useLiveState(() => (draft.value?.slug ? `vars.${draft.value.slug}` : ""));
 const liveValue = computed(() => (live.leaf.value === undefined ? "—" : JSON.stringify(live.leaf.value.value)));
 
-const canSave = computed(() => !initial.bad.value && !(panel.value?.anyBad ?? false));
+const canSave = computed(() => !(panel.value?.anyBad ?? false));
 
 async function save() {
   const d = draft.value;
@@ -193,21 +146,6 @@ const otherProblems = computed(() => problems.value.filter((p) => p.path[0] !== 
         <small class="hint">Read as <code>vars.{{ draft.slug || "…" }}</code>. Renaming keeps its value.</small>
       </div>
       <div class="field">
-        <label for="var-type">Type</label>
-        <select
-          id="var-type"
-          v-model="type"
-        >
-          <option
-            v-for="t in schemaTypes"
-            :key="t"
-            :value="t"
-          >
-            {{ t }}
-          </option>
-        </select>
-      </div>
-      <div class="field">
         <label>
           <input
             type="checkbox"
@@ -226,29 +164,7 @@ const otherProblems = computed(() => problems.value.filter((p) => p.path[0] !== 
       writable
       :blank-reducer="{ use: 'toggle', on: { from: '' } }"
       :problems="valueProblems"
-    >
-      <template #writable>
-        <div class="field">
-          <label for="var-initial">Initial value (JSON)</label>
-          <input
-            id="var-initial"
-            :value="initial.text.value"
-            autocomplete="off"
-            placeholder="none"
-            :aria-invalid="initial.bad.value"
-            @input="initial.input(($event.target as HTMLInputElement).value)"
-          >
-          <small
-            v-if="initial.bad.value"
-            class="error"
-          >Not JSON: <code>false</code>, <code>0</code>, <code>"text"</code>…</small>
-          <small
-            v-else
-            class="hint"
-          >Its value when the show loads, until a flow sets it.</small>
-        </div>
-      </template>
-    </CellPanel>
+    />
 
     <ul
       v-if="otherProblems.length > 0"

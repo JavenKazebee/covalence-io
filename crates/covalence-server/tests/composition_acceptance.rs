@@ -162,7 +162,7 @@ fn camera_body(flows: Option<(&str, &str)>) -> Value {
             "input": { "type": "integer", "required": true },
             "recorder": { "kind": "target", "constraint": { "plugin": SHOWSIM } },
         },
-        "state": { "tally": { "program": { "expr": "target(params.switcher).program == params.input" } } },
+        "state": { "tally.program": { "value": { "expr": "target(params.switcher).program == params.input" } } },
         "actions": actions,
     })
 }
@@ -174,7 +174,7 @@ async fn rig(server: &Server) -> Rig {
     let camera = create(
         server,
         "/custom-connections",
-        "custom_connection",
+        "customConnection",
         camera_body(None),
     )
     .await;
@@ -246,7 +246,7 @@ async fn camera(
     let cam = create(
         server,
         "/custom-connections",
-        "custom_connection",
+        "customConnection",
         json!({
             "name": name, "alias": alias, "template": rig.camera,
             "params": {
@@ -386,7 +386,7 @@ async fn a_template_edit_reaches_every_camera() {
 
     // A change to the template changes all three.
     let mut body = camera_body(Some((&rig.recall, &rig.take_live)));
-    body["state"]["tally"]["preview"] = json!({ "expr": "params.input == 2" });
+    body["state"]["tally.preview"] = json!({ "value": { "expr": "params.input == 2" } });
     let (status, saved) = server
         .put(&format!("/custom-connections/{}", rig.camera), body.clone())
         .await;
@@ -743,7 +743,7 @@ async fn one_camera_template_over_two_makes_of_ptz() {
     let template = create(
         &server,
         "/custom-connections",
-        "custom_connection",
+        "customConnection",
         json!({ "name": "Camera", "alias": "camera", "params": { "ptz": { "kind": "target", "required": true } } }),
     )
     .await;
@@ -790,7 +790,7 @@ async fn one_camera_template_over_two_makes_of_ptz() {
         let cam = create(
             &server,
             "/custom-connections",
-            "custom_connection",
+            "customConnection",
             json!({ "name": name, "alias": alias, "template": id(&template), "params": { "ptz": { "conn": conn } } }),
         )
         .await;

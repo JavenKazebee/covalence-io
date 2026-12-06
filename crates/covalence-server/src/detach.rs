@@ -215,7 +215,7 @@ async fn detach_custom_connection(
         .and_then(|t| custom_connections.get(t))
         .cloned()
     else {
-        return Err(not_an_instance("custom_connection", &instance.name));
+        return Err(not_an_instance("custom connection", &instance.name));
     };
     let plain = |item: Option<&compose::Item>| CustomConnection {
         template: None,

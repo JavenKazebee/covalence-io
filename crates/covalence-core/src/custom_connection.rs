@@ -9,9 +9,11 @@
 //! body filled in ([`CustomConnection::filled`]).
 //!
 //! Its params and state are cells (dataflow §5): params at
-//! `<alias>.params.<name>`, each state leaf at `<alias>.<path>`, and
-//! `connected` at `sys.connections.<id>.connected`, which `target(t)` reads
-//! (plugin protocol spec §13.9). Its actions are `internal`, and each runs
+//! `<alias>.params.<name>`, each state leaf at `<alias>.<path>`, keyed by
+//! its dotted path, and `connected` at `sys.connections.<id>.connected`,
+//! which `target(t)` reads (plugin protocol spec §13.9). A leaf with no
+//! `value` is writable, and only the flows the custom connection owns set
+//! it (composition spec §6.1). Its actions are `internal`, and each runs
 //! a flow the custom connection owns, whose own actions go through the gate as any
 //! other (composition spec §6.2).
 
@@ -23,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
 use crate::compose;
-use crate::dataflow::CellDef;
+use crate::dataflow::{CellDef, Sink};
 use crate::flow::{Code, Problem, Report};
 use crate::param::ParamDef;
 use crate::select::TargetForm;
@@ -52,8 +54,8 @@ pub struct CustomConnection {
     pub params: BTreeMap<String, ParamDef>,
     /// An instance's bindings of its template's params.
     pub param_bindings: BTreeMap<String, Source<Json>>,
-    /// A tree of sources: its state at `<alias>.<path>` (composition spec §6.1).
-    pub state: BTreeMap<String, StateNode>,
+    /// Its state at `<alias>.<path>`, by dotted path (composition spec §6.1).
+    pub state: BTreeMap<String, StateCell>,
     /// Default: every target param that's bound is connected.
     pub connected: Option<Source<Json>>,
     pub actions: BTreeMap<String, DeclaredAction>,
@@ -94,55 +96,36 @@ pub struct DeclaredEvent {
     pub payload: Option<Source<Json>>,
 }
 
-/// A node of a custom connection's state: a source, or more nodes by segment.
-#[derive(Clone, Debug, PartialEq)]
-pub enum StateNode {
-    Leaf(Source<Json>),
-    Branch(BTreeMap<String, StateNode>),
+/// One leaf of a custom connection's state (composition spec §6.1): a cell
+/// (dataflow §5), or with no `value`, a value the flows it owns set, as a
+/// writable variable's (dataflow §6).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateCell {
+    /// A stateless source or a reducer: read-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Source<Json>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<Sink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal: Option<crate::variable::Journaling>,
+    /// A state schema node (state spec §1.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<Json>,
+    /// A writable leaf's value when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<Json>,
 }
 
-impl StateNode {
-    fn from_json(json: Json) -> Result<StateNode, String> {
-        match json {
-            Json::Object(map) if !crate::source::looks_like_source(&Json::Object(map.clone())) => {
-                let mut out = BTreeMap::new();
-                for (k, v) in map {
-                    let node = StateNode::from_json(v).map_err(|e| format!("{k}: {e}"))?;
-                    out.insert(k, node);
-                }
-                Ok(StateNode::Branch(out))
-            }
-            other => Source::from_json(other).map(StateNode::Leaf),
-        }
-    }
-
-    fn to_json(&self) -> Json {
-        match self {
-            StateNode::Leaf(s) => s.to_json().expect("a source encodes as JSON"),
-            StateNode::Branch(map) => {
-                Json::Object(map.iter().map(|(k, v)| (k.clone(), v.to_json())).collect())
-            }
-        }
-    }
-
-    /// Each leaf, with its path below the root.
-    fn leaves<'s>(
-        &'s self,
-        here: &mut Vec<String>,
-        out: &mut Vec<(Vec<String>, &'s Source<Json>)>,
-    ) {
-        match self {
-            StateNode::Leaf(s) => out.push((here.clone(), s)),
-            StateNode::Branch(map) => {
-                for (k, v) in map {
-                    here.push(k.clone());
-                    v.leaves(here, out);
-                    here.pop();
-                }
-            }
-        }
+impl StateCell {
+    pub fn is_writable(&self) -> bool {
+        self.value.is_none()
     }
 }
+
+/// First segments a state path can't have: what else is at a custom
+/// connection's home (composition spec §6.1).
+pub const RESERVED_STATE: &[&str] = &["params", "flows", "items", "parts"];
 
 /// One of a custom connection's actions (composition spec §6.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -234,8 +217,15 @@ impl TryFrom<Wire> for CustomConnection {
         }
         let mut state = BTreeMap::new();
         for (k, v) in w.state {
-            let node = StateNode::from_json(v).map_err(|e| format!("state.{k}: {e}"))?;
-            state.insert(k, node);
+            if !v.is_object() {
+                return Err(format!(
+                    "state.{k}: a state leaf is a cell, {{value: …}}, or writable, {{schema, initial}}"
+                ));
+            }
+            let cell: StateCell = serde_json::from_value(v).map_err(|e| {
+                format!("state.{k}: {e}; state is keyed by dotted path, {{\"tally.program\": {{value: …}}}}")
+            })?;
+            state.insert(k, cell);
         }
         let connected = w
             .connected
@@ -293,7 +283,12 @@ impl From<CustomConnection> for Wire {
             } else {
                 c.state
                     .iter()
-                    .map(|(k, v)| (k.clone(), v.to_json()))
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            serde_json::to_value(v).expect("a state leaf encodes as JSON"),
+                        )
+                    })
                     .collect()
             },
             connected: if instance {
@@ -414,9 +409,30 @@ impl CustomConnection {
             .collect()
     }
 
-    /// `params` where its sources are evaluated: `<alias>.params`.
+    /// `params` and `state` where its sources are evaluated:
+    /// `<alias>.params` and `<alias>` (dataflow §8).
     pub fn named(&self) -> Vec<(String, StatePath)> {
-        vec![("params".to_owned(), self.home().key("params"))]
+        vec![
+            ("params".to_owned(), self.home().key("params")),
+            ("state".to_owned(), self.home()),
+        ]
+    }
+
+    /// Where a state leaf is: `<home>.<path>`.
+    pub fn state_home(&self, path: &str) -> StatePath {
+        let mut home = self.home();
+        home.path
+            .extend(path.split('.').map(|k| PathSegment::Key(k.to_owned())));
+        home
+    }
+
+    /// Its writable leaves' paths, which the flows it owns set.
+    pub fn writable(&self) -> BTreeSet<String> {
+        self.state
+            .iter()
+            .filter(|(_, c)| c.is_writable())
+            .map(|(k, _)| k.clone())
+            .collect()
     }
 
     /// The prefix of its cells' IDs.
@@ -455,20 +471,17 @@ impl CustomConnection {
         );
         let prefix = CustomConnection::cell_prefix(&self.id);
         let named = self.named();
-        let mut leaves = Vec::new();
-        for (k, node) in &self.state {
-            node.leaves(&mut vec![k.clone()], &mut leaves);
-        }
-        let mut cells: Vec<CellDef> = leaves
-            .into_iter()
-            .map(|(path, source)| {
-                let mut home = self.home();
-                home.path
-                    .extend(path.iter().map(|k| PathSegment::Key(k.clone())));
-                CellDef {
+        let mut cells: Vec<CellDef> = self
+            .state
+            .iter()
+            .filter_map(|(path, cell)| {
+                let source = cell.value.clone()?;
+                Some(CellDef {
                     named: named.clone(),
-                    ..CellDef::new(format!("{prefix}{}", path.join(".")), home, source.clone())
-                }
+                    journal: crate::dataflow::journal_mode(cell.journal.as_ref()),
+                    to: cell.to.clone(),
+                    ..CellDef::new(format!("{prefix}{path}"), self.state_home(path), source)
+                })
             })
             .collect();
         cells.push(CellDef {
@@ -699,28 +712,8 @@ pub fn validate(c: &CustomConnection, ctx: &Context<'_>) -> Report {
             }
         }
     }
-    let mut leaves = Vec::new();
-    for (k, node) in &c.state {
-        if k == "params" {
-            errors.push(Problem::new(
-                vec![key("state"), key(k)],
-                Code::Invalid,
-                "`params` is where a custom connection's params are: name its state something else",
-            ));
-        }
-        node.leaves(&mut vec![k.clone()], &mut leaves);
-    }
-    for (path, source) in leaves {
-        let mut at = vec![key("state")];
-        at.extend(path.iter().map(|k| key(k)));
-        if let Some(bad) = path.iter().find(|k| !crate::flow::is_identifier(k)) {
-            errors.push(Problem::new(
-                at.clone(),
-                Code::BadId,
-                format!("{bad:?} isn't a name"),
-            ));
-        }
-        sources(source, &mut at, &c.params, false, ctx, &mut errors);
+    for (path, cell) in &c.state {
+        state_problems(c, path, cell, ctx, &mut errors);
     }
     if let Some(s) = &c.connected {
         sources(
@@ -828,6 +821,125 @@ pub fn validate(c: &CustomConnection, ctx: &Context<'_>) -> Report {
     }
 }
 
+/// One state leaf (composition spec §6.1): its path is names, not under
+/// what else is at the home nor inside another leaf, and it's a cell or
+/// writable as a variable is (dataflow §6).
+fn state_problems(
+    c: &CustomConnection,
+    path: &str,
+    cell: &StateCell,
+    ctx: &Context<'_>,
+    errors: &mut Vec<Problem>,
+) {
+    let at = vec![key("state"), key(path)];
+    let segments: Vec<&str> = path.split('.').collect();
+    if let Some(bad) = segments.iter().find(|k| !crate::flow::is_identifier(k)) {
+        errors.push(Problem::new(
+            at.clone(),
+            Code::BadId,
+            format!("{bad:?} isn't a name: a state path is names joined by `.`"),
+        ));
+    } else if RESERVED_STATE.contains(&segments[0]) {
+        errors.push(Problem::new(
+            at.clone(),
+            Code::Invalid,
+            format!(
+                "`{}` is where a custom connection's {} are: name its state something else",
+                segments[0], segments[0]
+            ),
+        ));
+    }
+    if let Some(outer) = c.state.keys().find(|k| {
+        path.strip_prefix(k.as_str())
+            .is_some_and(|r| r.starts_with('.'))
+    }) {
+        errors.push(Problem::new(
+            at.clone(),
+            Code::Invalid,
+            format!("{outer:?} is a value, so nothing can be inside it"),
+        ));
+    }
+    match &cell.value {
+        Some(value) => {
+            if cell.initial.is_some() {
+                errors.push(Problem::new(
+                    join(&at, "initial"),
+                    Code::Invalid,
+                    "a computed value has no initial value: `value` gives it one",
+                ));
+            }
+            sources(
+                value,
+                &mut join(&at, "value"),
+                &c.params,
+                false,
+                ctx,
+                errors,
+            );
+        }
+        None if !cell.to.is_empty() => errors.push(Problem::new(
+            join(&at, "to"),
+            Code::Unsupported,
+            "sinks send a computed value; give it a `value`",
+        )),
+        None => {}
+    }
+    if let (Some(initial), Some(schema)) = (&cell.initial, &cell.schema)
+        && !crate::dataflow::fits(Some(initial), schema)
+    {
+        errors.push(Problem::new(
+            join(&at, "initial"),
+            Code::BadValue,
+            "the initial value doesn't fit the schema's type",
+        ));
+    }
+    for (i, sink) in cell.to.iter().enumerate() {
+        let mut here = join(&at, "to");
+        here.push(PathSegment::Index(i as i64));
+        match sink {
+            Sink::Set { .. } => errors.push(Problem::new(
+                join(&here, "set"),
+                Code::Unsupported,
+                "a custom connection's state sends to actions; a flow it owns can set a variable",
+            )),
+            Sink::Action { action } => {
+                let here = join(&here, "action");
+                if let Some(target) = action.target.literal()
+                    && !ctx.conns.contains(&target.conn)
+                {
+                    errors.push(Problem::new(
+                        join(&here, "target"),
+                        Code::UnknownConnection,
+                        format!("no connection {:?}", target.conn),
+                    ));
+                }
+                sources(
+                    &action.target,
+                    &mut join(&here, "target"),
+                    &c.params,
+                    false,
+                    ctx,
+                    errors,
+                );
+                for (field, v) in [("action", &action.action), ("param", &action.param)] {
+                    if v.trim().is_empty() {
+                        errors.push(Problem::new(
+                            join(&here, field),
+                            Code::Invalid,
+                            format!("name the {field}"),
+                        ));
+                    }
+                }
+                for (name, s) in &action.params {
+                    let mut p = join(&here, "params");
+                    p.push(key(name));
+                    sources(s, &mut p, &c.params, false, ctx, errors);
+                }
+            }
+        }
+    }
+}
+
 /// An action that runs an owned flow (composition spec §6.2): the flow is
 /// the custom connection's, has an `action` trigger, its `inputs` take the action's
 /// params, and its `outputs` give the action's result (`badAction`).
@@ -904,8 +1016,8 @@ fn flow_action_problems(
 /// A source's expressions compile, and its `{scope}` refs name what's in
 /// scope: `params`, checked against `defs`. In an action, `input` is the
 /// action's params, as a name in expressions.
-fn sources(
-    source: &Source<Json>,
+fn sources<T>(
+    source: &Source<T>,
     here: &mut Vec<PathSegment>,
     defs: &BTreeMap<String, ParamDef>,
     _in_action: bool,

@@ -99,7 +99,7 @@ type Duration = string;  // "500ms", "2s", "1m30s"
 | `wait` | `for: Source<Duration>` | none |
 | `waitUntil` | `until: Expr`, `timeout?` | `{value}`. Checked immediately (level, not edge), then on every change |
 | `call` | `flow`, `inputs?`, `wait?: boolean` (default `true`) | The callee's `outputs`, or `{run}` if `wait` is `false` |
-| `set` | `path: "local.<name>" \| "vars.<name>"`, or **(M11)** in a flow a custom connection or component owns, `"state.<path>"`, its owner instance's writable state; `value: Expr` | none |
+| `set` | `path: "local.<name>" \| "vars.<name>"`, or in a flow a custom connection or **(M11)** a component owns, `"state.<path>"`, its owner instance's writable state; `value: Expr` | none |
 | `script` | `source` (JS/TS), `timeout?` | Whatever the script returns |
 | `log` | `level`, `message: Expr` | none |
 | `stop` | `status?: ok \| failed`, `outputs?`, `error?` | ends the run |
@@ -338,7 +338,7 @@ Common fields: `id`, `kind`, `name?`, `enabled?`, `timeout?`, `onError?`. `retry
 | `action` | `target: {conn}`, `action`, `params` | The action's result | A fixed target. **(M4)** Each top-level parameter is a literal value or `{expr: Expr}`. See below |
 | `wait` | `for: Duration` or **(M4)** `{expr: Expr}` | none | The expression must give a duration string or a number of milliseconds ≥ 0. Anything else fails the step with `invalidDuration` |
 | `waitUntil` **(M4)** | `until: Expr`, `timeout?` | `{value}` | Evaluated when the step starts, and done straight away if truthy (level, not edge). Otherwise re-evaluated whenever its read set changes, until truthy. `timeout` fails it with `timeout` |
-| `set` **(M4)** | `path: "local.<name>" \| "vars.<name>"`, `value: Expr` | none | `<name>` is one segment, `[A-Za-z_][A-Za-z0-9_]*`. See below |
+| `set` **(M4)** | `path: "local.<name>" \| "vars.<name>" \| "state.<path>"`, `value: Expr` | none | `<name>` is one segment, `[A-Za-z_][A-Za-z0-9_]*`; `<path>` is such segments joined by `.`. See below |
 | `branch` **(M4)** | `arms: {when: Expr, steps: Step[]}[]`, `else?: Step[]` | `{status}` | See below |
 | `call` | `flow` (an ID, or `{param}`: [composition §1.2](composition.md#12-params-that-hold-a-component-or-a-flow)), `inputs?: {[name]: Source}`, `wait?: boolean` (default `true`) | The callee's outputs (`{}` if it hands back none), or `{run}` without `wait` | See below |
 | `stop` | `status?: "ok" \| "failed"` (default `ok`), `outputs?: {[name]: Source}`, `error?: Expr` | none: the run ends | See below |
@@ -353,7 +353,8 @@ Common fields: `id`, `kind`, `name?`, `enabled?`, `timeout?`, `onError?`. `retry
   - **Evaluation.** `value` is evaluated when the step starts.
   - **`local.<name>`** is visible to later steps in the same run, and is gone when the run ends.
   - **`vars.<name>`** is written to the state store as a `state.patch` with origin `{flow, run, step}` and `cause` → the step's `run.step started` entry. Variables aren't declared and aren't kept across a restart ([M4](../milestones/m4-expressions.md)).
-  - **Removing.** A value of `undefined` removes the local or variable.
+  - **`state.<path>`** writes a writable state leaf of the custom connection that owns the flow, at the home of the instance or item the run is for, as a `state.patch` like a variable's ([composition §6.1](composition.md#61-state)). On save, a path that isn't one of its leaves is `badPath`, a computed leaf `readOnly`, and `state` in a flow with no such owner `notInScope`; `<alias>.<path>` is `readOnly`.
+  - **Removing.** A value of `undefined` removes the local, variable or state leaf.
 - **(M4) `branch`.**
   - **Choosing an arm.** The arms' `when` expressions are evaluated in order, and the steps of the first truthy arm run. If none is truthy, `else` runs. With no `else`, the branch is done without running any steps.
   - **Failures.** A `when` that fails fails the branch. An error from a step in the chosen arm moves up to the branch, where the branch's own `onError` applies.

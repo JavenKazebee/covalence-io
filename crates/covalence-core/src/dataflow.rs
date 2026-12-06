@@ -1589,6 +1589,10 @@ impl Turn<'_> {
         };
         let home = cell.def.home.clone();
         let to = cell.def.to.clone();
+        // A sink's sources see what its cell's do: a template's `params`
+        // and `state` (dataflow §8).
+        let values = cell.def.values.clone();
+        let named = cell.def.named.clone();
         for (i, sink) in to.iter().enumerate() {
             match sink {
                 Sink::Set { set } => {
@@ -1604,7 +1608,11 @@ impl Turn<'_> {
                 }
                 Sink::Action { action } => {
                     let aliases = self.inner.aliases.clone();
-                    let scope = Scope::new(&self.state, &aliases);
+                    let scope = Scope {
+                        values: &values,
+                        named: &named,
+                        ..Scope::new(&self.state, &aliases)
+                    };
                     let mut eval = Eval::new(&scope, &self.inner.evaluator as &dyn Evaluator);
                     let target = match action.target.literal() {
                         Some(t) => Some(t.clone()),

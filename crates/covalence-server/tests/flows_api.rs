@@ -887,11 +887,11 @@ async fn a_custom_connection_passes_actions_on_to_the_device_it_is_built_from() 
             "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true },
             "output": { "type": "integer", "required": true },
         },
-        "state": { "source": { "expr": "target(params.hub).outputs[params.output].source" } },
+        "state": { "source": { "value": { "expr": "target(params.hub).outputs[params.output].source" } } },
     });
     let (status, body) = server.post("/custom-connections", monitor.clone()).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let template = body["customConnection"]["id"].as_str().unwrap().to_owned();
     monitor["actions"] = json!({ "route": route_action(&route_on(&server, &template).await) });
     let (status, body) = server
         .put(&format!("/custom-connections/{template}"), monitor.clone())
@@ -907,7 +907,7 @@ async fn a_custom_connection_passes_actions_on_to_the_device_it_is_built_from() 
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mon = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let mon = body["customConnection"]["id"].as_str().unwrap().to_owned();
 
     // Its state follows the router, and it's connected while the router is.
     let source = server.value("vh.outputs[2].source").await;
@@ -1077,7 +1077,7 @@ async fn a_suppressed_step_leaves_the_custom_connection_action_ok() {
     });
     let (status, body) = server.post("/custom-connections", monitor.clone()).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let template = body["customConnection"]["id"].as_str().unwrap().to_owned();
     let pass = route_on(&server, &template).await;
     monitor["actions"] = json!({ "route": route_action(&pass) });
     let (status, body) = server
@@ -1091,7 +1091,7 @@ async fn a_suppressed_step_leaves_the_custom_connection_action_ok() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mon = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let mon = body["customConnection"]["id"].as_str().unwrap().to_owned();
 
     let take = create(
         &server,
@@ -1133,7 +1133,7 @@ async fn a_custom_connection_action_runs_a_flow_it_owns() {
     });
     let (status, body) = server.post("/custom-connections", monitor.clone()).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let template = body["customConnection"]["id"].as_str().unwrap().to_owned();
     let take = create(
         &server,
         json!({
@@ -1187,7 +1187,7 @@ async fn a_custom_connection_action_runs_a_flow_it_owns() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mon = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let mon = body["customConnection"]["id"].as_str().unwrap().to_owned();
 
     // A flow invokes the instance's action, and gets the run's outputs.
     let go = create(
@@ -1276,7 +1276,7 @@ async fn a_custom_connection_reemits_events_and_a_template_source_hears_every_in
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let template = body["customConnection"]["id"].as_str().unwrap().to_owned();
     let mut ids = Vec::new();
     for (alias, output) in [("monA", 2), ("monB", 3)] {
         let (status, body) = server
@@ -1286,7 +1286,7 @@ async fn a_custom_connection_reemits_events_and_a_template_source_hears_every_in
             )
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
-        ids.push(body["custom_connection"]["id"].as_str().unwrap().to_owned());
+        ids.push(body["customConnection"]["id"].as_str().unwrap().to_owned());
     }
     create(
         &server,
@@ -1345,11 +1345,11 @@ async fn a_custom_connection_with_for_each_is_a_connection_per_item() {
             "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true },
             "output": { "type": "integer", "required": true },
         },
-        "state": { "source": { "expr": "target(params.hub).outputs[params.output].source" } },
+        "state": { "source": { "value": { "expr": "target(params.hub).outputs[params.output].source" } } },
     });
     let (status, body) = server.post("/custom-connections", monitor.clone()).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let template = body["customConnection"]["id"].as_str().unwrap().to_owned();
     let hold = create(
         &server,
         json!({
@@ -1393,7 +1393,7 @@ async fn a_custom_connection_with_for_each_is_a_connection_per_item() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mons = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let mons = body["customConnection"]["id"].as_str().unwrap().to_owned();
     let item = |key: &str| format!("{mons}[\"{key}\"]");
 
     // Each item has its state under the instance's, and is a connection.
@@ -1528,12 +1528,12 @@ async fn a_custom_connection_over_targets_is_one_per_connection() {
                     "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true },
                     "output": { "type": "integer", "required": true },
                 },
-                "state": { "source": { "expr": "target(params.hub).outputs[params.output].source" } },
+                "state": { "source": { "value": { "expr": "target(params.hub).outputs[params.output].source" } } },
             }),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let template = body["customConnection"]["id"].as_str().unwrap().to_owned();
     let every = |alias: &str, targets: Value| {
         json!({
             "name": alias, "alias": alias, "template": template,
@@ -1548,7 +1548,7 @@ async fn a_custom_connection_over_targets_is_one_per_connection() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let hubs = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let hubs = body["customConnection"]["id"].as_str().unwrap().to_owned();
     let follows = |alias: &'static str, conn: String| {
         let server = &server;
         async move {
@@ -1602,7 +1602,7 @@ async fn custom_connection_actions_that_loop_or_nest_too_deep_are_stopped() {
     let vh = videohub(&server, "vh").await;
     let custom_connection =
         |name: &str, actions: Value| json!({ "name": name, "alias": name, "actions": actions });
-    let made = |body: Value| body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let made = |body: Value| body["customConnection"]["id"].as_str().unwrap().to_owned();
     // A custom connection `name` whose `action` passes on to `then` on `to`.
     let passing = async |name: &str, action: &str, to: &str, then: &str, params: Value| {
         let (status, body) = server
@@ -1708,12 +1708,12 @@ async fn detach_makes_plain_custom_connections() {
                     "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true },
                     "output": { "type": "integer", "required": true },
                 },
-                "state": { "source": { "expr": "target(params.hub).outputs[params.output].source" } },
+                "state": { "source": { "value": { "expr": "target(params.hub).outputs[params.output].source" } } },
             }),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let template = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let template = body["customConnection"]["id"].as_str().unwrap().to_owned();
     create(
         &server,
         json!({
@@ -1729,7 +1729,7 @@ async fn detach_makes_plain_custom_connections() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mon = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let mon = body["customConnection"]["id"].as_str().unwrap().to_owned();
     let set = create(
         &server,
         json!({
@@ -1751,7 +1751,7 @@ async fn detach_makes_plain_custom_connections() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mons = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let mons = body["customConnection"]["id"].as_str().unwrap().to_owned();
     server
         .eventually(WAIT, "mons.items.B.source", || {
             server.value("mons.items.B.source")
@@ -1803,5 +1803,160 @@ async fn detach_makes_plain_custom_connections() {
             .await
             .is_success()
     );
+    server.stop().await;
+}
+
+/// composition spec §6.1: a custom connection's state is keyed by dotted
+/// path, each leaf a cell. A computed leaf reads a writable one through
+/// `state` and drives the router with a sink; only a flow the custom
+/// connection owns sets the writable leaf, with `set` on `state.<path>`,
+/// and anything else is `readOnly`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_custom_connections_state_is_cells_and_its_own_flows_set_it() {
+    let server = Server::start();
+    let vh = videohub(&server, "vh").await;
+    let mut monitor = json!({
+        "name": "Monitor", "alias": "monitor",
+        "params": {
+            "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true },
+            "output": { "type": "integer", "required": true },
+        },
+        "state": {
+            "route.source": { "value": { "expr": "target(params.hub).outputs[params.output].source" } },
+            "route.wanted": { "schema": { "type": "integer" }, "initial": 1 },
+            "route.follow": {
+                "value": { "expr": "state.route.wanted" },
+                "to": [{ "action": {
+                    "target": { "expr": "params.hub" },
+                    "constraint": { "plugin": "io.covalence.videohub" },
+                    "action": "route", "param": "input",
+                    "params": { "output": { "expr": "params.output" } },
+                } }],
+            },
+        },
+    });
+    let (status, body) = server.post("/custom-connections", monitor.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let template = body["customConnection"]["id"].as_str().unwrap().to_owned();
+
+    // The flow it owns sets its writable leaf from the action's input.
+    let (status, body) = server
+        .post(
+            "/flows",
+            json!({
+                "name": "Pick", "enabled": true, "concurrency": "queue", "owner": template,
+                "triggers": [{ "kind": "action" }],
+                "inputs": { "input": { "type": "integer", "required": true } },
+                "body": [{ "id": "want", "kind": "set", "path": "state.route.wanted", "value": "input.input" }],
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let pick = body["flow"]["id"].as_str().unwrap().to_owned();
+    monitor["actions"] = json!({ "pick": route_action(&pick) });
+    let (status, body) = server
+        .put(&format!("/custom-connections/{template}"), monitor.clone())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = server
+        .post(
+            "/custom-connections",
+            json!({
+                "name": "Mon A", "alias": "monA", "template": template,
+                "params": { "hub": { "conn": vh }, "output": 2 },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let mon = body["customConnection"]["id"].as_str().unwrap().to_owned();
+    let at = async |path: &str, want: Value| {
+        server
+            .eventually(WAIT, path, || async {
+                (server.value(path).await == Some(want.clone())).then_some(())
+            })
+            .await
+    };
+    at("monA.route.wanted", json!(1)).await;
+    at("monA.route.follow", json!(1)).await;
+
+    // Its action runs the owned flow, which sets the leaf; the computed
+    // leaf follows, and its sink routes the router's output 2.
+    let flow = create(
+        &server,
+        json!({
+            "name": "Ask", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
+            "body": [{ "id": "ask", "kind": "action", "target": { "conn": mon }, "action": "pick", "params": { "input": 7 } }],
+        }),
+    )
+    .await;
+    let info = finished(&server, &start(&server, &flow).await).await;
+    assert_eq!(info["status"], "ok", "{info}");
+    at("monA.route.wanted", json!(7)).await;
+    at("monA.route.follow", json!(7)).await;
+    at("vh.outputs[2].source", json!(7)).await;
+    at("monA.route.source", json!(7)).await;
+
+    // Nothing else sets it.
+    let setting = |path: &str| {
+        json!({
+            "name": "Meddle", "enabled": true, "concurrency": "ignore", "triggers": [{ "kind": "api" }],
+            "body": [{ "id": "set", "kind": "set", "path": path, "value": "3" }],
+        })
+    };
+    let (status, body) = server.post("/flows", setting("monA.route.wanted")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["errors"][0]["code"], "readOnly", "{body}");
+    let (status, body) = server.post("/flows", setting("state.route.wanted")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["errors"][0]["code"], "notInScope", "{body}");
+    for (path, code) in [
+        ("state.route.source", "readOnly"),
+        ("state.route.nope", "badPath"),
+    ] {
+        let mut owned = setting(path);
+        owned["owner"] = json!(template);
+        let (status, body) = server.post("/flows", owned).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {body}");
+        assert_eq!(body["errors"][0]["code"], code, "{path}: {body}");
+    }
+
+    // An edit keeps a value that still fits, and resets one that doesn't.
+    let (status, body) = server
+        .put(&format!("/custom-connections/{template}"), monitor.clone())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    at("monA.route.wanted", json!(7)).await;
+    monitor["state"]["route.wanted"] = json!({ "schema": { "type": "string" }, "initial": "none" });
+    let (status, body) = server
+        .put(&format!("/custom-connections/{template}"), monitor.clone())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    at("monA.route.wanted", json!("none")).await;
+
+    // State in the shape before cells, under what else is at the home, or
+    // inside another leaf, is refused.
+    for (state, code) in [
+        (json!({ "route": { "source": { "expr": "1" } } }), "invalid"),
+        (json!({ "route": { "expr": "1" } }), "invalid"),
+        (json!({ "params.x": { "value": 1 } }), "invalid"),
+        (json!({ "flows": { "value": 1 } }), "invalid"),
+        (
+            json!({ "a": { "value": 1 }, "a.b": { "value": 2 } }),
+            "invalid",
+        ),
+        (
+            json!({ "a": { "initial": 1, "to": [] , "schema": { "type": "string" } } }),
+            "badValue",
+        ),
+    ] {
+        let mut bad = monitor.clone();
+        bad["state"] = state.clone();
+        bad["actions"] = json!({});
+        let (status, body) = server
+            .put(&format!("/custom-connections/{template}"), bad)
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{state}: {body}");
+        assert_eq!(body["errors"][0]["code"], code, "{state}: {body}");
+    }
     server.stop().await;
 }

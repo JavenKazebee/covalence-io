@@ -31,7 +31,7 @@ Each phase leaves the project working, and the specs' **(M11)** markers come off
 
 **One shape for every declared value**
 
-- [ ] A custom connection's `state` is keyed by dotted path, each a `Cell`: one leaf drives a sink, and a writable leaf is set by a flow the custom connection owns and refused (`readOnly`) from any other. A variable, a helper and a state leaf are edited in the same cell panel.
+- [x] A custom connection's `state` is keyed by dotted path, each a `Cell`: one leaf drives a sink, and a writable leaf is set by a flow the custom connection owns and refused (`readOnly`) from any other. A variable, a helper and a state leaf are edited in the same cell panel. The panel now holds a writable value's type and initial value too, and the flow editor's `set` offers `state` in a flow a custom connection owns.
 
 **Every kind is a target**
 

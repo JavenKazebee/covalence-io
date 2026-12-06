@@ -19,7 +19,7 @@ Users build bigger things out of smaller ones, and reuse them by giving them par
 
 **Markers.** Everything here is built ([M9](../milestones/m9-composition.md)), unless marked **(Later)**, except: lists inside a shown instance's items, owned flow instances, a plugin component's inline owned flows, and batches as one op with one undo, which wait for the project op log ([state spec §2.3](state-and-event-log.md)).
 
-**(M11)** marks what [M11](../milestones/m11-one-interface.md) proposes, which isn't built: state as cells keyed by path (§6.1), parts (§6.8), a component's own state, events and actions (§7.5), and every kind as a target.
+**(M11)** marks what [M11](../milestones/m11-one-interface.md) proposes, which isn't built: parts (§6.8), a component's own state, events and actions (§7.5), and every kind as a target.
 
 
 ---
@@ -199,7 +199,7 @@ type ForEach = (
   - `unknownTemplate`, `templateIsInstance`, `recursiveTemplate`, `tooDeep`.
   - `unboundParam`: an abstract template used directly.
   - `tooMany` is reported at run time, not at save.
-- **Detach** works the same for every kind. It turns an instance into a plain entity with its template's body copied in and its params left as they were bound, as sources: the template's params become the entity's own, each defaulting to the instance's binding, so the body reads `params` as before. A `forEach` instance detaches to one plain entity per current item, with each item's value written in as a literal (an expression that reads `item` is wrapped in a function that's given it). The editor warns that they won't follow the list anymore. Detach is one-way: for a flow, `POST /flows/{id}/detach` answers `{flows}`; for a component, `POST /components/{id}/detach` answers `{components, flows}`; for a custom connection, `POST /custom-connections/{id}/detach` answers `{custom connections, flows}`.
+- **Detach** works the same for every kind. It turns an instance into a plain entity with its template's body copied in and its params left as they were bound, as sources: the template's params become the entity's own, each defaulting to the instance's binding, so the body reads `params` as before. A `forEach` instance detaches to one plain entity per current item, with each item's value written in as a literal (an expression that reads `item` is wrapped in a function that's given it). The editor warns that they won't follow the list anymore. Detach is one-way: for a flow, `POST /flows/{id}/detach` answers `{flows}`; for a component, `POST /components/{id}/detach` answers `{components, flows}`; for a custom connection, `POST /custom-connections/{id}/detach` answers `{customConnections, flows}`.
   - A template's body includes the flows it owns (§2), so each plain entity gets copies of them, with IDs and slugs of their own and itself as `owner`.
   - A single instance keeps its ID, and a custom connection its alias. A `forEach` instance is deleted, and each item becomes a new entity named `<name> <key>`; a custom connection's item gets the alias `<alias>_<key>` (the key's letters, digits and `_`), numbered if that's taken.
 - **Detaching a child** copies its template into a new plain component, with no link back, and points the child at the copy, which nothing else uses. The child keeps its params and its controls. It's `POST /components/{id}/children/{slug}/detach`, answering `{component, flows}`: the copy, named `<template> for <container> <slug>`, and its copies of the template's owned flows. A child made of what a param holds (§1.2) can't be detached (`409`): the param is what to change.
@@ -217,7 +217,7 @@ A **custom connection** is a connection whose definition is a project entity, no
 interface CustomConnection extends TemplateFields {   // project entity `custom_connection`, at /custom-connections
   id: string; name: string; alias: string;
   enabled?: boolean;                  // default true
-  state?: { [path: string]: Cell };   // (M11) §6.1: its state at <alias>.<path>; built: StateSources, a tree of sources
+  state?: { [path: string]: Cell | WritableValue };   // §6.1: its state at <alias>.<path>
   connected?: Source<boolean>;        // default: every target param that's bound is connected
   actions?: { [id: string]: DeclaredAction };
   events?: { [id: string]: DeclaredEvent };
@@ -226,12 +226,15 @@ interface CustomConnection extends TemplateFields {   // project entity `custom_
 }
 ```
 
-- **It's saved at `/custom-connections`,** with every entity's five routes, and listed in `GET /connections` as a connection of plugin `core.custom`, with `template` for an instance ([§11.12](#1112-custom-connections-are-their-own-entity)). Its alias is taken from every other connection's and custom connection's, and a new connection can't take it.
+- **It's saved at `/custom-connections`,** with every entity's five routes, answering `{customConnection, warnings}`, and listed in `GET /connections` as a connection of plugin `core.custom`, with `template` for an instance ([§11.12](#1112-custom-connections-are-their-own-entity)). Its alias is taken from every other connection's and custom connection's, and a new connection can't take it.
 - **What `target(t)` reads of it** is at `sys.connections.<id>`, as for any connection: `plugin: "core.custom"`, its `actions`, `template` for an instance, and `connected`, which is its cell. An abstract template isn't a connection: it has no alias in expressions and no state until an instance gives it one.
 
 ```ts
 
-type StateSources = { [segment: string]: Source<Value> | StateSources };   // built; (M11) replaced by Cells, §6.1
+interface WritableValue {             // a leaf with no `value`, which the flows it owns set (§6.1)
+  schema?: StateSchemaNode;           // as a variable's (dataflow §6)
+  initial?: Value;
+}
 
 interface DeclaredAction {
   name?: string;
@@ -248,9 +251,9 @@ interface DeclaredEvent {
 ```
 
 ### 6.1 State
-- **Each leaf is a cell** (dataflow §5) at `<home>.<path>`, keyed by its dotted path: `"tally.program": {value: {expr: "target(params.switcher).program == params.input"}}`. A computed leaf is read-only, journaled with `cause` → what it read, and `stale` while anything it read is, and like any cell it can have sinks (`to`) and sampling (`journal`). `params` can't be a first segment: the params' cells are at `<alias>.params.<name>`. **(M11)** Built now: `state` is a tree of plain sources, where a plain object is a branch and one with a source's reserved key is a leaf, with no sinks; flat keys end that ambiguity ([dataflow §10.3](dataflow.md#103-sources-transforms-and-sinks-helpers-are-transforms)).
-- **(M11) A leaf with no `value` is writable,** with `schema` and `initial`, and only the flows the custom connection owns write it, with `set` on `state.<path>` (flows §2.1): a camera's last recalled preset. Anything else that sets it is `readOnly`.
-- **In scope in the body:** `params`, the instance's params; **(M11)** `state`, its own state; and **(M11)** `parts`, its parts (§6.8) (dataflow §8).
+- **Each leaf is a cell** (dataflow §5) at `<home>.<path>`, keyed by its dotted path: `"tally.program": {value: {expr: "target(params.switcher).program == params.input"}}`. A computed leaf is read-only, journaled with `cause` → what it read, and `stale` while anything it read is, and like any cell it can have sinks (`to`) and sampling (`journal`). A path is names joined by `.`, and its first segment can't be what else is at the home: `params` (the params' cells, `<alias>.params.<name>`), `flows` (owned flows' status), `items` (a `forEach` instance's) or `parts` (§6.8). A leaf can't be inside another (`tally` and `tally.program`). Each is `invalid`. A state leaf's sinks see what its value does: `params` and `state` ([§11.21](#1121-a-custom-connections-state-is-cells-keyed-by-path)).
+- **A leaf with no `value` is writable,** with `schema` and `initial`, and only the flows the custom connection owns write it, with `set` on `state.<path>` (flows §2.1): a camera's last recalled preset. A `set` on `<alias>.<path>` anywhere is `readOnly`, `state.<path>` in a flow nothing with state owns is `notInScope`, and on a computed leaf it's `readOnly`. Each instance and item has its own value, at its home. It starts at `initial`, and keeps its value through an edit while the value still fits `schema`, as a cell does (dataflow §5.4); otherwise it goes back to `initial`. It isn't kept across a restart. A writable leaf has no sinks (`unsupported`), as a writable variable has none: a computed leaf that reads it can have them.
+- **In scope in the body:** `params`, the instance's params; `state`, its own state at its home; and **(M11)** `parts`, its parts (§6.8) (dataflow §8).
 - **`connected`** is a cell at `sys.connections.<id>.connected`, which is what `target(t).connected` and the UI show. By default it's whether every target param that's bound reads as connected.
 
 ### 6.2 Actions
@@ -303,7 +306,7 @@ config:
     switcher: { kind: target, constraint: { plugin: io.covalence.switchersim }, required: true }
     input:    { type: integer, required: true }
     recorder: { kind: target, constraint: { plugin: io.covalence.recsim } }
-  state:                       # (M11) keyed by path, each a Cell; built: a tree of plain sources
+  state:                       # keyed by path, each a Cell or writable
     tally.program: { value: { expr: "target(params.switcher).program == params.input" } }
     tally.preview: { value: { expr: "target(params.switcher).preview == params.input" } }
     recording:     { value: { expr: "target(params.recorder).recording" } }
@@ -775,3 +778,12 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *Keeping "composite":* a word of its own for something used exactly as a connection.
   - *"Built connection":* considered; "custom" is the plainer word for one the user made.
   - *Renaming the UI only:* the specs, API and fixtures would use a word the user never sees.
+
+### 11.21 A custom connection's state is cells keyed by path
+- **Decided:** a custom connection's `state` is `{ [path]: Cell | WritableValue }`, keyed by dotted path, replacing a tree of plain sources (§6.1). A computed leaf is a cell, with sinks and journaling, and its sources and sinks see `params` and `state`. A leaf with no `value` is writable, set only by the flows the custom connection owns with `set` on `state.<path>`; it starts at `initial`, keeps a value that still fits its `schema` through an edit, and isn't persisted. A first segment of `params`, `flows`, `items` or `parts`, and a leaf inside another, are `invalid`. Saves answer `{customConnection, warnings}`.
+- **Why:** with one interface for every kind, every declared value takes one shape and one editor panel (dataflow §5). A flat key can't be read as a branch or a source, which the tree could. Values only its own flows write let a custom connection keep what it did, such as the last preset it recalled, without a variable per instance that anything could overwrite.
+- **Rejected:**
+  - *Keeping the tree, with `Cell`s as its leaves:* a leaf's `{value}` and a branch named `value` would be told apart only by guessing.
+  - *Letting any flow set a custom connection's state:* a show's flows could then change what a connection reports about its devices, and `why` on a camera's state would lead anywhere.
+  - *Persisting writable leaves, as a variable's `persist`:* nothing needs it yet; a custom connection's state describes devices that are re-read after a restart.
+  - *A writable leaf with sinks:* a computed leaf that reads it does the same, as for variables.

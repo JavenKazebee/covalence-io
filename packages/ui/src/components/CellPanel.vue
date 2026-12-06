@@ -5,29 +5,34 @@ import type { Json, Source } from "../sources/model";
 import {
   kindNames,
   kindOf,
+  omit,
   reducerOptions,
   reducers,
   reducerSource,
+  schemaTypes,
   valueOfKind,
+  type CellFields,
   type CellKind,
   type Kind,
   type ReducerName,
+  type SchemaType,
   type Sink,
 } from "../variables/model";
 import SinksEditor from "./SinksEditor.vue";
 import SourceInput from "./SourceInput.vue";
 
 /**
- * A declared cell's own fields (dataflow spec §5): its value, computed from a
+ * A declared value's own fields (dataflow spec §5): its value, computed from a
  * source or accumulated by a reducer, and the sinks it sends it to. A
- * variable and a helper are edited here alike; a variable can also be
- * writable, with no cell, which `writable` offers.
+ * variable, a helper and a custom connection's state leaf are edited here
+ * alike. A variable and a state leaf can also be writable, with no `value`,
+ * which `writable` offers, with a type and an initial value.
  */
 const props = withDefaults(
   defineProps<{
-    modelValue: { value?: Source; to?: Sink[] };
+    modelValue: CellFields;
     idPrefix: string;
-    /** Offer "set by flows", with no `value`. */
+    /** Offer "set by flows", with no `value`, and a type and an initial value. */
     writable?: boolean;
     /** A new reducer: a helper's steps on its control, a variable's names its events. */
     blankReducer: Source;
@@ -38,12 +43,11 @@ const props = withDefaults(
   }>(),
   { writable: false, optionsHint: "on, input, follow…", problems: () => [] },
 );
-const emit = defineEmits<{ "update:modelValue": [{ value?: Source; to?: Sink[] }] }>();
+const emit = defineEmits<{ "update:modelValue": [CellFields] }>();
 
-function update(fields: { value?: Source; to?: Sink[] }) {
-  const next = { ...props.modelValue, ...fields };
-  if (next.value === undefined) delete next.value;
-  if (next.to === undefined) delete next.to;
+function update(fields: Partial<CellFields>) {
+  const next: CellFields = { ...props.modelValue, ...fields };
+  for (const k of ["value", "to", "schema", "initial"] as const) if (next[k] === undefined) delete next[k];
   emit("update:modelValue", next);
 }
 
@@ -52,7 +56,7 @@ const kind = computed<Kind>({
   get: () => kindOf(props.modelValue),
   set: (k) => {
     if (k === "writable") update({ value: undefined, to: undefined });
-    else update({ value: valueOfKind(props.modelValue.value, k as CellKind, props.blankReducer) });
+    else update({ value: valueOfKind(props.modelValue.value, k as CellKind, props.blankReducer), initial: undefined });
   },
 });
 
@@ -101,8 +105,44 @@ function editOptions(text: string) {
   bad.value = false;
   update({ value: { ...parsed, use: use.value } as Source });
 }
-/** Whether the options don't parse, so what holds the cell shouldn't be saved. */
-defineExpose({ anyBad: bad });
+// ---- Type and initial value, for what can be writable ----
+
+const type = computed<SchemaType>({
+  get: () => props.modelValue.schema?.type ?? "any",
+  set: (t) => {
+    const rest = omit(props.modelValue.schema ?? {}, ["type"]);
+    update({ schema: t === "any" ? (Object.keys(rest).length > 0 ? rest : undefined) : { ...rest, type: t } });
+  },
+});
+
+const initialText = shallowRef("");
+const initialBad = shallowRef(false);
+watch(
+  () => props.modelValue.initial,
+  (v) => {
+    if (!initialBad.value) initialText.value = v === undefined ? "" : JSON.stringify(v);
+  },
+  { immediate: true },
+);
+function editInitial(text: string) {
+  initialText.value = text;
+  if (text.trim() === "") {
+    initialBad.value = false;
+    update({ initial: undefined });
+    return;
+  }
+  try {
+    const parsed = JSON.parse(text) as Json;
+    initialBad.value = false;
+    update({ initial: parsed });
+  } catch {
+    initialBad.value = true;
+  }
+}
+
+/** Whether the options or the initial value don't parse, so what holds the cell shouldn't be saved. */
+const anyBad = computed(() => bad.value || initialBad.value);
+defineExpose({ anyBad });
 
 const sinks = computed<Sink[]>({
   get: () => props.modelValue.to ?? [],
@@ -127,19 +167,57 @@ const sinks = computed<Sink[]>({
     </label>
   </fieldset>
 
-  <slot
-    v-if="kind === 'writable'"
-    name="writable"
-  />
+  <div
+    v-if="writable"
+    class="row"
+  >
+    <div class="field">
+      <label :for="`${idPrefix}-type`">Type</label>
+      <select
+        :id="`${idPrefix}-type`"
+        v-model="type"
+      >
+        <option
+          v-for="t in schemaTypes"
+          :key="t"
+          :value="t"
+        >
+          {{ t }}
+        </option>
+      </select>
+    </div>
+    <div
+      v-if="kind === 'writable'"
+      class="field grow"
+    >
+      <label :for="`${idPrefix}-initial`">Initial value (JSON)</label>
+      <input
+        :id="`${idPrefix}-initial`"
+        :value="initialText"
+        autocomplete="off"
+        placeholder="none"
+        :aria-invalid="initialBad"
+        @input="editInitial(($event.target as HTMLInputElement).value)"
+      >
+      <small
+        v-if="initialBad"
+        class="error"
+      >Not JSON: <code>false</code>, <code>0</code>, <code>"text"</code>…</small>
+      <small
+        v-else
+        class="hint"
+      >Its value when the show loads, until a flow sets it.</small>
+    </div>
+  </div>
   <SourceInput
-    v-else-if="kind === 'computed'"
+    v-if="kind === 'computed'"
     v-model="computedValue"
     label="Computed from"
     :problems="problems"
     top
   />
   <div
-    v-else
+    v-else-if="kind === 'accumulated'"
     class="row"
   >
     <div class="field">

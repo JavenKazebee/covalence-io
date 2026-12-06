@@ -119,7 +119,7 @@ async fn a_velocity_sink_drives_a_custom_connection_action_within_the_budget() {
     let camera = create(
         &server,
         "/custom-connections",
-        "custom_connection",
+        "customConnection",
         json!({ "name": "Camera", "alias": "camera",
             "params": { "ptz": { "kind": "target", "constraint": { "plugin": SHOWSIM }, "required": true } } }),
     )
@@ -152,7 +152,7 @@ async fn a_velocity_sink_drives_a_custom_connection_action_within_the_budget() {
     let cam = create(
         &server,
         "/custom-connections",
-        "custom_connection",
+        "customConnection",
         json!({ "name": "Cam A", "alias": "camA", "template": id(&camera), "params": { "ptz": { "conn": ptz } } }),
     )
     .await;

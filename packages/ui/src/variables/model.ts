@@ -59,6 +59,17 @@ export interface CellProblem {
 export const schemaTypes = ["any", "boolean", "number", "integer", "string"] as const;
 export type SchemaType = (typeof schemaTypes)[number];
 
+/**
+ * What a declared value's panel edits (dataflow §5): a cell's `value` and
+ * `to`, and for one that can be writable, its `schema` and `initial`.
+ */
+export interface CellFields {
+  value?: Source;
+  to?: Sink[];
+  schema?: { type?: SchemaType; unit?: string; [k: string]: Json | undefined };
+  initial?: Json;
+}
+
 /** The built-in reducers (dataflow §4.2), which keep a value of their own. */
 export const reducers = ["toggle", "counter", "position", "velocity", "select", "absolute", "rate", "latch", "script"] as const;
 export type ReducerName = (typeof reducers)[number];

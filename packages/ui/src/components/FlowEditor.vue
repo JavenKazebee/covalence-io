@@ -101,7 +101,9 @@ const otherProblems = computed(() =>
 
 const ctx = computed<StepContext>(() => {
   const body = draft.value?.body ?? [];
-  return { body, all: new Set(allSteps(body).map((s) => s.id)), position: position.value, outputs: draft.value?.outputs ?? {} };
+  const owner = draft.value?.owner === undefined ? undefined : compose.customConnection(draft.value.owner);
+  const state = owner === undefined ? undefined : Object.keys(owner.state ?? {}).filter((p) => owner.state![p]!.value === undefined);
+  return { body, all: new Set(allSteps(body).map((s) => s.id)), position: position.value, outputs: draft.value?.outputs ?? {}, state };
 });
 const noSteps: ReadonlySet<string> = new Set();
 

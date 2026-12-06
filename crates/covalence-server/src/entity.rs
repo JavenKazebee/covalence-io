@@ -41,8 +41,11 @@ use crate::{App, SaveError, SaveResult, assign_id, read, write};
 pub trait EntityKind: Clone + Serialize + DeserializeOwned + Send + Sync + 'static {
     /// Its type in the store, and in references to it.
     const TYPE: &'static str;
-    /// Its key in API answers (`{surface, warnings}`) and its name in errors.
+    /// Its name in errors.
     const NAME: &'static str;
+    /// Its key in API answers, `{surface, warnings}`: its name, in camelCase
+    /// as the rest of the API is.
+    const KEY: &'static str = Self::NAME;
     /// Its collection's path: `/surfaces`.
     const PATH: &'static str;
 
@@ -290,7 +293,7 @@ async fn create<K: EntityKind>(
 ) -> Response {
     let result = app.save::<K>(&body, None).await;
     K::settle(&app).await;
-    saved(result, K::NAME, StatusCode::CREATED)
+    saved(result, K::KEY, StatusCode::CREATED)
 }
 
 async fn replace<K: EntityKind>(
@@ -300,7 +303,7 @@ async fn replace<K: EntityKind>(
 ) -> Response {
     let result = app.save::<K>(&body, Some(&id)).await;
     K::settle(&app).await;
-    saved(result, K::NAME, StatusCode::OK)
+    saved(result, K::KEY, StatusCode::OK)
 }
 
 async fn remove<K: EntityKind>(

@@ -25,7 +25,8 @@ use crate::{App, SaveError, read};
 
 impl EntityKind for CustomConnection {
     const TYPE: &'static str = custom_connection::ENTITY;
-    const NAME: &'static str = "custom_connection";
+    const NAME: &'static str = "custom connection";
+    const KEY: &'static str = "customConnection";
     const PATH: &'static str = "/custom-connections";
     type Context = ();
 
@@ -182,6 +183,7 @@ impl App {
                 .replace(&compose::param_prefix(gone, None), Vec::new(), None);
             self.dataflow
                 .replace(&CustomConnection::cell_prefix(gone), Vec::new(), None);
+            crate::write(&self.writable_of).remove(gone);
             self.forget_conn_state(gone);
         }
         for conn in &now {
@@ -190,6 +192,11 @@ impl App {
                 .replace(&compose::param_prefix(&conn.id, None), params, None);
             self.dataflow
                 .replace(&CustomConnection::cell_prefix(&conn.id), cells, None);
+            let before = crate::write(&self.writable_of)
+                .remove(&conn.id)
+                .unwrap_or_default();
+            let now = sync_writable(self.core.shared(), conn, &before);
+            crate::write(&self.writable_of).insert(conn.id.clone(), now);
         }
     }
 
@@ -516,4 +523,46 @@ impl App {
             }
         }
     }
+}
+
+/// Gives a connection's writable state its values (composition spec §6.1):
+/// a leaf keeps a value that still fits its schema, as a cell does through
+/// an edit (dataflow §5.4), or else gets its `initial`, and a leaf that was
+/// writable in `before` and is gone is cleared. Returns its writable paths.
+pub(crate) fn sync_writable(
+    shared: &covalence_core::Shared,
+    conn: &CustomConnection,
+    before: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let now = conn.writable();
+    for gone in before.difference(&now) {
+        if !conn.state.contains_key(gone) {
+            crate::variables::clear(shared, &conn.state_home(gone));
+        }
+    }
+    for path in &now {
+        let cell = &conn.state[path];
+        let home = conn.state_home(path);
+        let current = shared
+            .state
+            .value(&home)
+            .map(|v| covalence_core::expr::to_json(&v));
+        let fits = cell
+            .schema
+            .as_ref()
+            .is_none_or(|s| covalence_core::dataflow::fits(current.as_ref(), s));
+        if current.is_some() && fits {
+            continue;
+        }
+        match &cell.initial {
+            Some(initial) => crate::variables::patch(
+                shared,
+                &home,
+                covalence_core::expr::json_to_value(initial),
+                None,
+            ),
+            None => crate::variables::clear(shared, &home),
+        }
+    }
+    now
 }

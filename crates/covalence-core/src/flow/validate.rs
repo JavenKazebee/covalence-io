@@ -370,17 +370,25 @@ pub fn is_identifier(s: &str) -> bool {
 }
 
 /// A `set` path: `local.<name>` or `vars.<name>`, with one segment
-/// `[A-Za-z_][A-Za-z0-9_]*` (spec §8.3).
+/// `[A-Za-z_][A-Za-z0-9_]*` (spec §8.3), or `state.<path>`, the owner's
+/// writable state by its dotted path (composition spec §6.1).
 pub fn parse_set_path(path: &str) -> Option<(SetTarget, &str)> {
     let (root, name) = path.split_once('.')?;
     let target = match root {
         "local" => SetTarget::Local,
         "vars" => SetTarget::Vars,
+        "state" => SetTarget::State,
         _ => return None,
     };
-    let mut chars = name.chars();
-    let ok = matches!(chars.next(), Some(c) if c == '_' || c.is_ascii_alphabetic())
-        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric());
+    let segment = |s: &str| {
+        let mut chars = s.chars();
+        matches!(chars.next(), Some(c) if c == '_' || c.is_ascii_alphabetic())
+            && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+    };
+    let ok = match target {
+        SetTarget::State => name.split('.').all(segment),
+        _ => segment(name),
+    };
     ok.then_some((target, name))
 }
 
@@ -388,6 +396,8 @@ pub fn parse_set_path(path: &str) -> Option<(SetTarget, &str)> {
 pub enum SetTarget {
     Local,
     Vars,
+    /// The owner's writable state.
+    State,
 }
 
 /// Checks a parsed flow against the connections and manifests it refers to.
@@ -1305,12 +1315,48 @@ impl<'a> Validation<'a> {
                 }
             }
             StepKind::Set { path, value } => {
+                let root = path.split('.').next().unwrap_or_default();
+                let theirs = self
+                    .ctx
+                    .custom_connections
+                    .values()
+                    .find(|c| !root.is_empty() && c.alias == root);
                 match parse_set_path(path) {
+                    // Only the flows a custom connection owns set its
+                    // state (composition spec §6.1).
+                    None if theirs.is_some() => self.error(
+                        at("path"),
+                        Code::ReadOnly,
+                        format!(
+                            "only the flows {:?} owns set its state, with state.<path>",
+                            theirs.map(|c| c.name.as_str()).unwrap_or_default()
+                        ),
+                    ),
                     None => self.error(
                         at("path"),
                         Code::BadPath,
-                        format!("{path:?} must be local.<name> or vars.<name>"),
+                        format!("{path:?} must be local.<name>, vars.<name> or state.<path>"),
                     ),
+                    Some((SetTarget::State, name)) => match self.custom_connection {
+                        None => self.error(
+                            at("path"),
+                            Code::NotInScope,
+                            "`state` is a custom connection's, set by the flows it owns".into(),
+                        ),
+                        Some(c) => match c.state.get(name) {
+                            None => self.error(
+                                at("path"),
+                                Code::BadPath,
+                                format!("{:?} has no state {name:?}", c.name),
+                            ),
+                            Some(cell) if !cell.is_writable() => self.error(
+                                at("path"),
+                                Code::ReadOnly,
+                                format!("state.{name} is computed; only its own value sets it"),
+                            ),
+                            Some(_) => {}
+                        },
+                    },
                     Some((SetTarget::Vars, name)) => match self.ctx.variables.get(name) {
                         Some(true) => self.error(
                             at("path"),

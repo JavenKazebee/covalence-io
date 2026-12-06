@@ -261,8 +261,8 @@ interface Cell {                      // a declared cell's own fields
 }
 ```
 
-- **One shape for every declared value.** A variable (§6), a helper (bindings §5), and **(M11)** a custom connection's or a component's state (composition §6.1, §7.5) are each a `Cell` plus where it lives: a variable adds `slug`, `schema`, `initial` and `persist`, a helper `scope`, and state is keyed by its dotted path. One editor panel serves them all. The source is nested under `value`, so a transform's options never share an object with `to` or `scope`, and a project or plugin transform can have options by any name. A helper in the shape before this, with its reducer's options beside its own fields or a name in `as`, is `invalid`. **(M11)** Built now: a custom connection's state leaves are plain sources in a tree, with no sinks.
-- **(M11) A declared value with no `value` is writable,** with `schema` and `initial`. A variable is written by flows; a custom connection's or a component's state only by the flows that custom connection or component owns (`set` on `state.<path>`, flows §2.1), and anything else that sets it is `readOnly`.
+- **One shape for every declared value.** A variable (§6), a helper (bindings §5), a custom connection's state, and **(M11)** a component's state (composition §6.1, §7.5) are each a `Cell` plus where it lives: a variable adds `slug`, `schema`, `initial` and `persist`, a helper `scope`, and state is keyed by its dotted path. One editor panel serves them all. The source is nested under `value`, so a transform's options never share an object with `to` or `scope`, and a project or plugin transform can have options by any name. A helper in the shape before this, with its reducer's options beside its own fields or a name in `as`, is `invalid`, and so is custom connection state as a tree of sources.
+- **A declared value with no `value` is writable,** with `schema` and `initial`. A variable is written by flows; a custom connection's or **(M11)** a component's state only by the flows that custom connection or component owns (`set` on `state.<path>`, flows §2.1), and anything else that sets it is `readOnly`.
 
 ### 5.1 Writing
 - **A cell's value is state.** A change is journaled as a `state.patch` with origin `{core: "dataflow"}`, `cause` → the latest entry among its reads that changed (or the event that stepped it), so `why` on anything that read a cell reaches the input that moved it.
@@ -350,6 +350,7 @@ type Sink =
 ```
 
 - **A sink fires when its cell's value changes,** not on every turn, not at load, not on promotion (§5.2) and not for a change made by an edit (§5.4). A `toggle` with `to: {action: {…, param: "on"}}` sends one action per flip.
+- **A sink's sources see what its cell's value does:** a template's `params`, and a custom connection's `state` (§8), so a template's leaf sends to `params.ptz` of each instance.
 - **`undefined` sends nothing,** so a `rules` source with no `else` value only sends while a rule matches.
 - **Only the latest value is kept** while a rate limit waits, so a slow device never builds a backlog.
 - **Actions from sinks** go through the output gate and the journal like any other, with origin `{core: "dataflow"}` and `cause` → the cell's patch.
@@ -369,7 +370,7 @@ What an expression or `{scope}` ref can name depends on where it's evaluated. **
 | `params` | the body of a template: a custom connection, a component, a flow, and the flows they own; a shown component's `show` fields | the **own** instance's parameters ([composition §1](composition.md)). In a nested instance, the innermost one's. A free-standing flow sees only its own |
 | `self` | a shown component's `controls` and `show` fields | the surface being resolved (surfaces §5.2) |
 | `self` | a control binding, a helper, a child's params | `{surface, component, control}`: where it's being evaluated |
-| `state` **(M11)** | the body of a custom connection or a component, and the flows they own | the **own** instance's declared state (composition §6.1, §7.5), read and tracked at its home |
+| `state` | the body of a custom connection or **(M11)** a component, and the flows they own | the **own** instance's declared state (composition §6.1, §7.5), read and tracked at its home |
 | `parts` **(M11)** | the body of a custom connection, and the flows it owns | its parts, each a target, or a list of them with `forEach` (composition §6.8) |
 | `item`, `index`, `key` | an instance's `params` and `show`, when it has `forEach` | the item this instance is for ([composition §4](composition.md)). Not inside the body |
 
@@ -424,7 +425,7 @@ Why dataflow has these primitives, and what was rejected. Keep these notes when 
 - **Rejected:**
   - *Helpers as variables declared on a component, with the control named inside the reducer:* helpers would leave their binding, and with it the rules that tie them to whichever component has the control's input (surfaces §5.2.1) and their identity through a binding's move (§5.4).
   - *Custom connection state leaves as `Cell`s:* nothing needs a custom connection's state to drive a sink yet, and a leaf's `{value}` would collide with a source's `{value}` literal form (§1.1).
-    - **(M11) Revised:** custom connection and component state are `Cell`s keyed by dotted path (composition §6.1, §7.5). Flat keys mean a leaf is never confused with a branch, and with one interface for every kind ([overview: Foundations](overview.md#one-interface-for-every-kind-m11-1)) every declared value takes the same shape, writable ones included.
+    - **Revised:** custom connection and (M11) component state are `Cell`s keyed by dotted path (composition §6.1, §7.5). Flat keys mean a leaf is never confused with a branch, and with one interface for every kind ([overview: Foundations](overview.md#one-interface-for-every-kind-m11-1)) every declared value takes the same shape, writable ones included.
 
 ### 10.4 Transforms are sandboxed definitions
 - **Decided:** every transform has a definition (§4.4): a pure JavaScript module (`defineTransform`) with options, result type and events, and `compute` or `init` and `step`, run in the core's QuickJS under the bindings' limits, with time passed in and no host API. The built-ins are written this way first, so the definition is the specification; a native implementation is allowed when the conformance suite shows the same states, values and events. Plugins ship transforms in their manifest and projects define their own. They run in the core, so timing, replay and `why` are unaffected.

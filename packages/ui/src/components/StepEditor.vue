@@ -259,13 +259,18 @@ function toggleWaitExpr() {
 // ---- set ----
 
 const setRoot = computed({
-  get: () => (step.value.path.startsWith("vars.") ? "vars" : "local"),
+  get: () => step.value.path.match(/^(vars|state)\./)?.[1] ?? "local",
   set: (root: string) => (step.value.path = `${root}.${setName.value}`),
 });
 const setName = computed({
-  get: () => step.value.path.replace(/^(local|vars)\./, ""),
+  get: () => step.value.path.replace(/^(local|vars|state)\./, ""),
   set: (name: string) => (step.value.path = `${setRoot.value}.${name.trim()}`),
 });
+const setHints: Record<string, string> = {
+  local: "Lasts for this run.",
+  vars: "A user variable, readable everywhere.",
+  state: "A writable value of the custom connection that owns this flow.",
+};
 
 // ---- branch ----
 
@@ -632,7 +637,7 @@ function toggleElse() {
         <div class="row path">
           <select
             v-model="setRoot"
-            aria-label="Local or variable"
+            aria-label="Local, variable or state"
           >
             <option value="local">
               local
@@ -640,17 +645,34 @@ function toggleElse() {
             <option value="vars">
               vars
             </option>
+            <option
+              v-if="ctx.state !== undefined || setRoot === 'state'"
+              value="state"
+            >
+              state
+            </option>
           </select>
           <span>.</span>
           <input
             :id="`${prefix}-path`"
             v-model="setName"
-            placeholder="name"
+            :placeholder="setRoot === 'state' ? 'path' : 'name'"
+            :list="setRoot === 'state' ? `${prefix}-state` : undefined"
             spellcheck="false"
             autocomplete="off"
           >
+          <datalist
+            v-if="setRoot === 'state'"
+            :id="`${prefix}-state`"
+          >
+            <option
+              v-for="p in ctx.state ?? []"
+              :key="p"
+              :value="p"
+            />
+          </datalist>
         </div>
-        <small class="hint">{{ setRoot === "vars" ? "A user variable, readable everywhere." : "Lasts for this run." }}</small>
+        <small class="hint">{{ setHints[setRoot] }}</small>
         <small
           v-for="(p, i) in at('path')"
           :key="i"

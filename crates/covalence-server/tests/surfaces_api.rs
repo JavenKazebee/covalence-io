@@ -2646,12 +2646,12 @@ async fn component_lists_over_targets_follow_the_connections() {
             json!({
                 "name": "Monitor", "alias": "monitor",
                 "params": { "hub": { "kind": "target", "constraint": { "plugin": "io.covalence.videohub" }, "required": true } },
-                "state": { "source": { "expr": "target(params.hub).outputs[1].source" } },
+                "state": { "source": { "value": { "expr": "target(params.hub).outputs[1].source" } } },
             }),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let monitor = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let monitor = body["customConnection"]["id"].as_str().unwrap().to_owned();
     let (status, body) = server
         .post(
             "/custom-connections",
@@ -2659,7 +2659,7 @@ async fn component_lists_over_targets_follow_the_connections() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mon_a = body["custom_connection"]["id"].as_str().unwrap().to_owned();
+    let mon_a = body["customConnection"]["id"].as_str().unwrap().to_owned();
     create(
         &server,
         "/components",
@@ -2702,18 +2702,18 @@ async fn custom_connections_survive_a_restart() {
     let template = create(
         &server,
         "/custom-connections",
-        "custom_connection",
+        "customConnection",
         json!({
             "name": "Camera", "alias": "camera",
             "params": { "label": { "type": "string", "required": true } },
-            "state": { "tally": { "label": { "expr": "params.label + '!'" } } },
+            "state": { "tally.label": { "value": { "expr": "params.label + '!'" } } },
         }),
     )
     .await;
     create(
         &server,
         "/custom-connections",
-        "custom_connection",
+        "customConnection",
         json!({ "name": "Cam A", "alias": "camA", "template": id(&template), "params": { "label": "A" } }),
     )
     .await;

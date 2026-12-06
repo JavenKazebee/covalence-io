@@ -119,7 +119,7 @@ pub(crate) fn apply(app: &App, var: &Variable) {
 }
 
 /// Sets a writable variable to its initial value when it has none.
-fn write_initial(shared: &Shared, home: &StatePath, initial: &JsonValue) {
+pub(crate) fn write_initial(shared: &Shared, home: &StatePath, initial: &JsonValue) {
     if shared.state.value(home).is_some() {
         return;
     }
@@ -127,8 +127,34 @@ fn write_initial(shared: &Shared, home: &StatePath, initial: &JsonValue) {
     patch(shared, home, value, None);
 }
 
+/// Journals and applies a core patch removing `home`.
+pub(crate) fn clear(shared: &Shared, home: &StatePath) {
+    if shared.state.value(home).is_none() {
+        return;
+    }
+    let entry = NewEntry::new(
+        Origin::system(),
+        Record::StatePatch(StatePatchRecord {
+            ops: vec![JournalOp::Delete {
+                path: home.clone(),
+                delete: covalence_protocol::True,
+            }],
+            replaces: None,
+            device_ts: None,
+        }),
+    );
+    let journal = &shared.journal;
+    shared.state.mutate(|tree| {
+        if let Err(e) = journal.append(entry) {
+            tracing::error!(path = ?home, "cannot journal a cleared value: {e}");
+            return ((), Default::default());
+        }
+        ((), tree.delete(home))
+    });
+}
+
 /// Journals and applies a core patch at `home`, with reducer metadata.
-fn patch(
+pub(crate) fn patch(
     shared: &Shared,
     home: &StatePath,
     value: covalence_protocol::Value,

@@ -26,14 +26,16 @@ import ActionFlow from "./ActionFlow.vue";
 import ExprInput from "./ExprInput.vue";
 import InstancePanel from "./InstancePanel.vue";
 import OwnedFlows from "./OwnedFlows.vue";
+import CellPanel from "./CellPanel.vue";
 import ParamDefsEditor from "./ParamDefsEditor.vue";
 import SourceInput from "./SourceInput.vue";
 
 /**
  * A custom connection (composition spec §6): an instance of a template,
- * with its params bound, or a template or plain custom connection with params, a
- * state tree of sources, actions that each run a flow it owns, events
- * it re-emits, and the flows it owns.
+ * with its params bound, or a template or plain custom connection with params,
+ * state by dotted path, each value edited in the panel a variable's is,
+ * actions that each run a flow it owns, events it re-emits, and the flows it
+ * owns.
  */
 const props = defineProps<{ id: string }>();
 
@@ -98,6 +100,9 @@ function addAction() {
 function addEvent() {
   draft.value?.events.push(newEventDraft(freshId("event", draft.value.events.map((e) => e.id))));
 }
+const statePanels = ref<InstanceType<typeof CellPanel>[]>([]);
+/** Whether a state value's options or initial value don't parse. */
+const stateBad = computed(() => statePanels.value.some((p) => p.anyBad));
 function addLeaf() {
   draft.value?.state.push(newStateLeaf(freshId("value", draft.value.state.map((l) => l.path))));
 }
@@ -262,8 +267,9 @@ async function detach() {
       <section class="panel">
         <h3>State</h3>
         <p class="muted">
-          Each value is a source, read with <code>params</code> in scope:
-          <code>target(params.switcher).program == params.input</code>.
+          Each value is computed, with <code>params</code> and <code>state</code> in scope
+          (<code>target(params.switcher).program == params.input</code>), or set by the flows it owns, with
+          <code>set</code> on <code>state.&lt;path&gt;</code>.
         </p>
         <ul class="list">
           <li
@@ -292,11 +298,13 @@ async function detach() {
                 class="error"
               >{{ localErrors[`state/${leaf.key}`] }}</small>
             </div>
-            <SourceInput
-              v-model="leaf.source"
-              :label="`State ${leaf.path}`"
-              :problems="at('state', ...leaf.path.split('.'))"
-              top
+            <CellPanel
+              ref="statePanels"
+              v-model="leaf.cell"
+              :id-prefix="`state-${leaf.key}`"
+              writable
+              :blank-reducer="{ use: 'toggle', on: { from: '' } }"
+              :problems="at('state', leaf.path, 'value')"
             />
           </li>
         </ul>
@@ -564,7 +572,10 @@ async function detach() {
       </li>
     </ul>
     <div class="row panel actions-bar">
-      <button type="submit">
+      <button
+        type="submit"
+        :disabled="stateBad"
+      >
         {{ isNew ? "Create" : "Save" }}
       </button>
       <button

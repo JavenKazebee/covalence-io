@@ -205,6 +205,17 @@ pub struct Place {
     /// An owned flow's owner, whose controls its `{controls}` sources name
     /// exactly: for the component that owns it, not its instances.
     pub owner: Option<crate::surface::ComponentId>,
+    /// `state` in its expressions, and what `set` writes as `state.<path>`:
+    /// its owner's home and writable paths (composition spec §6.1).
+    pub state: Option<OwnState>,
+}
+
+/// An owner's declared state, as a flow it owns sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnState {
+    pub home: StatePath,
+    /// The paths below `home` that its flows may set.
+    pub writable: Arc<std::collections::BTreeSet<String>>,
 }
 
 impl Place {
@@ -223,11 +234,16 @@ impl Place {
             home,
             instance: None,
             owner: None,
+            state: None,
         }
     }
 
     fn named(&self) -> Vec<(String, StatePath)> {
-        vec![("params".to_owned(), self.params.clone())]
+        let mut out = vec![("params".to_owned(), self.params.clone())];
+        if let Some(s) = &self.state {
+            out.push(("state".to_owned(), s.home.clone()));
+        }
+        out
     }
 }
 
@@ -246,6 +262,9 @@ pub struct Owner {
     /// For a child (composition spec §8): each of its controls, to the shown
     /// component's, which its `{controls}` sources are mapped onto.
     pub controls: Option<BTreeMap<String, String>>,
+    /// The writable state its flows set, for an owner that declares state
+    /// (composition spec §6.1).
+    pub writable: Option<Arc<std::collections::BTreeSet<String>>>,
 }
 
 impl Owner {
@@ -257,6 +276,7 @@ impl Owner {
             home: component.home(),
             chain: component.chain(),
             controls: None,
+            writable: None,
         }
     }
 
@@ -268,6 +288,7 @@ impl Owner {
             home: c.home(),
             chain: c.chain(),
             controls: None,
+            writable: Some(Arc::new(c.writable())),
         }
     }
 
@@ -278,6 +299,7 @@ impl Owner {
             home: part.home.clone(),
             chain: part.chain.clone(),
             controls: Some(part.controls.clone()),
+            writable: None,
         }
     }
 }
@@ -2146,6 +2168,10 @@ impl Inner {
                 params: owner.home.key("params"),
                 instance: (!owner.chain.is_empty()).then(|| owner.chain.clone()),
                 owner: Some(owner.component.clone()),
+                state: owner.writable.as_ref().map(|w| OwnState {
+                    home: owner.home.clone(),
+                    writable: w.clone(),
+                }),
             };
             self.put_slot(placement.for_owner(owner), place);
         }
@@ -3201,14 +3227,38 @@ impl RunTask {
                     None => self.local.remove(name),
                 };
             }
-            SetTarget::Vars => {
-                if read_lock(&self.inner.read_only).contains(name) {
-                    return Ok(Err(RunError::new(
-                        "readOnly",
-                        format!("vars.{name} is computed; only its own value sets it"),
-                    )));
-                }
-                let at = StatePath::new(VARS_ROOT, vec![PathSegment::Key(name.to_owned())]);
+            SetTarget::Vars | SetTarget::State => {
+                let at = match target {
+                    SetTarget::State => {
+                        // Only the flows its owner owns, and only its
+                        // writable leaves (composition spec §6.1).
+                        let Some(own) = &self.place.state else {
+                            return Ok(Err(RunError::new(
+                                "notInScope",
+                                "`state` is its owner's, and this flow has no owner with state",
+                            )));
+                        };
+                        if !own.writable.contains(name) {
+                            return Ok(Err(RunError::new(
+                                "readOnly",
+                                format!("state.{name} isn't a value this flow's owner lets it set"),
+                            )));
+                        }
+                        let mut at = own.home.clone();
+                        at.path
+                            .extend(name.split('.').map(|k| PathSegment::Key(k.to_owned())));
+                        at
+                    }
+                    _ => {
+                        if read_lock(&self.inner.read_only).contains(name) {
+                            return Ok(Err(RunError::new(
+                                "readOnly",
+                                format!("vars.{name} is computed; only its own value sets it"),
+                            )));
+                        }
+                        StatePath::new(VARS_ROOT, vec![PathSegment::Key(name.to_owned())])
+                    }
+                };
                 let op = match &value {
                     Some(v) => JournalOp::Set {
                         path: at.clone(),

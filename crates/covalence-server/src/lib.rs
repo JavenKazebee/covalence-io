@@ -337,6 +337,9 @@ pub struct App {
     transforms: RwLock<BTreeMap<String, covalence_core::project_transform::ProjectTransform>>,
     /// The connections each custom connection last ran as: itself, or its items.
     connection_ids_of: RwLock<BTreeMap<String, Vec<String>>>,
+    /// Each custom connection's writable state paths, by connection ID, as
+    /// last given values (composition spec §6.1).
+    writable_of: RwLock<BTreeMap<String, BTreeSet<String>>>,
 }
 
 impl App {
@@ -446,6 +449,15 @@ impl App {
                 None,
             );
         }
+        let writable_of: BTreeMap<String, BTreeSet<String>> = custom_connections
+            .values()
+            .flat_map(|c| c.connections())
+            .map(|conn| {
+                let paths =
+                    custom_connections::sync_writable(core.shared(), &conn, &BTreeSet::new());
+                (conn.id.clone(), paths)
+            })
+            .collect();
         variables::restore(core.shared(), &store, &variables);
         for var in variables.values() {
             if let Some(cell) = var.cell() {
@@ -586,6 +598,7 @@ impl App {
                         })
                         .collect(),
                 ),
+                writable_of: RwLock::new(writable_of),
                 custom_connections: RwLock::new(custom_connections),
                 transforms: RwLock::new(project_transforms),
                 shown_before: Mutex::new(shown_before),

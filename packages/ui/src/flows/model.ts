@@ -120,7 +120,7 @@ export interface WaitUntilStep extends StepCommon {
 
 export interface SetStep extends StepCommon {
   kind: "set";
-  /** `local.<name>` or `vars.<name>`. */
+  /** `local.<name>`, `vars.<name>`, or in a flow a custom connection owns, `state.<path>`. */
   path: string;
   value: Expr;
 }
@@ -497,6 +497,11 @@ export interface StepContext {
   position: readonly string[];
   /** The flow's declared outputs, which a `stop` step hands back. */
   outputs: Record<string, JsonSchema>;
+  /**
+   * For a flow a custom connection owns: its writable state paths, which a
+   * `set` step writes as `state.<path>` (composition spec §6.1).
+   */
+  state?: string[];
 }
 
 /** Every step in a list and the branches inside it, in run order. */

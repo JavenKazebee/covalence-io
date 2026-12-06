@@ -389,6 +389,7 @@ fn owner(slug: &str) -> Owner {
         home: StatePath::new("component", vec![PathSegment::Key(slug.into())]),
         chain: Vec::new(),
         controls: None,
+        writable: None,
     }
 }
 

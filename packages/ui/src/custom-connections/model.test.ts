@@ -7,8 +7,9 @@ import {
   isPassOn,
   newActionDraft,
   newPassOnDraft,
-  stateLeaves,
-  stateTree,
+  badStatePath,
+  newCustomConnectionDraft,
+  newStateLeaf,
   type CustomConnection,
 } from "./model";
 
@@ -21,8 +22,9 @@ const camera: CustomConnection = {
     input: { type: "integer", required: true },
   },
   state: {
-    tally: { program: { expr: "target(params.switcher).program == params.input" }, preview: { expr: "false" } },
-    label: "Cam",
+    "tally.program": { value: { expr: "target(params.switcher).program == params.input" } },
+    "tally.preview": { value: { expr: "false" }, to: [{ set: { root: "vars", path: ["preview"] } } as never] },
+    mode: { schema: { type: "string" }, initial: "auto" },
   },
   actions: {
     recallPreset: {
@@ -35,14 +37,27 @@ const camera: CustomConnection = {
 };
 
 describe("custom connection state", () => {
-  it("flattens a tree to leaves and back", () => {
-    const leaves = stateLeaves(camera.state);
-    expect(leaves.map((l) => l.path)).toEqual(["tally.program", "tally.preview", "label"]);
-    expect(stateTree(leaves)).toEqual(camera.state);
+  it("is one cell per dotted path, computed or writable", () => {
+    const d = customConnectionToDraft(camera);
+    expect(d.state.map((l) => l.path)).toEqual(["tally.program", "tally.preview", "mode"]);
+    expect(d.state[2]!.cell).toEqual({ schema: { type: "string" }, initial: "auto" });
   });
 
-  it("keeps a plain object literal as {value}", () => {
-    expect(stateTree([{ path: "a", source: { x: 1 } as never }])).toEqual({ a: { value: { x: 1 } } });
+  it("refuses a path that isn't names, starts with what else is at the home, or is inside another leaf", () => {
+    expect(badStatePath("tally.program")).toBeNull();
+    expect(badStatePath("tally..program")).not.toBeNull();
+    expect(badStatePath("Tally")).not.toBeNull();
+    for (const p of ["params.x", "flows", "items.a", "parts"]) expect(badStatePath(p)).not.toBeNull();
+    expect(badStatePath("tally.program", ["tally", "tally.program"])).toMatch(/inside/);
+  });
+
+  it("refuses two values at one path", () => {
+    const d = newCustomConnectionDraft();
+    d.name = "X";
+    d.alias = "x";
+    d.state.push(newStateLeaf("a"), newStateLeaf("a"));
+    const result = customConnectionFromDraft(d, false);
+    expect(result.ok).toBe(false);
   });
 });
 
