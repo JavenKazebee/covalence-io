@@ -37,8 +37,14 @@ use crate::surface::{
     ComponentId, ControlDef, Draw, OutputCap, OutputCapKind, SurfaceId, requested_level_path,
 };
 
-/// An `expr` binding's time limit (bindings spec §9.2).
-pub const EXPR_TIME: Duration = Duration::from_millis(10);
+/// An `expr` binding's time limit (bindings spec §9.2). An unoptimised build
+/// spends more than that building a context, so it gets the turn thread's
+/// longer limit (state spec §7.3).
+pub const EXPR_TIME: Duration = if cfg!(debug_assertions) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_millis(10)
+};
 
 /// The last error of each binding property, by binding ID and the
 /// property's name (`label`, `gestures.longAfter`): what the editor shows.

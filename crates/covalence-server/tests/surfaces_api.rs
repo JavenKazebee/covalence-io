@@ -2285,6 +2285,20 @@ async fn a_child_with_for_each_puts_a_key_per_item() {
     set_cams(&server, &["Cam A", "Cam B"]).await;
     let item =
         |cam: &str, rest: &str| format!("component.cameras.parts.cams.items[\"{cam}\"].{rest}");
+    // An item's key helper is there while the deck shows it, which is when
+    // a press on its key reaches it.
+    let shown = |cam: &str, on: bool| {
+        let latched = item(cam, "controls.key.latched");
+        let server = &server;
+        async move {
+            let what = format!("{latched} to be shown: {on}");
+            server
+                .eventually(WAIT, &what, || async {
+                    (server.value(&latched).await.is_some() == on).then_some(())
+                })
+                .await
+        }
+    };
     for cam in ["Cam A", "Cam B"] {
         let path = item(cam, "params.camera");
         server
@@ -2292,10 +2306,7 @@ async fn a_child_with_for_each_puts_a_key_per_item() {
                 (server.value(&path).await == Some(json!(cam))).then_some(())
             })
             .await;
-        let latched = item(cam, "controls.key.latched");
-        server
-            .eventually(WAIT, &latched, || server.value(&latched))
-            .await;
+        shown(cam, true).await;
     }
     press_for(&server, &mut ws, "k1", "Cam B", 1.0).await;
     server
@@ -2310,6 +2321,7 @@ async fn a_child_with_for_each_puts_a_key_per_item() {
     set_cams(&server, &["Cam A", "Cam B", "Cam C", "Cam D", "Cam E"]).await;
     let e = item("Cam E", "params.camera");
     server.eventually(WAIT, &e, || server.value(&e)).await;
+    shown("Cam C", true).await;
     press_for(&server, &mut ws, "k2", "Cam C", 2.0).await;
     let scroll = create(
         &server,
@@ -2331,6 +2343,8 @@ async fn a_child_with_for_each_puts_a_key_per_item() {
         Some(json!(2)),
         "kept within the items"
     );
+    shown("Cam E", true).await;
+    shown("Cam A", false).await;
     press_for(&server, &mut ws, "k2", "Cam E", 3.0).await;
     press_for(&server, &mut ws, "k0", "Cam C", 4.0).await;
 
@@ -2341,6 +2355,7 @@ async fn a_child_with_for_each_puts_a_key_per_item() {
             server.value(&e).await.is_none().then_some(())
         })
         .await;
+    shown("Cam A", true).await;
     press_for(&server, &mut ws, "k1", "Cam B", 5.0).await;
     let journal = server
         .get(&format!(

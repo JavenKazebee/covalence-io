@@ -17,7 +17,7 @@ use serde_json::{Map, Value as Json, json};
 use crate::expr::{ExprCode, ExprError, Limits, QuickJs};
 
 /// A definition's time limit per call: the bindings' (dataflow §4.4).
-pub const CALL_TIME: Duration = Duration::from_millis(10);
+pub const CALL_TIME: Duration = crate::binding::worker::EXPR_TIME;
 
 /// The limit for loading the built-in definitions, once, at startup. They're
 /// trusted, and a busy machine mustn't stop the core starting by making a

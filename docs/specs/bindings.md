@@ -129,7 +129,7 @@ The shapes above, with these rules, which the native evaluator and the compiled 
 
 ## 3. Evaluation
 
-- **Bindings are evaluated in the core.** `expr` bindings use QuickJS, the same engine as flows, on a thread of their own. `value`, `template`, `rules` and `map` are evaluated natively, with the same results as their compiled expressions ([§9.2](#92-the-structured-kinds-are-evaluated-natively)). `expr` bindings have a 10 ms time limit.
+- **Bindings are evaluated in the core.** `expr` bindings use QuickJS, the same engine as flows, on a thread of their own. `value`, `template`, `rules` and `map` are evaluated natively, with the same results as their compiled expressions ([§9.2](#92-the-structured-kinds-are-evaluated-natively)). `expr` bindings have a 10 ms time limit (50 ms in debug builds, where building a QuickJS context alone can take longer).
 - **Dependencies are tracked at run time** ([flows §11.2](flows.md#112-expressions-and-scripts-one-language-sandboxed-by-where-code-runs)). Each evaluation records the paths it reads, and the binding re-evaluates when any of them change. A binding that reads `vars.selectedCam` moves to the new camera's paths as soon as the variable changes.
 - **Once per scheduler turn,** after patches are coalesced, so a binding never shows a half-applied turn.
 - **Only bindings in visible components are evaluated:** a shown component that controls at least one control on an attached surface, and its children. **(M8)** Armed components, whose `when` reads input state, are evaluated too, so they can be drawn the moment they take over (surfaces §5.2). One that comes into view is evaluated in full before it's drawn.
