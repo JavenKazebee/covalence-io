@@ -33,6 +33,7 @@ Every item is shown end to end in `crates/covalence-server/tests/composition_acc
 - Batches are saved all or nothing, but not as one `batch` op with base revisions, one timeline entry and one undo. That needs the project op log ([state spec §2.3](../specs/state-and-event-log.md)), which isn't built.
 - Lists inside a shown instance's items, and owned flow instances, aren't built ([composition spec](../specs/composition.md), Markers).
 - A plugin component's inline owned flows aren't built ([plugin protocol §4](../specs/plugin-protocol.md)).
+- A run doesn't record its flow's revision in `run.started`, old revisions aren't kept while a run uses them, and saving a flow with active runs doesn't offer `cancelRuns` ([state spec §7.6](../specs/state-and-event-log.md#76-editing-a-running-show)).
 
 ## Out of scope
 

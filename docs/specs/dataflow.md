@@ -19,7 +19,7 @@ This spec defines the small set of primitives that everything reactive in Covale
 
 Shapes use TypeScript notation. The source of truth is the Rust types in `covalence-core` ([overview: project entities](overview.md#project-entities-are-rust-types)).
 
-**Markers.** **(M6)**, **(M8)** and **(M9)** name the milestone that implements a rule: [M6](../milestones/m6-primitives.md), [M8](../milestones/m8-dataflow.md), [M9](../milestones/m9-composition.md). **(Later)** has no milestone yet.
+**Markers.** **(M6)** and **(M8)** name the milestone that implements a rule: [M6](../milestones/m6-primitives.md), [M8](../milestones/m8-dataflow.md). [M9](../milestones/m9-composition.md)'s rules are unmarked, as built, and what it left is marked **Not built**. **(Later)** has no milestone yet.
 
 ---
 
@@ -38,8 +38,8 @@ type Source<T> =
 type Ref =
   | { conn: string; path: Path }              // a connection's state, ID form (state spec §1.1)
   | { target: Source<Target>; path: Path }    // through a target (plugin protocol spec §13.9)
-  | { root: "vars" | "sys" | "surface" | "component" | "flow"; path: Path }   // (M9) `component` was `layer`
-  | { scope: string; path: Path };            // (M9) a scope name (§8): params, item, self
+  | { root: "vars" | "sys" | "surface" | "component" | "flow"; path: Path }   // `component` was `layer`
+  | { scope: string; path: Path };            // a scope name (§8): params, item, self
 
 type Expr = string;
 type Path = PathSegment[];                    // plugin protocol spec §13.3
@@ -92,7 +92,7 @@ type Selector<Id> =
 | Domain | `Id` | Extra forms | Universe for `not` |
 |---|---|---|---|
 | **Controls** | a control ID | `{region: Rect}`, `{near: "left" \| "right" \| "above" \| "below", of: string}`, `{has: {inputs?, outputs?}}` | the controls of the component or surface it's on |
-| **Targets** | `Target` (`{conn}`; a string is a connection ID) | `{plugin: string}`, `{template: string}` (M9) | every connection |
+| **Targets** | `Target` (`{conn}`; a string is a connection ID) | `{plugin: string}`, `{template: string}` | every connection |
 | **Paths** | `Ref` | `{match: PathPattern}` | none: `not` only inside `all` |
 | **Entities** | an entity ID | `{tag: string}` (Later) | every entity of the type |
 
@@ -115,7 +115,7 @@ Every event happens **at a node in the state tree** and has a **name**. The text
 | A control's input | the control | `surface.deck.controls.k3:press`, `surface.mixer.controls.dial1:turn` |
 | A transform's (M8) | its cell (§5) | `vars.armed:on`, `component.cams.controls.dial1.camera:select` |
 | A flow's | the flow | `flow.preService:started`, `flow.preService:finished`, `flow.preService:failed` |
-| A composite's (M9) | the composite's root | `camA:tallyChanged` |
+| A composite's | the composite's root | `camA:tallyChanged` |
 | The core's | `sys` | `sys:startup` with `{reason: boot \| failover}` |
 
 - **Events are journaled as one kind,** `event` ([state spec §2.2](state-and-event-log.md)), with the node's path in ID form, the name, the payload and its context: `surface`, `component`, `control` and `item` for control input; `conn` for a target's. `input.event` is folded into it.
@@ -137,11 +137,11 @@ type EventSource =
   | { target: Selector<Target> }                              // connections, items, plugins, composite templates
   | { component: string; controls?: Selector<ControlId> }     // a component's controls, wherever it's shown or used, per surface (M8: `layer`)
   | { surface: string; controls?: Selector<ControlId> }       // whatever component controls them
-  | { controls: Selector<ControlId> };                        // (M9) in a flow a component owns: its controls
+  | { controls: Selector<ControlId> };                        // in a flow a component owns: its controls
 ```
 
 - **Every form reduces to a path pattern and a context filter.** `{component: C, controls: [k0]}` is `{path: {match: "surface.*.controls.*"}}` where `C` is the event's `component` or in its `instance` chain, on C's control `k0`. `{target: {template: T}}` is the roots of every instance of `T` and their items. The matcher indexes them, so a trigger costs nothing until its events happen.
-- **The `trigger` payload is the same for every event:** `{path, event, payload, captures?, source?, surface?, component?, control?, item?, index?, instance?}`. `source` is the target, for target events. `captures` are the pattern's matches. **(M9)** `instance` is the chain of instances the event came from ([composition §5](composition.md)).
+- **The `trigger` payload is the same for every event:** `{path, event, payload, captures?, source?, surface?, component?, control?, item?, index?, instance?}`. `source` is the target, for target events. `captures` are the pattern's matches. `instance` is the chain of instances the event came from ([composition §5](composition.md)).
 - **A `component` source matches per surface,** on whichever surfaces that component had the control when the input arrived, as `control` triggers did (surfaces §7).
 
 ---
@@ -209,9 +209,9 @@ interface ReducerOptions {
 - **`pickup`** (`absolute` only) ignores input until it crosses the followed value.
 - These are the rules [surfaces §11.2](surfaces.md#112-surfaces-are-two-way-devices-and-control-input-is-state) gave helpers, unchanged.
 
-### 4.4 Transform definitions (M8; others' in M9)
+### 4.4 Transform definitions (M8)
 
-Every transform has a **definition**: a pure JavaScript module run in the core's sandbox ([flows §11.2](flows.md#112-expressions-and-scripts-one-language-sandboxed-by-where-code-runs)). The built-in transforms are defined this way first ([§10.3](#103-sources-transforms-and-sinks-helpers-are-transforms)), and plugins and projects add their own with the same format (M9).
+Every transform has a **definition**: a pure JavaScript module run in the core's sandbox ([flows §11.2](flows.md#112-expressions-and-scripts-one-language-sandboxed-by-where-code-runs)). The built-in transforms are defined this way first ([§10.3](#103-sources-transforms-and-sinks-helpers-are-transforms)), and plugins and projects add their own with the same format.
 
 ```js
 export default defineTransform({
@@ -235,8 +235,8 @@ export default defineTransform({
 - **Pure functions only.** No host API, no clock (`now` is passed in), no randomness, no state between calls except what `step` returns. The core keeps the state. A step can return `wakeAt` (ms, scheduler time) to be stepped again with `event: undefined`.
 - **Limits:** the bindings' 10 ms per call and the expression memory limit. A failing step keeps the previous state and value and is reported like a binding error.
 - **Native implementations are allowed** for speed, if a conformance suite runs the definition and the native code over the same inputs and requires equal states, values and events. The definition is the specification.
-- **Names.** Built-ins are bare (`toggle`). **(M9)** A plugin's are `<plugin id>/<id>` (`io.covalence.streamdeck/ringLevel`), and a project's are `project/<slug>`. A breaking change is a new `version`, and a saved `use` may name one (`toggle@1`).
-- **(M9) Plugins' and the project's** definitions are checked as they load: the module describes itself, `result`, each option and each event is a schema, and it's a reducer. A stateless one isn't supported yet. They have no native implementation, so the core steps them in the sandbox. A project's is the `transform` entity, `{id, name, slug, source}`, at `/transforms`: saving one that doesn't load is `invalid` at `source`, and one that's used can't be deleted (`409`). The project's and plugins' definitions load at startup before anything that names them; a cell whose definition isn't loaded keeps its value.
+- **Names.** Built-ins are bare (`toggle`). A plugin's are `<plugin id>/<id>` (`io.covalence.streamdeck/ringLevel`), and a project's are `project/<slug>`. A breaking change is a new `version`, and a saved `use` may name one (`toggle@1`).
+- **Plugins' and the project's** definitions are checked as they load: the module describes itself, `result`, each option and each event is a schema, and it's a reducer. A stateless one isn't supported yet. They have no native implementation, so the core steps them in the sandbox. A project's is the `transform` entity, `{id, name, slug, source}`, at `/transforms`: saving one that doesn't load is `invalid` at `source`, and one that's used can't be deleted (`409`). The project's and plugins' definitions load at startup before anything that names them; a cell whose definition isn't loaded keeps its value.
 - **The test bench.** `POST /transforms/test` runs a definition that isn't saved, `{source, options?, steps}`, each step `{event?, input?, follow?, now?}` as in the conformance suites, and answers `{definition, trace, error?}`: what the module says about itself, the state, value, events and `wakeAt` after `init` and after each step, and where it stopped, `"source"`, `"init"` or a step's index. The transform editor runs it as the module, options or steps change ([§10.5](#105-the-test-bench-runs-in-the-core)).
 
 ---
@@ -249,7 +249,7 @@ A **cell** is a source with a home in the state tree. It's how a computed or acc
 |---|---|---|
 | A variable (§6) | `vars.<slug>` | the `variable` entity's `value` |
 | A control's helper | `<component's home>.controls.<id>.<name>`, or with `scope: "surface"`, `surface.<slug>.controls.<id>.helpers.<name>` | a control binding's `helpers` (bindings §5) |
-| A composite's state (M9) | `<alias>.<path>`, or per item `<alias>.items[<key>].<path>` | the composite's `state` (composition §6) |
+| A composite's state | `<alias>.<path>`, or per item `<alias>.items[<key>].<path>` | the composite's `state` (composition §6) |
 
 ```ts
 interface Cell {                      // a declared cell's own fields
@@ -355,7 +355,7 @@ type Sink =
 
 ---
 
-## 8. Scope (M9 for `params`, `self` beyond `show` fields, and `forEach`)
+## 8. Scope
 
 What an expression or `{scope}` ref can name depends on where it's evaluated. **Nothing is inherited implicitly:** a container that needs a value from around it declares a parameter, and whoever places it binds that parameter, the way a function takes arguments.
 
@@ -420,7 +420,7 @@ Why dataflow has these primitives, and what was rejected. Keep these notes when 
   - *Composite state leaves as `Cell`s:* nothing needs a composite's state to drive a sink yet, and a leaf's `{value}` would collide with a source's `{value}` literal form (§1.1).
 
 ### 10.4 Transforms are sandboxed definitions
-- **Decided:** every transform has a definition (§4.4): a pure JavaScript module (`defineTransform`) with options, result type and events, and `compute` or `init` and `step`, run in the core's QuickJS under the bindings' limits, with time passed in and no host API. The built-ins are written this way first, so the definition is the specification; a native implementation is allowed when the conformance suite shows the same states, values and events. Plugins ship transforms in their manifest and projects define their own (M9). They run in the core, so timing, replay and `why` are unaffected.
+- **Decided:** every transform has a definition (§4.4): a pure JavaScript module (`defineTransform`) with options, result type and events, and `compute` or `init` and `step`, run in the core's QuickJS under the bindings' limits, with time passed in and no host API. The built-ins are written this way first, so the definition is the specification; a native implementation is allowed when the conformance suite shows the same states, values and events. Plugins ship transforms in their manifest and projects define their own. They run in the core, so timing, replay and `why` are unaffected.
 - **Why:** keeping helpers out of plugins protected timing, replay and `why`, but meant every new curve or accumulator needed a core release. Running plugin-shipped definitions in the core's sandbox keeps those guarantees.
 - **The definition is the only specification,** stateless built-ins included. Their compiled expressions (§4.1) are what the editor shows and converts from, tested to agree, but they don't define the transform.
 - **Rejected:** plugin-defined helpers in the plugin host; every input would cross IPC, and timing would depend on the host (plugin protocol §13.6).

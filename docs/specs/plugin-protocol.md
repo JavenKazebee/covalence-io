@@ -152,8 +152,8 @@ interface Manifest {
   actions: ActionDef[];
   events: EventDef[];
   state: StateSchema;            // see the state spec §1.2–1.4
-  components?: ComponentDef[];   // (M9) reusable keys, strips and pages: look, helpers, flows, params, children (composition §7)
-  transforms?: string[];         // (M9) transform definition modules, run in the core's sandbox (dataflow §4.4)
+  components?: ComponentDef[];   // reusable keys, strips and pages: look, helpers, flows, params, children (composition §7)
+  transforms?: string[];         // transform definition modules, run in the core's sandbox (dataflow §4.4)
   surfaces?: SurfaceProviderDef; // if the plugin provides surfaces (for example a web panel)
   simulator?: { stateLevel: boolean; protocolLevel: boolean };
 }
@@ -179,8 +179,8 @@ interface EventDef {
 }
 ```
 
-- **(M9) `components`** are content with no code ([§13.6](#136-device-drivers-are-plugins-the-core-performs-hardware-io)): the `Component` shape of [composition §7](composition.md#7-components), with its owned flows inline and IDs namespaced by the plugin. They replace `presets`, which are gone. The core names each `<plugin id>/<id>` (its `slug` defaults to its `id`) and puts it beside the project's components, where it can be a template or a child but isn't stored or edited. **Not built:** owned flows inline.
-- **(M9) `transforms`** are paths to modules in the package, each a `defineTransform` ([dataflow §4.4](dataflow.md)). The core loads them into its own sandbox, never into the plugin host, and names them `<plugin id>/<id>`. A module that fails to load or to pass its declared types is skipped with an error on the plugin; the rest of the plugin is unaffected.
+- **`components`** are content with no code ([§13.6](#136-device-drivers-are-plugins-the-core-performs-hardware-io)): the `Component` shape of [composition §7](composition.md#7-components), with its owned flows inline and IDs namespaced by the plugin. They replace `presets`, which are gone. The core names each `<plugin id>/<id>` (its `slug` defaults to its `id`) and puts it beside the project's components, where it can be a template or a child but isn't stored or edited. **Not built:** owned flows inline.
+- **`transforms`** are paths to modules in the package, each a `defineTransform` ([dataflow §4.4](dataflow.md)). The core loads them into its own sandbox, never into the plugin host, and names them `<plugin id>/<id>`. A module that fails to load or to pass its declared types is skipped with an error on the plugin; the rest of the plugin is unaffected.
 - **They're read when the host has loaded the plugin,** from the package next to its module (a path can't leave it), and kept in the store: at startup the core loads what each plugin shipped last time before any entity that names it, so they run while the host is down or restarting. Only reducers for now; a stateless transform from a plugin is skipped.
 
 ### 4.1 Instance schema updates (host → core, ntf `schema.update`)
@@ -361,7 +361,7 @@ type OutputCap =
 
 - **The SDK has presets** for common controls: `button`, `encoder`, `fader`, `touchstrip`, `lcd` and `led` build the capability lists that M5's `kind` stood for. A device with no physical layout (GPIO pins) still gets an `at`: the SDK places its controls in a row.
 - **Input state, events and gestures are computed in the core,** using the host's `ts` (surfaces §4). Network jitter therefore never turns a double-press into two separate presses. Hosts send what happened, not what it means: a MIDI host normalises its controller's relative encoding into signed detents, and a 14-bit fader into 0 to 1.
-- **A host can't run helpers.** It can `suggest` defaults for a control, such as a jog wheel's acceleration. **(M9)** A plugin can also ship transforms (§4), which the core runs in its own sandbox, never in the host ([dataflow §10.3](dataflow.md#103-sources-transforms-and-sinks-helpers-are-transforms)).
+- **A host can't run helpers.** It can `suggest` defaults for a control, such as a jog wheel's acceleration. A plugin can also ship transforms (§4), which the core runs in its own sandbox, never in the host ([dataflow §10.3](dataflow.md#103-sources-transforms-and-sinks-helpers-are-transforms)).
 - **`echo: true`** **(Later)** marks input the device sent because the core moved it, such as a motor fader reaching its requested position (surfaces §4.4). A host that can't tell leaves it out, and the core decides from timing.
 - **Input that doesn't match a control's capabilities** (a `turn` on a control with no `relative` input) is dropped and logged, rate-limited.
 - **The core renders images** at each `image` output's native size and format, and sends only the outputs that changed. **(M7)** It draws `png`, `jpeg` and `rgb`, turned by `rotation` degrees clockwise; an attach with an image output it can't draw is refused. From the plugin host, `surface.draw`'s `surface` is the connection's own key.
@@ -503,15 +503,15 @@ Why the protocol and the plugin host are the way they are, and what was rejected
 - **Rejected:** requiring host transports for all network I/O.
 
 ### 13.8 What plugins can define
-- **Now:** connections (actions, state, events), surfaces, and content with no code: **(M9)** components and transforms.
+- **Now:** connections (actions, state, events), surfaces, and content with no code: components and transforms.
 - **Later:** time sources, flow templates, and pure functions such as transforms, key widgets and expression libraries. Pure functions run in the core's QuickJS sandbox, not the plugin host, so they fit the render budget (dataflow §4.4).
 - **Never:** flow step kinds, scheduling, gesture rules, helpers or deciding which component controls a control. Cancellation, `why`, replay and timing depend on these being the core's.
 
-### 13.9 Dynamic targets (proposed)
+### 13.9 Dynamic targets
 A show often needs one page that controls *any* camera, with a row of keys to choose which. In Companion each action is fixed to one connection, so users copy the page per camera.
 
-- **A target is a connection,** `{conn}`. A step's target is fixed or a source (dataflow §1) with a **constraint**: a plugin ID (`{plugin: "io.covalence.videohub"}`), or **(M9)** a composite template (composition §6.5). The editor uses it to type-check parameters, and the runtime checks it ([flows §2.1](flows.md#21-leaf-steps)). A target that resolves to nothing or fails the constraint fails the step with `no_target`, and nothing is dispatched. The journal records the resolved connection.
-- **(M9) A target in state and in expressions.** A target can be stored in state (`kind: "target"`, with an optional constraint), in ID form, `{conn}`, so renaming an alias never breaks it; a value of `kind: "target"` that isn't one is refused. In expressions `target(t)` is a read-only view of the connection's state, with `.alias`, `.name`, `.plugin`, `.connected` and `.supports(action)`. `t` is a target, or a connection's ID or alias. These five names shadow state keys of the same name; read those through the alias. A target that isn't set, or names no connection, reads as disconnected, with no state and no actions.
+- **A target is a connection,** `{conn}`. A step's target is fixed or a source (dataflow §1) with a **constraint**: a plugin ID (`{plugin: "io.covalence.videohub"}`), or a composite template (composition §6.5). The editor uses it to type-check parameters, and the runtime checks it ([flows §2.1](flows.md#21-leaf-steps)). A target that resolves to nothing or fails the constraint fails the step with `no_target`, and nothing is dispatched. The journal records the resolved connection.
+- **A target in state and in expressions.** A target can be stored in state (`kind: "target"`, with an optional constraint), in ID form, `{conn}`, so renaming an alias never breaks it; a value of `kind: "target"` that isn't one is refused. In expressions `target(t)` is a read-only view of the connection's state, with `.alias`, `.name`, `.plugin`, `.connected` and `.supports(action)`. `t` is a target, or a connection's ID or alias. These five names shadow state keys of the same name; read those through the alias. A target that isn't set, or names no connection, reads as disconnected, with no state and no actions.
   - **What the core knows of each connection is state,** at `sys.connections.<id>`: `alias`, `name` (the alias, for a plugin's connection), `plugin`, `actions` (the IDs its manifest lists) and `connected` (`true` while its last status was `ok` or `warning`). The core writes it when connections and manifests change and when a connection reports its status, so `target(t)` follows all of it like any other state. `core` is listed too, always connected.
   - **A sink's constraint is checked when it fires** ([dataflow §7](dataflow.md)): a target of another plugin, by `sys.connections`, sends nothing.
 - **What's within a connection is a parameter.** A router's output, one of several cameras behind one controller, or a deck of `core`'s ([core actions §2](core-actions.md)) is chosen by the action's parameters, which can follow state like the target, with `x-choices: {from: "<collection path>"}` for the editor. There are no interfaces: an action belongs to one plugin, and a target is typed by its plugin.

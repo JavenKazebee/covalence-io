@@ -1,6 +1,6 @@
 # Spec: Bindings
 
-- **Status:** Draft v0.3. [M5](../milestones/m5-surfaces-and-bindings.md) implements display bindings (§1–§4) for `label`, `textColor` and `background`, and [M8](../milestones/m8-dataflow.md) `value` ([surfaces §11.4](surfaces.md#114-level-outputs-echoes-gesture-timing-and-per-surface-helpers)). [surfaces §11.2](surfaces.md#112-surfaces-are-two-way-devices-and-control-input-is-state) replaces value mappings with helpers (§5). [dataflow §10.1](dataflow.md#101-one-way-to-give-a-value-one-way-to-pick-things) makes every binding a `Source` and the binding kinds stateless transforms (§2); [dataflow §10.3](dataflow.md#103-sources-transforms-and-sinks-helpers-are-transforms) makes helpers reducers (§5). Its markers follow the [surfaces spec](surfaces.md): **(Now)** is [M5 Phase 5](../milestones/m5-surfaces-and-bindings.md), and implemented; **(M6)**, **(M8)** and **(M9)** are those milestones; **(Later)** has no milestone yet.
+- **Status:** Draft v0.3. [M5](../milestones/m5-surfaces-and-bindings.md) implements display bindings (§1–§4) for `label`, `textColor` and `background`, and [M8](../milestones/m8-dataflow.md) `value` ([surfaces §11.4](surfaces.md#114-level-outputs-echoes-gesture-timing-and-per-surface-helpers)). [surfaces §11.2](surfaces.md#112-surfaces-are-two-way-devices-and-control-input-is-state) replaces value mappings with helpers (§5). [dataflow §10.1](dataflow.md#101-one-way-to-give-a-value-one-way-to-pick-things) makes every binding a `Source` and the binding kinds stateless transforms (§2); [dataflow §10.3](dataflow.md#103-sources-transforms-and-sinks-helpers-are-transforms) makes helpers reducers (§5). Its markers follow the [surfaces spec](surfaces.md): **(Now)** is [M5 Phase 5](../milestones/m5-surfaces-and-bindings.md), and implemented; **(M6)**, **(M8)** and are those milestones; **(Later)** has no milestone yet.
 - **Related:** [dataflow](dataflow.md), [composition](composition.md), [state and event log](state-and-event-log.md), [plugin protocol §8](plugin-protocol.md), [flows](flows.md)
 
 Bindings are where Covalence's **dataflow** ([dataflow spec](dataflow.md)) meets a control. Flows do things in order; bindings keep something continuously in step with state. Every binding is a `Source` and evaluates as a JS expression ([flows §11.2](flows.md#112-expressions-and-scripts-one-language-sandboxed-by-where-code-runs)), but users only write code when they choose to.
@@ -18,7 +18,7 @@ Shapes use TypeScript notation for readability. The real source of truth will be
 ## 1. Display bindings
 
 ```ts
-interface ControlBinding {        // (M9) in a component's `bindings` (composition §7.1); M5–M8: project entity `control_binding`
+interface ControlBinding {        // in a component's `bindings` (composition §7.1)
   id: string;                     // unique in its component; a helper's cell keeps it (dataflow §5.4)
   control: string;                // one of the component's controls (M8: `layer` and its LayerControl ID)
   props: { [prop in ControlProp]?: Source<Value> };   // (M6) was `Binding`, §2
@@ -77,7 +77,7 @@ type Binding =
 type Ref =
   | { conn: string; path: Path }                     // fixed connection, ID form (state spec §1.1)
   | { target: Ref; path: Path }                      // through a target held in state (plugin protocol spec §13.9)
-  | { root: "vars" | "sys" | "surface" | "component" | "flow"; path: Path };   // (M9) `component` replaces `layer`, which replaced `page`
+  | { root: "vars" | "sys" | "surface" | "component" | "flow"; path: Path };   // `component` replaces `layer`, which replaced `page`
 
 type Condition = { path: Ref; op: "==" | "!=" | ">" | ">=" | "<" | "<=" | "truthy" | "falsy"; value?: Value };
 type Format = "auto" | "mmss" | "hhmmss" | "percent" | "fixed1" | "fixed2" | "upper";
@@ -119,7 +119,7 @@ The shapes above, with these rules, which the native evaluator and the compiled 
 - `value` is what the property shows: its result, or its fallback. `error` is why the result wasn't used. `expr` is the compiled expression (§2), with connections by alias. `reads` are text paths.
 - The image is byte for byte what a surface showing the binding would be sent, so the editor shows the real key rather than an imitation.
 - A binding that doesn't parse is `422 {errors}`, as on save. Validation (unknown controls, duplicate controls) is left to saving.
-- **Validation** (errors block saving): the control is one of its component's (`unknownControl`), no other binding has the control (`duplicateControl`), connections exist (`unknownConnection`), `expr` compiles (`exprSyntax`), and every literal fits its property (`badValue`): `rules` values and `else`, `map` lists, fallbacks, a `template` only on a label, a `map` range only on a label, and two different `from` numbers. **(Now)** Each bound property's output must be declared for the control (`noOutput`, §1). **(M9)** A control covered by a child can't also have a binding (`duplicateControl`, composition §7.1).
+- **Validation** (errors block saving): the control is one of its component's (`unknownControl`), no other binding has the control (`duplicateControl`), connections exist (`unknownConnection`), `expr` compiles (`exprSyntax`), and every literal fits its property (`badValue`): `rules` values and `else`, `map` lists, fallbacks, a `template` only on a label, a `map` range only on a label, and two different `from` numbers. **(Now)** Each bound property's output must be declared for the control (`noOutput`, §1). A control covered by a child can't also have a binding (`duplicateControl`, composition §7.1).
 - `showStale: false` isn't supported yet.
 
 - **Converting to `expr` is one-way.** The editor shows the compiled expression as the starting point. Going back is only offered if the expression hasn't been edited.
@@ -189,15 +189,15 @@ interface Helper extends Cell {                 // dataflow §5: value, to?, jou
 
 ---
 
-## 6. Parameters and templates (M9)
+## 6. Parameters and templates
 
 - **A component can declare parameters:** `params: { camera: { kind: "target", constraint: { template: "<Camera's ID>" } } }`. Their values live at `<home>.params.<name>`, and the component's own bindings, helpers, children's params and owned flows read them as `params.<name>` (dataflow §8). Nothing reads them implicitly from a container or from a free-standing flow ([composition §11.1](composition.md#111-reuse-is-by-parameters-never-by-copying-or-overriding), [composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)).
-- **One page, a selector row.** A page's `camera` parameter defaults to `{ref: vars.selectedCam}`, and buttons at the top set that variable. Every binding, child and action on the page that uses `params.camera` follows the selection. This is the main "control any camera" layout. Cameras from one plugin can be constrained by plugin instead; cameras from several meet in a composite template ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)).
+- **One page, a selector row.** A page's `camera` parameter defaults to `{ref: vars.selectedCam}`, and buttons at the top set that variable. Every binding, child and action on the page that uses `params.camera` follows the selection. This is the main "control any camera" layout. Cameras from one plugin can be constrained by plugin instead; cameras from several meet in a composite template ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)).
 - **Or instances.** "Create from template" makes an **instance** ([composition §1](composition.md)), and one shown instance with `forEach: {targets: {template: "<Camera's ID>"}}` makes a page per camera, including cameras added during the show ([composition §4](composition.md)). Instances follow their template: there are no copies to drift. To spread a list over the controls of one page, a child with `forEach` does it instead ([composition §8.2](composition.md#82-one-child-per-item)).
 
 ---
 
-## 7. Plugin presets become components (M9)
+## 7. Plugin presets became components
 
 Manifest `presets` ([plugin protocol §4](plugin-protocol.md#4-manifest)) become **components** ([composition §7](composition.md#7-components)): a reusable key or strip with its look, helpers, flows and parameters, such as "tally key" or "record toggle". A component whose `camera` param is constrained to a composite template works for every camera of that template, so placing "tally of the selected camera" needs no typing.
 

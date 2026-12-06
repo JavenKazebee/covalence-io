@@ -58,7 +58,7 @@ These are the user-facing terms. Product and component names use the chemistry t
 | **Composite** | A connection users build from other connections' state, events and actions, and flows: "Camera A". A composite template is also how devices from different plugins are controlled as one kind ([composition §11.4](composition.md#114-composite-connections)). |
 | **Manifest** | What a plugin declares: config, permissions, actions, events, state schema, presets. |
 | **Action** | Something a connection can do, with typed parameters (`videohub.route`). |
-| **Target** | What an action acts on: a connection, optionally narrowed to one item it controls. Fixed, or chosen at run time ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)). |
+| **Target** | What an action acts on: a connection, optionally narrowed to one item it controls. Fixed, or chosen at run time ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)). |
 | **Event** | Something that happened at a moment in time, at a node in the state tree (`pp:timerEnded`, `surface.deck.controls.k3:press`) ([dataflow §10.2](dataflow.md#102-events-are-addressed-by-state-path)). |
 | **State** | Typed values that persist over time, held in one tree (`pp.timers.countdown.remaining`). |
 | **Variable** | User-defined state (`vars.serviceStarted`): written by flows, or computed from a source. |

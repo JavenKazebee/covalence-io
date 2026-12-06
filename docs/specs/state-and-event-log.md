@@ -2,7 +2,7 @@
 
 - **Status:** Draft v0.3
 - **Related:** [plugin protocol](plugin-protocol.md), [dataflow](dataflow.md)
-- **Markers:** **(M6)**, **(M8)** and **(M9)** name the milestone that implements a rule, as in the [dataflow spec](dataflow.md).
+- **Markers:** **(M6)** and **(M8)** name the milestone that implements a rule, as in the [dataflow spec](dataflow.md).
 
 Redundancy, multi-user editing, undo, history, the timeline and replay are all built on this spec. Get it right before writing engine code.
 
@@ -22,9 +22,9 @@ All live values in the system share one namespace.
 |---|---|---|
 | `<alias>` | A connection, named by its user-chosen alias | `pp.timers.countdown.remaining` |
 | `vars` | User variables: writable, or **(M8)** computed and accumulated cells ([dataflow §6](dataflow.md)) | `vars.serviceStarted` |
-| `sys` | The core | `sys.time.now`, `sys.node.role`, `sys.timecode.frames`; **(M9)** `sys.connections.<id>`, what `target(t)` reads of each connection ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)) |
+| `sys` | The core | `sys.time.now`, `sys.node.role`, `sys.timecode.frames`; `sys.connections.<id>`, what `target(t)` reads of each connection ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)) |
 | `surface` | Surfaces, their navigation and their controls' input state | `surface.fohDeck.current.main`, `surface.fohDeck.controls.k0.pressed` |
-| `component` | Per-component state: parameters, helper values, children and owned flows' status. **(M9)** Replaces the `layer` root, which replaced M5's `page` | `component.cameraA.controls.dial1.position` |
+| `component` | Per-component state: parameters, helper values, children and owned flows' status. Replaces the `layer` root, which replaced M5's `page` | `component.cameraA.controls.dial1.position` |
 | `flow` | Flow and run status | `flow.preService.running`, `flow.preService.lastRun.status` |
 
 - **Segments** match `[A-Za-z_][A-Za-z0-9_]*`. Collection keys that aren't valid identifiers use bracket syntax: `vh.outputs["SDI 4"].source`.
@@ -48,7 +48,7 @@ type Value =
 
 The **state schema** (declared by the plugin manifest, or by the user for variables) adds meaning to the plain types:
 - `unit`: `ms`, `s`, `dB`, `%`, `Hz`, `K`, `fps`
-- `kind`: `duration`, `timestamp`, `color`, `enum` (with labels), `percent`, `id`, `target` (a connection, with an optional constraint: a plugin or a composite template; proposed in [plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed))
+- `kind`: `duration`, `timestamp`, `color`, `enum` (with labels), `percent`, `id`, `target` (a connection, with an optional constraint: a plugin or a composite template; proposed in [plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets))
 - `range`, `step`
 - `readOnly`
 - `description`
@@ -146,7 +146,7 @@ interface Entry {
   cause?: bigint;       // seq of the entry that directly caused this one (same log)
   inputCause?: bigint;  // (M8) when `cause` is a derived entry: the nearest input entry among its causes (§2.4)
   run?: string;         // flow run ID this entry belongs to
-  instance?: InstanceChain;   // (M9) the instances it was made inside, outermost first (composition §5)
+  instance?: InstanceChain;   // the instances it was made inside, outermost first (composition §5)
   kind: string;         // see the tables below
   data: unknown;        // kind-specific payload
 }
@@ -167,21 +167,21 @@ Ordering is defined **only** by `seq` within a log. `ts` is for display.
 |---|---|---|
 | `input.raw` | `{surface, control, kind: down\|up\|turn\|touch\|value, value?, deviceTs}` | **(M5)** `surface` is the entity ID. `deviceTs` is the host's clock: the browser's, or the Orbital's if remote. **(Now)** Replaced by a `state.patch` on the control's input state |
 | `input.gesture` | `{surface, page?, control, gesture: press\|release\|double\|long\|hold\|turn, delta?}` | **(M5)** `page` is the page ID shown when the input arrived. `cause` → the `input.raw` entry. **(Now)** Replaced by `input.event` |
-| `input.event` | `{surface, layer?, control, event, delta?, value?, echo?, item?}` | **(Now)** An event derived from a control's input state ([surfaces spec §4.2](surfaces.md)). `layer` is the layer that controlled the control, absent if none did (**(M9)** `component`, plus `instance`). `cause` → the input's `state.patch`, or for a timed `long` or `hold`, the `down`'s. **(M9)** `item` is `{item, index, key}` of the `forEach` child's item whose control it is ([composition §8.2](composition.md#82-one-child-per-item)), which a flow's `trigger` spreads into `item`, `index` and `key`. **(M6)** Folded into `event` |
-| `event` | `{source, event, payload}` | From a plugin, the core or a script. From a plugin action: `cause` → the `action.requested` entry. **(M6)** `{path, event, payload?, conn?, surface?, layer?, control?, item?, echo?}` (**(M9)** `component` for `layer`, and `instance`): `path` is the node it happened at, in ID form ([dataflow §3](dataflow.md)); the other fields are context. Control input events, helper events, flow events and `sys:startup` are all `event` entries |
+| `input.event` | `{surface, layer?, control, event, delta?, value?, echo?, item?}` | **(Now)** An event derived from a control's input state ([surfaces spec §4.2](surfaces.md)). `layer` is the layer that controlled the control, absent if none did (`component`, plus `instance`). `cause` → the input's `state.patch`, or for a timed `long` or `hold`, the `down`'s. `item` is `{item, index, key}` of the `forEach` child's item whose control it is ([composition §8.2](composition.md#82-one-child-per-item)), which a flow's `trigger` spreads into `item`, `index` and `key`. **(M6)** Folded into `event` |
+| `event` | `{source, event, payload}` | From a plugin, the core or a script. From a plugin action: `cause` → the `action.requested` entry. **(M6)** `{path, event, payload?, conn?, surface?, layer?, control?, item?, echo?}` (`component` for `layer`, and `instance`): `path` is the node it happened at, in ID form ([dataflow §3](dataflow.md)); the other fields are context. Control input events, helper events, flow events and `sys:startup` are all `event` entries |
 | `state.patch` | `{ops: [{path, value} \| {path, delete: true}], deviceTs?}` | Paths stored in ID form. From a plugin action: `cause` → the `action.requested` entry ([plugin protocol](plugin-protocol.md) §6 `call`). **(Now)** From control input: origin the surface, and `deviceTs` the host's clock |
 | `state.quality` | `{subtree, quality}` | Marks a subtree stale or good |
 | `trigger.matched` | `{flow, trigger, blocked?, reason?}` | `cause` → the event, input event or patch. `reason` says why it was blocked ([flow spec](flows.md) §8.5) |
-| `run.started` | `{flow, run, mode, inputs, params?}` | **(M9)** `params`: the owner instance's bound values when the run started, for a run inside an instance ([composition §5](composition.md#5-identity-validation-and-detach)) |
+| `run.started` | `{flow, run, mode, inputs, params?}` | `params`: the owner instance's bound values when the run started, for a run inside an instance ([composition §5](composition.md#5-identity-validation-and-detach)) |
 | `run.step` | `{run, step, status: started\|done\|failed\|skipped, detail?}` | |
 | `run.checkpoint` | `{run, step, locals}` | For `resume` on failover |
 | `run.finished` | `{run, status: ok\|failed\|cancelled\|aborted, error?}` | |
-| `action.requested` | `{call, conn, action, params, deadline?}` | `call` is the idempotency key. `conn` is the resolved connection of a dynamic target ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)) |
+| `action.requested` | `{call, conn, action, params, deadline?}` | `call` is the idempotency key. `conn` is the resolved connection of a dynamic target ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)) |
 | `action.dispatched` | `{call}` | Passed the output gate |
 | `action.suppressed` | `{call, reason: standby\|simulate\|showLock\|permission\|staleTerm}` | |
 | `action.result` | `{call, ok, result?, error?, durationMs}` | |
 | `nondet` | `{run, kind: now\|random, value}` | Recorded so replay is exact |
-| `instance.added`, `instance.removed` | `{instance: InstanceChain}` | **(M9)** A per-item instance created or ended with its list ([composition §4](composition.md)). `cause` → the patch or domain change that changed the list |
+| `instance.added`, `instance.removed` | `{instance: InstanceChain}` | A per-item instance created or ended with its list ([composition §4](composition.md)). `cause` → the patch or domain change that changed the list |
 | `project.applied` | `{op, entity: {type, id}, rev}` | **(M8)** A project op (§2.3) took effect in the running core, in this turn. `op` is its `seq` in the project op log, which a journal `cause` can't name directly. A batch, or an undo of one, that touches several entities is one entry, with `op` the `batch` op (§7.6). What the edit changed in state (a cell reset, a stateless cell's new value, a surface's controls re-resolved) has `cause` → this entry ([dataflow §5.4](dataflow.md)) |
 | `conn.status` | `{conn, status, message?}` | |
 | `node.role` | `{node, role: active\|standby, term}` | |
@@ -195,7 +195,7 @@ Ordering is defined **only** by `seq` within a log. `ts` is for display.
 
 ### 2.3 Project op log
 
-Entities: `connection` (**(M9)** including composites, plugin `core.composite`), `surface`, `surface_group` (Later), **(M9)** `component` (with its bindings and children; it replaces M8's `layer` and `control_binding`, which replaced M5's `page` and `value_mapping`, [composition §7.4](composition.md#74-what-components-replace)), `flow`, `variable` (**(M8)** declared, [dataflow §6](dataflow.md)), **(M9)** `transform` ([dataflow §4.4](dataflow.md)). Composite connections, components and flows can be templates or instances of them ([composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)), `asset`, `user`, `role_assignment`, `setting`, `restore_point`.
+Entities: `connection` (including composites, plugin `core.composite`), `surface`, `surface_group` (Later), `component` (with its bindings and children; it replaces M8's `layer` and `control_binding`, which replaced M5's `page` and `value_mapping`, [composition §7.4](composition.md#74-what-components-replace)), `flow`, `variable` (**(M8)** declared, [dataflow §6](dataflow.md)), `transform` ([dataflow §4.4](dataflow.md)). Composite connections, components and flows can be templates or instances of them ([composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)), `asset`, `user`, `role_assignment`, `setting`, `restore_point`.
 
 ```ts
 interface ProjectOp extends Entry {
@@ -362,8 +362,8 @@ Why the core keeps state and history this way, and what was rejected. Keep these
 ### 7.6 Editing a running show
 People edit during services: a key relabelled, a flow fixed, a camera added between songs. Edits apply live, as they're saved, with one rule per question rather than one per kind of entity:
 - **An edit that spans entities is saved as one batch.** `POST /batch` takes `{ops}`, each `{op: "create", type, body}`, `{op: "update", type, id, body}` or `{op: "delete", type, id}`, where `type` is a surface, a component, a flow or a variable. The core checks the project as it would be after all of them, and saves all of them or none: any problem answers `422 {errors, warnings}`, each path starting `["ops", <index>]`. Otherwise it answers `{results: [{type, id, entity?}], warnings}`. A create may give its entity a ULID of its own as `body.id`, so later ops refer to it. So a change that's only valid together, such as a new required param on a template and its value on every instance, passes where either alone would be `badInstance`. The editor builds the batch: adding a required param asks for its value on each instance and saves the template and its instances together.
-  - **(M9)** Each op carries its base revision; the batch is applied in one turn as one `batch` op; the timeline shows it as one entry ("Ana changed 'Camera' and 3 instances"), and undo reverses it as one. Until then, once the whole batch has passed, its ops are stored and applied one after another, and checks that read the running core rather than the project (a flow's components) see what's applied already, not the rest of the batch.
-- **A run finishes on the version it started with.** It keeps a copy of its flow from when it started, and edits apply from the next run (flows §8.5). **(M9)** It also records its flow's revision in `run.started`, and old revisions are kept while a run uses them. Saving a change to a flow with active runs offers `cancelRuns`.
+  - **Not built:** each op carries its base revision; the batch is applied in one turn as one `batch` op; the timeline shows it as one entry ("Ana changed 'Camera' and 3 instances"), and undo reverses it as one. Until then, once the whole batch has passed, its ops are stored and applied one after another, and checks that read the running core rather than the project (a flow's components) see what's applied already, not the rest of the batch.
+- **A run finishes on the version it started with.** It keeps a copy of its flow from when it started, and edits apply from the next run (flows §8.5). **Not built:** it also records its flow's revision in `run.started`, and old revisions are kept while a run uses them. Saving a change to a flow with active runs offers `cancelRuns`.
 - **State is kept when it still fits**, by entity identity, and **an edit never sends an action**: dataflow §5.4. A reset can leave a device out of step with its cell until the next change; that's the price of edits never acting on the show by themselves. `forEach` instances are matched by key when the `key` expression changes.
 - **Rejected:**
   - *Drafts published as changesets:* edits staged in a draft, rebased onto changes made meanwhile and published together. A batch gives the same all-or-nothing validation without a second copy of the project to keep, merge and explain. Edits that apply as they're saved are what people expect from show-control software.

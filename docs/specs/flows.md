@@ -5,7 +5,7 @@
 
 A flow is the single unit of automation: triggers, optional conditions, and a body of steps. Button action lists, rules and node graphs are all flows. Flows are **control flow only**. Values move through expressions, not edges (§11.1). Keeping something continuously in step with state is dataflow, not a flow ([dataflow spec](dataflow.md)).
 
-**Markers** in §1–§7 follow the [dataflow spec](dataflow.md): **(M6)**, **(M8)** and **(M9)** name the milestone that implements a rule. §8 lists what's implemented.
+**Markers** in §1–§7 follow the [dataflow spec](dataflow.md): **(M6)** and **(M8)** name the milestone that implements a rule. §8 lists what's implemented.
 
 Shapes use TypeScript notation for readability. The real source of truth will be the schema in `protocol/`.
 
@@ -25,13 +25,13 @@ interface Flow {
   concurrency: "parallel" | "queue" | "restart" | "ignore";
   failover: "abort" | "resume" | "restart";       // state spec §7.4
 
-  inputs?: { [name: string]: ParamDef };          // (M9) bound per run: call-flow, API, OSC and composite actions
-  outputs?: { [name: string]: StateSchemaNode };  // (M9) returned by `stop` (§2.3) to a caller
+  inputs?: { [name: string]: ParamDef };          // bound per run: call-flow, API, OSC and composite actions
+  outputs?: { [name: string]: StateSchemaNode };  // returned by `stop` (§2.3) to a caller
 
-  params?: { [name: string]: ParamDef };          // (M9) a template (composition §9); or, with `template`, an instance's bindings
-  template?: string;                              // (M9) an instance of a flow template; it then has no triggers or body of its own
-  forEach?: ForEach;                              // (M9) one instance per item (composition §4)
-  owner?: string;                                 // (M9) a component or composite that owns it (composition §2)
+  params?: { [name: string]: ParamDef };          // a template (composition §9); or, with `template`, an instance's bindings
+  template?: string;                              // an instance of a flow template; it then has no triggers or body of its own
+  forEach?: ForEach;                              // one instance per item (composition §4)
+  owner?: string;                                 // a component or composite that owns it (composition §2)
 
   body: Step[];                       // a sequence
   editor?: EditorMeta;                // view-only metadata (§6); ignored by the runtime
@@ -57,14 +57,14 @@ type Expr = string;                   // JS expression source (§11.2)
 | `schedule` | per [state spec §7.7](state-and-event-log.md#77-time-sources-and-scheduling-proposed) | `{scheduled, fired}` |
 | `call` | none; any flow may call this one | `{caller: {flow, run}}` |
 | `api` / `osc` | `address?` for OSC | `{args}` |
-| `action` **(M9)** | none: a flow its composite owns declares it, and that composite's action names the flow ([composition §6.2](composition.md)) | `{kind: "action", conn, call}`; the action's params are `input`, and `params` are the composite instance's. Only a flow a composite owns may have it |
+| `action` | none: a flow its composite owns declares it, and that composite's action names the flow ([composition §6.2](composition.md)) | `{kind: "action", conn, call}`; the action's params are `input`, and `params` are the composite instance's. Only a flow a composite owns may have it |
 
 - **(M6) One trigger kind for every event** ([dataflow §10.2](dataflow.md#102-events-are-addressed-by-state-path)). Events happen at a node in the state tree and have a name (`pp:timerEnded`, `surface.deck.controls.k3:press`, `flow.preService:finished`, `sys:startup`). `from` picks the nodes with a path selector, a target selector, a component or surface with a control selector. The M5 `control` and the planned `startup` kinds are event triggers now: `{from: {component, controls}, event: "press"}` (M8: `layer`) and `{from: {path: "sys"}, event: "startup"}`.
-- An `event` trigger can listen to many targets instead of one connection. `from: {target: {template: <Camera's ID>}}` fires for every instance of a composite template, and `{target: {plugin: …}}` for every connection of a plugin; `trigger.source` says which ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)).
+- An `event` trigger can listen to many targets instead of one connection. `from: {target: {template: <Camera's ID>}}` fires for every instance of a composite template, and `{target: {plugin: …}}` for every connection of a plugin; `trigger.source` says which ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)).
 - `state` triggers are edge-triggered. Their dependencies are tracked at run time, like bindings. **(M6)** `when` can be a structured source (`{use: "compare", …}`), as well as an expression string.
 - **A control's input is state, and its events are derived from that state** ([surfaces §11.2](surfaces.md#112-surfaces-are-two-way-devices-and-control-input-is-state), [surfaces spec §4](surfaces.md)). An event trigger is the quick way in for them: a press, a double, a turn. A component source matches per surface, on whichever surfaces that component has the control.
 - **(M6) Flows emit events** at `flow.<slug>`: `started`, `finished` and `failed`, with `{run, status, error?}`. "When that flow finishes" is an event trigger.
-- **(M9) `params`** is the flow's own instance's parameters, or for an owned flow its owner instance's ([composition §2](composition.md)). A free-standing flow triggered by a control event doesn't get the component's: it gets `trigger.component` and `trigger.instance`, and a flow that should handle every instance of a component is owned by it ([composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)).
+- **`params`** is the flow's own instance's parameters, or for an owned flow its owner instance's ([composition §2](composition.md)). A free-standing flow triggered by a control event doesn't get the component's: it gets `trigger.component` and `trigger.instance`, and a flow that should handle every instance of a component is owned by it ([composition §11.2](composition.md#112-one-template-primitive-for-three-kinds)).
 - **`state` triggers cover conditions and combinations** over input state: a press that only counts while armed, a shift key, a helper's position crossing a threshold.
 - **A `state` trigger with `match`** fires for each path matching the pattern, with `*` matching one segment: `surface.*.controls.*.pressed`. `trigger.path` is the path that changed, and `trigger.captures` the segments `*` matched. `when` is optional, and sees `trigger.value`. It works on any state, so a GPIO contact from a plugin and a key on a surface can drive the same flow.
 
@@ -112,7 +112,7 @@ type Target = { conn: string };      // a connection; what's within it is a para
 // a ref or an expression is dynamic, and then `constraint` is required.
 type TargetConstraint =
   | { plugin: string }                // a plugin's connections
-  | { template: string };             // (M9) every instance of a composite template (composition §6.5)
+  | { template: string };             // every instance of a composite template (composition §6.5)
 ```
 
 - **A target that follows state is resolved when the step runs.** Its value is a connection ID or `{conn}`, as state holds it, or an alias, as an expression may write it. It has to be a connection of the constraint's plugin; anything else, or `undefined`, fails the step with `no_target` and nothing is requested. On save, the action and its literal parameters are checked against the plugin's manifest, from any of its connections that has loaded; with none loaded, that's an `unchecked` warning. A literal target with a constraint ignores the constraint.
@@ -154,8 +154,8 @@ Steps read data through expressions. These names are in scope:
 | `<as>`, `index` | The current loop item and index, inside `forEach` | no |
 | `error` | The error, inside a `catch` | no |
 | state roots | `<alias>`, `vars`, `sys`, `surface`, `component` (M5: `page`, M8: `layer`), `flow` ([state spec §1.1](state-and-event-log.md)) | `vars` via `set` and scripts |
-| `target(t)` | A target's state ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)) | no |
-| `params` **(M9)** | The flow instance's parameters, or its owner instance's for an owned flow: a component's or a composite's ([composition §2](composition.md)) | no |
+| `target(t)` | A target's state ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)) | no |
+| `params` | The flow instance's parameters, or its owner instance's for an owned flow: a component's or a composite's ([composition §2](composition.md)) | no |
 
 - **Steps in a branch that didn't run are absent** from `steps`. Reading them gives `undefined`, like any missing value ([§11.2](#112-expressions-and-scripts-one-language-sandboxed-by-where-code-runs)).
 - **Inside a `parallel` block,** a branch can only see its own steps and those that finished before the block started. Other branches' steps become visible after the join.
@@ -194,7 +194,7 @@ Types are checked **when editing**. Values stay dynamic at runtime.
 
 ### 5.3 Journaling
 - Each step logs `run.step` `started`, then `done`, `failed` or `skipped`. `detail` carries the step's position and, on failure, the error.
-- Actions log `action.requested` with `cause` → the `run.step` entry. A dynamic target also records the resolved `conn` ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets-proposed)).
+- Actions log `action.requested` with `cause` → the `run.step` entry. A dynamic target also records the resolved `conn` ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)).
 - `retry` attempts each journal a `run.step` entry, with `attempt` in `detail`.
 
 ### 5.4 Flow status in state
@@ -283,7 +283,7 @@ This section is what the core accepts today.
 | `conditions` | **(M4)** Optional list of expressions. All must be truthy when a trigger matches, or no run starts (§8.2) |
 | `inputs` | Optional. `{[name]: ParamDef}`: a state schema node (`type`, `minimum` …, checked as action params are) with `default?` (a source, evaluated when the run is fired) and `required?`. Names are identifiers. Steps read the bound values as `input.<name>` (§3) |
 | `outputs` | Optional. `{[name]: StateSchemaNode}`: what a `stop` step may hand back |
-| `owner` | **(M9)** Optional. A component's or a composite's ID ([composition §2](composition.md#2-bodies-and-owned-flows)): the flow's status is under its owner's home (`component.<slug>.flows.<slug>`), its `params` are the owner's, a component's flow can use `from: {controls}` with the component implied, and it's deleted with its owner. An owned flow declares no `params`, and isn't an instance of a template yet |
+| `owner` | Optional. A component's or a composite's ID ([composition §2](composition.md#2-bodies-and-owned-flows)): the flow's status is under its owner's home (`component.<slug>.flows.<slug>`), its `params` are the owner's, a component's flow can use `from: {controls}` with the component implied, and it's deleted with its owner. An owned flow declares no `params`, and isn't an instance of a template yet |
 | `concurrency` | Required. All four modes |
 | `failover` | Optional; only `abort` (the default) |
 | `body` | `action`, `wait`, `call`, `stop` and **(M4)** `waitUntil`, `set` and `branch` steps (§8.3). `branch` is the only block |
@@ -294,7 +294,7 @@ This section is what the core accepts today.
 | Kind | Fields | `trigger` in expressions | Notes |
 |---|---|---|---|
 | `api` | none | `{args: {}}` | Fired by `POST /flows/{id}/run` (§9). A flow without one can't be run from the API or the UI's Run button |
-| `event` | `source: {conn}`, `event`, **(M4)** `filter?: Expr` | `{source, event, payload}` | `event` must be in the plugin manifest's `events`. No `{plugin}` or `{interface}` sources. **(M6)** `from: EventSource` replaces `source` (`{conn}` becomes `{target: conn}`), with path, target, layer (**(M9)** component) and surface sources, `event` as a name or a list, and the payload of dataflow §3.1 |
+| `event` | `source: {conn}`, `event`, **(M4)** `filter?: Expr` | `{source, event, payload}` | `event` must be in the plugin manifest's `events`. No `{plugin}` or `{interface}` sources. **(M6)** `from: EventSource` replaces `source` (`{conn}` becomes `{target: conn}`), with path, target, layer (component) and surface sources, `event` as a name or a list, and the payload of dataflow §3.1 |
 | `state` **(M4)** | `when: Expr`, `edge: rising \| falling \| change` | `{value, previous}` | See below |
 | `gesture` **(M5)** | `control: {page, control}`, `gesture: press \| release \| double \| long \| hold` | `{surface, page, control, gesture, delta?}`, with IDs | Matches on any surface showing the page. `turn` isn't supported yet. Gestures and their timing are in the [surfaces spec §4.2](surfaces.md). `trigger.matched` has `cause` → the `input.gesture` entry |
 | `control` **(Now)** | `control: {layer, control}`, `event: press \| release \| double \| long \| hold \| turn \| change \| touch \| untouch` | `{surface, layer, control, event, delta?, value?}`, with IDs | Replaces `gesture`. Matches the control on any surface where the layer controlled it. `trigger.matched` has `cause` → the `input.event` entry ([surfaces spec §7](surfaces.md)). **(M6)** Replaced by `event` with `from: {layer, controls}`; stored flows are migrated |
@@ -334,7 +334,7 @@ Common fields: `id`, `kind`, `name?`, `enabled?`, `timeout?`, `onError?`. `retry
 | `waitUntil` **(M4)** | `until: Expr`, `timeout?` | `{value}` | Evaluated when the step starts, and done straight away if truthy (level, not edge). Otherwise re-evaluated whenever its read set changes, until truthy. `timeout` fails it with `timeout` |
 | `set` **(M4)** | `path: "local.<name>" \| "vars.<name>"`, `value: Expr` | none | `<name>` is one segment, `[A-Za-z_][A-Za-z0-9_]*`. See below |
 | `branch` **(M4)** | `arms: {when: Expr, steps: Step[]}[]`, `else?: Step[]` | `{status}` | See below |
-| `call` | `flow` (an ID, or **(M9)** `{param}`: [composition §1.2](composition.md#12-params-that-hold-a-component-or-a-flow)), `inputs?: {[name]: Source}`, `wait?: boolean` (default `true`) | The callee's outputs (`{}` if it hands back none), or `{run}` without `wait` | See below |
+| `call` | `flow` (an ID, or `{param}`: [composition §1.2](composition.md#12-params-that-hold-a-component-or-a-flow)), `inputs?: {[name]: Source}`, `wait?: boolean` (default `true`) | The callee's outputs (`{}` if it hands back none), or `{run}` without `wait` | See below |
 | `stop` | `status?: "ok" \| "failed"` (default `ok`), `outputs?: {[name]: Source}`, `error?: Expr` | none: the run ends | See below |
 
 - **Durations** match `^(\d+h)?(\d+m)?(\d+s)?(\d+ms)?$`, are not empty, and are greater than zero: `500ms`, `2s`, `1m30s`. A literal `wait` must be greater than zero. An expression may give zero, which doesn't wait.
@@ -375,8 +375,8 @@ Errors block the save; warnings don't.
   - a bad literal duration
   - **(M4)** an expression that doesn't compile, a malformed `set` path, a `branch` with no arms
   - a `call` step on a flow that doesn't exist (`unknownFlow`) or has no `call` trigger (`notCallable`), an input the callee doesn't declare (`unknownInput`), or a required input with no default left out (`missingInput`); an `event` or `state` trigger on a flow with such an input (`missingInput`); a `stop` output the flow doesn't declare (`unknownOutput`); an input or output name that isn't an identifier (`badId`); a literal input, default or output that fails its schema (`badValue`)
-  - **(M9)** an `owner` that isn't a component (`unknownComponent`), an owned flow that declares `params` (`invalid`) or is an instance (`unsupported`), and a `{controls}` source in a flow with no owner (`notInScope`)
-  - **(M5)** a `gesture` trigger on a page that doesn't exist (`unknownPage`), or a control outside its layout (`unknownControl`). **(Now)** The same for a `control` trigger, with `unknownLayer` (**(M9)** `unknownComponent`), `unknownControl` for a control the layer doesn't list, and `unsupported` for an event its control's inputs can't give
+  - an `owner` that isn't a component (`unknownComponent`), an owned flow that declares `params` (`invalid`) or is an instance (`unsupported`), and a `{controls}` source in a flow with no owner (`notInScope`)
+  - **(M5)** a `gesture` trigger on a page that doesn't exist (`unknownPage`), or a control outside its layout (`unknownControl`). **(Now)** The same for a `control` trigger, with `unknownLayer` (`unknownComponent`), `unknownControl` for a control the layer doesn't list, and `unsupported` for an event its control's inputs can't give
 - **Warnings:**
   - no triggers
   - an `event` trigger on a connection the flow also acts on (see §8.6)
@@ -392,7 +392,7 @@ Errors block the save; warnings don't.
 
 ### 8.5 Runs
 
-- **A run** has a ULID, a status (`queued`, `running`, `ok`, `failed`, `cancelled`), and a copy of the flow taken when it started. Editing or disabling a flow doesn't touch runs already active. Deleting it cancels them. **(M9, proposed)** `run.started` records the flow's revision, and an edit never changes a run already active ([state spec §7.6](state-and-event-log.md#76-editing-a-running-show)).
+- **A run** has a ULID, a status (`queued`, `running`, `ok`, `failed`, `cancelled`), and a copy of the flow taken when it started. Editing or disabling a flow doesn't touch runs already active. Deleting it cancels them. **Not built:** `run.started` records the flow's revision, and an edit never changes a run already active ([state spec §7.6](state-and-event-log.md#76-editing-a-running-show)).
 - **Concurrency.**
   - `queue`: a queued trigger gets its run ID straight away but journals nothing more until it starts. The queue holds at most 16 runs. Past that, the trigger is blocked with reason `queueFull` (§10 question 2).
   - `restart`: cancels the active run and starts the new one once the old run has journaled `run.finished`.
@@ -504,7 +504,7 @@ JSON throughout. Validation failures are `422 {errors, warnings}` (§8.4). Succe
 | `PUT /flows/{id}` | a whole `Flow` | `200 {flow, warnings}`. Replaces it; active runs keep their copy |
 | `DELETE /flows/{id}` | | `204`. Cancels its runs and deletes `flow.<slug>` |
 | `POST /flows/{id}/run` | `{inputs?}`, or no body | `200 {matched, status: started \| queued \| blocked, run?, reason?}`. `409` if the flow is disabled or has no `api` trigger. `422 {error}` if the inputs don't fit the flow's (§8.2) |
-| `GET /runs?flow=<id>` | | `Run[]`, newest first: active, queued, then recent (§8.5). **(M9)** Also `instance`, `key` and `template`, as for the journal ([composition §5](composition.md#5-identity-validation-and-detach)) |
+| `GET /runs?flow=<id>` | | `Run[]`, newest first: active, queued, then recent (§8.5). Also `instance`, `key` and `template`, as for the journal ([composition §5](composition.md#5-identity-validation-and-detach)) |
 | `GET /runs/{run}` | | `Run`, or `404` once it has aged out |
 | `POST /runs/{run}/cancel` | | `202 {run, status}`. `409` if it has already finished |
 | `POST /expressions/evaluate` **(M4)** | `{source, trigger?}` | `200 {value?, error?, reads}`. See below |
@@ -522,8 +522,8 @@ interface Run {
   position?: string[];          // while running
   error?: { code: string; message: string };
   outputs?: { [name: string]: Value };   // what a `stop` step handed back
-  instance?: InstanceChain;     // (M9) the instances it ran inside (composition §5)
-  params?: { [name: string]: Value };    // (M9) their bound values when it started
+  instance?: InstanceChain;     // the instances it ran inside (composition §5)
+  params?: { [name: string]: Value };    // their bound values when it started
 }
 ```
 
