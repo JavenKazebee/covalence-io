@@ -222,6 +222,8 @@ async fn detach_custom_connection(
         for_each: None,
         items: Vec::new(),
         item: None,
+        // Its parts stay instances, and list their items again (composition spec §6.8).
+        part_items: BTreeMap::new(),
         param_bindings: BTreeMap::new(),
         params: compose::detached_params(&template.params, &instance.param_bindings, item),
         ..instance.filled(&custom_connections)

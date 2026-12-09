@@ -8,11 +8,12 @@
 //! journaled `instance.added` and a removed one `instance.removed`; its
 //! owned flows' runs are cancelled with `removed` as it goes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use covalence_core::component::{List, ListItems};
 use covalence_core::compose;
+use covalence_core::custom_connection::CustomConnection;
 use covalence_core::expr::Scope;
 use covalence_core::journal::{
     InstanceRecord, JournalOp, NewEntry, Origin, Record, Seq, StatePatchRecord,
@@ -106,18 +107,42 @@ impl App {
         Ok(())
     }
 
-    /// Lists the items of custom connections with `forEach` again (composition spec
-    /// §6.4): each item is a connection, with its cells, its entry in
-    /// `sys.connections` and its runs of the template's owned flows. An added
-    /// item is journaled `instance.added`, and a removed one
+    /// Lists the items of custom connections with `forEach` again, and of
+    /// their parts with `forEach`, at any depth (composition spec §6.4,
+    /// §6.8): each item is a connection, with its cells, its entry in
+    /// `sys.connections` and its runs of the template's owned flows. An
+    /// added item is journaled `instance.added`, and a removed one
     /// `instance.removed`, its owned flows' runs cancelled with `removed`.
+    /// An item's parts are listed in the next pass, up to
+    /// [`compose::MAX_DEPTH`] of them.
     fn sync_custom_connection_lists(&self, dirty: Option<&Dirty>) {
-        let custom_connections = read(&self.custom_connections).clone();
         let mut changed = false;
-        for c in custom_connections
+        let mut dirty = dirty;
+        for _ in 0..compose::MAX_DEPTH {
+            if !self.sync_custom_connection_lists_once(dirty) {
+                break;
+            }
+            changed = true;
+            dirty = None;
+        }
+        if changed {
+            self.sync_aliases();
+            let owners: Vec<String> = read(&self.custom_connections).keys().cloned().collect();
+            self.place_custom_connection_flows(&owners.iter().map(String::as_str).collect());
+        }
+    }
+
+    /// One pass of [`Self::sync_custom_connection_lists`]: whether any list changed.
+    fn sync_custom_connection_lists_once(&self, dirty: Option<&Dirty>) -> bool {
+        let custom_connections = read(&self.custom_connections).clone();
+        let lists: Vec<CustomConnection> = custom_connections
             .values()
-            .filter(|c| c.is_list() && c.runs())
-        {
+            .flat_map(|c| c.nodes(&custom_connections))
+            .filter(CustomConnection::is_list)
+            .collect();
+        let mut roots: BTreeMap<String, CustomConnection> = BTreeMap::new();
+        let mut journal = Vec::new();
+        for c in &lists {
             let Some(for_each) = &c.for_each else {
                 continue;
             };
@@ -133,9 +158,20 @@ impl App {
             }
             let shared = self.core.shared();
             let aliases = self.aliases();
-            let scope = Scope::new(&shared.state, &aliases);
-            // Custom connections don't contain custom connections (composition spec §6.4).
-            let targets = self.plugin_target_views();
+            // A part's list reads its container's scope (composition spec §6.8).
+            let named = c.part.as_ref().map(|p| p.outer.clone()).unwrap_or_default();
+            let scope = Scope {
+                named: &named,
+                ..Scope::new(&shared.state, &aliases)
+            };
+            // Never instances of its own template, which would grow an item
+            // each time it listed one (composition spec §6.4).
+            let targets: Vec<_> = self
+                .target_views()
+                .into_iter()
+                .filter(|t| t.kind == covalence_core::select::TargetKind::Connection)
+                .filter(|t| t.template.is_none() || t.template != c.template)
+                .collect();
             let mut found = match compose::expand(
                 for_each,
                 &scope,
@@ -158,47 +194,65 @@ impl App {
             };
             let (was, is) = (keys(&c.items), keys(&found.items));
             let cause = self.latest_seq(&found.reads);
+            let outer = c
+                .part
+                .as_ref()
+                .map(|p| p.outer_chain.clone())
+                .unwrap_or_default();
             let chain = |key: &covalence_protocol::state::PathSegment| {
-                vec![compose::Link {
+                let mut chain = outer.clone();
+                chain.push(compose::Link {
                     template: c.template.clone().unwrap_or_default(),
                     instance: c.id.clone(),
                     key: Some(key.clone()),
-                }]
+                });
+                chain
             };
-            let mut next = c.clone();
-            next.items = found.items;
-            self.run_custom_connection(&next);
-            crate::write(&self.custom_connections).insert(next.id.clone(), next);
-            changed = true;
-            let records = was
-                .difference(&is)
-                .map(|k| Record::InstanceRemoved(InstanceRecord { instance: chain(k) }))
-                .chain(
-                    is.difference(&was)
-                        .map(|k| Record::InstanceAdded(InstanceRecord { instance: chain(k) })),
-                );
-            for record in records {
-                let instance = match &record {
-                    Record::InstanceAdded(r) | Record::InstanceRemoved(r) => r.instance.clone(),
-                    _ => continue,
-                };
-                let entry = NewEntry::new(Origin::system(), record)
-                    .cause(cause)
-                    .instance(Some(instance));
-                if let Err(e) = shared.journal.append(entry) {
-                    tracing::error!("cannot journal a custom connection's item: {e}");
-                }
+            journal.extend(
+                was.difference(&is)
+                    .map(|k| {
+                        (
+                            Record::InstanceRemoved(InstanceRecord { instance: chain(k) }),
+                            cause,
+                        )
+                    })
+                    .chain(is.difference(&was).map(|k| {
+                        (
+                            Record::InstanceAdded(InstanceRecord { instance: chain(k) }),
+                            cause,
+                        )
+                    })),
+            );
+            let root = roots
+                .entry(c.root().to_owned())
+                .or_insert_with(|| custom_connections[c.root()].clone());
+            if c.part.is_some() {
+                root.part_items.insert(c.id.clone(), found.items);
+            } else {
+                root.items = found.items;
             }
         }
-        if changed {
-            self.sync_aliases();
-            let owners: Vec<String> = read(&self.custom_connections)
-                .values()
-                .flat_map(|c| [Some(c.id.clone()), c.template.clone()])
-                .flatten()
-                .collect();
-            self.place_custom_connection_flows(&owners.iter().map(String::as_str).collect());
+        if roots.is_empty() {
+            return false;
         }
+        for root in roots.into_values() {
+            crate::write(&self.custom_connections).insert(root.id.clone(), root.clone());
+            self.run_custom_connection(&root);
+        }
+        let shared = self.core.shared();
+        for (record, cause) in journal {
+            let instance = match &record {
+                Record::InstanceAdded(r) | Record::InstanceRemoved(r) => r.instance.clone(),
+                _ => continue,
+            };
+            let entry = NewEntry::new(Origin::system(), record)
+                .cause(cause)
+                .instance(Some(instance));
+            if let Err(e) = shared.journal.append(entry) {
+                tracing::error!("cannot journal a custom connection's item: {e}");
+            }
+        }
+        true
     }
 
     /// A list's items and offset now, and what they read. `None` when its

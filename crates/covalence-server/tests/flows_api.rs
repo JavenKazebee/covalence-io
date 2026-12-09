@@ -1574,16 +1574,16 @@ async fn a_custom_connection_over_targets_is_one_per_connection() {
         .unwrap_or_else(|| panic!("vh2's item isn't listed: {listed}"));
     assert_eq!(item["item"], json!({ "instance": hubs, "key": vh2 }));
 
-    // Custom connections don't contain custom connections.
-    for targets in [
-        json!({ "template": template }),
-        json!({ "plugin": "core.custom" }),
+    // A list never picks what it makes (composition spec §6.4).
+    for (targets, code) in [
+        (json!({ "template": template }), "recursiveTemplate"),
+        (json!({ "plugin": "core.custom" }), "unsupported"),
     ] {
         let (status, body) = server
             .post("/custom-connections", every("mons", targets))
             .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-        assert_eq!(body["errors"][0]["code"], "unsupported", "{body}");
+        assert_eq!(body["errors"][0]["code"], code, "{body}");
         assert_eq!(body["errors"][0]["path"], json!(["forEach", "targets"]));
     }
     let (status, body) = server

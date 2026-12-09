@@ -80,6 +80,31 @@ describe("liveItems", () => {
     expect(liveItems(paths, "cams")).toEqual(['"Cam A"', "camB"]);
     expect(keyText('"Cam A"')).toBe("Cam A");
   });
+
+  it("reads a key that's a name, written without brackets", () => {
+    const paths = ["rig.parts.cams.items.A.live", "rig.parts.cams.items.A.params.input", "rig.parts.cams.items.B.live"];
+    expect(liveItems(paths, "rig.parts.cams")).toEqual(["A", "B"]);
+  });
+});
+
+describe("usesOf a custom connection's parts", () => {
+  it("names a part as a part, not as a constraint", () => {
+    const uses = usesOf("C", {
+      flows: [],
+      components: [],
+      customConnections: [{ id: "R", name: "Camera rig", parts: { cams: { template: "C" } } } as never],
+    });
+    expect(uses).toEqual([{ kind: "customConnection", id: "R", text: "Part cams of Camera rig" }]);
+  });
+
+  it("still finds a template named inside a part", () => {
+    const uses = usesOf("M", {
+      flows: [],
+      components: [],
+      customConnections: [{ id: "R", name: "Rig", parts: { mons: { template: "C", forEach: { targets: { template: "M" } } } } } as never],
+    });
+    expect(uses.map((u) => u.text)).toEqual(["Constraint or selector in custom connection Rig"]);
+  });
 });
 
 describe("usesOf", () => {

@@ -57,6 +57,7 @@ impl EntityKind for CustomConnection {
         // A `forEach` instance keeps its items until they're listed again.
         if let Some(old) = custom_connections.get(&self.id) {
             self.items = old.items.clone();
+            self.part_items = old.part_items.clone();
         }
         *self = self.filled(&custom_connections);
         let taken: BTreeSet<String> = app
@@ -93,19 +94,35 @@ impl EntityKind for CustomConnection {
             .filter(|c| c.template.as_deref() == Some(self.id.as_str()))
             .map(|c| c.filled(&all))
             .collect();
-        app.run_custom_connection(self);
-        for c in instances {
-            app.run_custom_connection(&c);
-            crate::write(&app.custom_connections).insert(c.id.clone(), c);
+        for c in &instances {
+            all.insert(c.id.clone(), c.clone());
         }
         crate::write(&app.custom_connections).insert(self.id.clone(), self.clone());
+        for c in &instances {
+            crate::write(&app.custom_connections).insert(c.id.clone(), c.clone());
+        }
+        app.run_custom_connection(self);
+        for c in &instances {
+            app.run_custom_connection(c);
+        }
+        // Those with a part of it, at any depth, take its new body
+        // (composition spec §6.8).
+        let containers: Vec<&CustomConnection> = all
+            .values()
+            .filter(|c| c.id != self.id && !instances.iter().any(|i| i.id == c.id))
+            .filter(|c| {
+                c.nodes(&all)
+                    .iter()
+                    .any(|n| n.part.is_some() && n.template.as_deref() == Some(self.id.as_str()))
+            })
+            .collect();
+        for c in containers {
+            app.run_custom_connection(c);
+        }
         app.sync_aliases();
-        app.place_custom_connection_flows(
-            &[self.id.as_str()]
-                .into_iter()
-                .chain(self.template.as_deref())
-                .collect(),
-        );
+        // Its parts run their templates' flows too (composition spec §6.8).
+        let owners: BTreeSet<String> = read(&app.custom_connections).keys().cloned().collect();
+        app.place_custom_connection_flows(&owners.iter().map(String::as_str).collect());
         Ok(())
     }
 
@@ -174,7 +191,7 @@ impl App {
     /// cells of each connection it is, itself or its items, and none for
     /// the ones it was and isn't (composition spec §6.4).
     pub(crate) fn run_custom_connection(&self, c: &CustomConnection) {
-        let now = c.connections();
+        let now = c.connections(&read(&self.custom_connections));
         let ids: Vec<String> = now.iter().map(|c| c.id.clone()).collect();
         let before = crate::write(&self.connection_ids_of)
             .insert(c.id.clone(), ids.clone())
@@ -202,11 +219,11 @@ impl App {
     }
 
     /// Every custom connection that runs, items of `forEach` instances
-    /// included, by ID.
+    /// and parts included, by ID.
     pub(crate) fn custom_connection_conns(&self) -> BTreeMap<String, CustomConnection> {
-        read(&self.custom_connections)
-            .values()
-            .flat_map(CustomConnection::connections)
+        let all = read(&self.custom_connections);
+        all.values()
+            .flat_map(|c| c.connections(&all))
             .map(|c| (c.id.clone(), c))
             .collect()
     }

@@ -183,6 +183,11 @@ export function isRoot(text: string): text is Root {
 /** `vh.outputs[1].source`, with the connection by alias (its ID if it's gone). */
 export function refText(ref: Ref, aliases: Aliases): string {
   if ("root" in ref) return formatPath(ref.root, ref.path);
+  // A `{scope}` ref in a template's body: `params.seats` (dataflow §8).
+  if ("scope" in ref) {
+    const scoped = ref as unknown as { scope: string; path: Segment[] };
+    return formatPath(scoped.scope, scoped.path);
+  }
   return formatPath(aliases.alias(ref.conn) ?? ref.conn, ref.path);
 }
 

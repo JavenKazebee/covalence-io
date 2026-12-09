@@ -41,8 +41,10 @@ const props = withDefaults(
     /** Whether it can have `forEach`. */
     forEach?: boolean;
     selfId?: string;
+    /** Its fields' IDs' prefix, where a page has more than one. */
+    fieldId?: string;
   }>(),
-  { forEach: true, selfId: undefined },
+  { forEach: true, selfId: undefined, fieldId: undefined },
 );
 const template = defineModel<string>("template", { required: true });
 const params = defineModel<Record<string, Source>>("params", { required: true });
@@ -101,8 +103,12 @@ function setKey(text: string) {
   each.value = next;
 }
 const plugins = computed(() => catalog.plugins.filter((p) => p.manifest !== null && !p.builtIn));
-/** Custom connections can't list custom connections (composition spec §6.4). */
-const pickTemplates = computed(() => (props.kind === "customConnection" ? [] : compose.templates));
+/**
+ * A custom connection's list never picks instances of its own template, which
+ * would grow an item each time it listed one (composition spec §6.4).
+ */
+const pickTemplates = computed(() => (props.kind === "customConnection" ? compose.templates.filter((t) => t.id !== template.value) : compose.templates));
+const fieldId = computed(() => props.fieldId ?? props.kind);
 
 const live = useLiveState(() => (props.home === "" || mode.value === "none" ? "" : `${props.home}.items`));
 const liveKeys = computed(() => liveItems(live.leaves.value.map((l) => l.path), props.home));
@@ -125,9 +131,9 @@ const at = (...path: (string | number)[]) => problemsAt(props.problems, path);
   <div class="instance">
     <div class="row">
       <div class="field">
-        <label :for="`${kind}-template`">Instance of</label>
+        <label :for="`${fieldId}-template`">Instance of</label>
         <select
-          :id="`${kind}-template`"
+          :id="`${fieldId}-template`"
           v-model="template"
         >
           <option

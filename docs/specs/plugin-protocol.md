@@ -514,7 +514,7 @@ A show often needs one page that controls *any* camera, with a row of keys to ch
 
   ```ts
   type Target =
-    | { conn: string }        // a plugin's connection, a custom connection, or an item <id>[<key>] or (M11) part <id>/<slug> of one
+    | { conn: string }        // a plugin's connection, a custom connection, or an item <id>[<key>] or part <id>/<slug> of one
     | { component: string }   // a component, a shown item <id>[<key>], or a child <shown component's ID>/<slug>…
     | { surface: string }     // a surface, or (M11) one made of others (surfaces §1)
     | { flow: string };       // a flow, or (M11) an item <id>[<key>]

@@ -1,7 +1,7 @@
 //! The composition milestone's "Done when" list
 //! (docs/milestones/m9-composition.md), and M11's components with their own
-//! state, events and actions (docs/milestones/m11-one-interface.md), end to
-//! end: the real server and
+//! state, events and actions and custom connections made of parts
+//! (docs/milestones/m11-one-interface.md), end to end: the real server and
 //! plugin host, a virtual deck over its WebSocket, and simulated devices. A
 //! Videohub (plugins/videohub) stands in for a PTZ head, whose presets are
 //! routes onto one output, and the simulated show (plugins/showsim) for the
@@ -1159,4 +1159,369 @@ async fn a_strip_has_its_own_state_events_and_actions() {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
         assert!(refused.to_string().contains("invalid"), "{refused}");
     }
+}
+
+/// composition spec §6.8: a "Camera rig" with a camera per seat, its
+/// switcher passed down to each, and an `anyLive` that reads its parts.
+/// `recall` is added once its flow is made: it recalls a preset on the
+/// camera on a switcher input.
+fn rig_body(camera_template: &str, recall: Option<&str>) -> Value {
+    let mut body = json!({
+        "name": "Camera rig", "alias": "cameraRig",
+        "params": {
+            "switcher": { "kind": "target", "constraint": { "plugin": SHOWSIM }, "required": true },
+            "seats": { "type": "array", "required": true },
+        },
+        "parts": {
+            "cams": {
+                "template": camera_template,
+                "forEach": { "items": { "ref": { "scope": "params", "path": ["seats"] } }, "key": "item.name" },
+                "params": {
+                    "switcher": { "ref": { "scope": "params", "path": ["switcher"] } },
+                    "ptz": { "expr": "item.ptz" },
+                    "input": { "expr": "item.input" },
+                    "output": { "expr": "item.input" },
+                },
+            },
+        },
+        "state": { "anyLive": { "value": { "expr": "parts.cams.some(c => target(c).tally.program)" } } },
+    });
+    if let Some(flow) = recall {
+        body["actions"] = json!({
+            "recall": {
+                "params": {
+                    "type": "object",
+                    "properties": { "input": { "type": "integer" }, "preset": { "type": "integer" } },
+                    "required": ["input", "preset"],
+                },
+                "flow": flow,
+            },
+        });
+    }
+    body
+}
+
+fn seat(name: &str, ptz: &str, input: u32) -> Value {
+    json!({ "name": name, "ptz": { "conn": ptz }, "input": input })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rig_is_made_of_a_camera_per_seat() {
+    let server = Server::start_with(&[SHOW]);
+    let rig = rig(&server).await;
+    let seats = create(
+        &server,
+        "/variables",
+        "variable",
+        json!({
+            "name": "Seats", "schema": { "type": "array" },
+            "initial": [seat("Cam A", &rig.vh, 1), seat("Cam B", &rig.vh, 2)],
+        }),
+    )
+    .await;
+    let seats = seats["slug"].as_str().unwrap().to_owned();
+    let template = create(
+        &server,
+        "/custom-connections",
+        "customConnection",
+        rig_body(&rig.camera, None),
+    )
+    .await;
+    let template = id(&template).to_owned();
+    let recall = server
+        .pass_on(
+            &template,
+            "Recall on a seat",
+            json!({ "input": { "type": "integer", "required": true }, "preset": { "type": "integer", "required": true } }),
+            json!({
+                "target": { "expr": "parts.cams.find(c => target(c).params.input == input.input)" },
+                "constraint": { "template": rig.camera },
+                "action": "recallPreset", "params": { "preset": { "expr": "input.preset" } },
+            }),
+        )
+        .await;
+    let (status, body) = server
+        .put(
+            &format!("/custom-connections/{template}"),
+            rig_body(&rig.camera, Some(&recall)),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let main = create(
+        &server,
+        "/custom-connections",
+        "customConnection",
+        json!({
+            "name": "Main rig", "alias": "rig", "template": template,
+            "params": {
+                "switcher": { "conn": rig.sw },
+                "seats": { "ref": { "root": "vars", "path": [seats] } },
+            },
+        }),
+    )
+    .await;
+    let main = id(&main).to_owned();
+
+    // Each seat's camera follows the switcher, and the rig's `anyLive`
+    // reads its cameras.
+    until(
+        &server,
+        "rig.parts.cams.items[\"Cam A\"].tally.program",
+        json!(true),
+    )
+    .await;
+    until(
+        &server,
+        "rig.parts.cams.items[\"Cam B\"].tally.program",
+        json!(false),
+    )
+    .await;
+    until(&server, "rig.anyLive", json!(true)).await;
+    cut(&server, &rig.sw, 2).await;
+    until(
+        &server,
+        "rig.parts.cams.items[\"Cam A\"].tally.program",
+        json!(false),
+    )
+    .await;
+    until(
+        &server,
+        "rig.parts.cams.items[\"Cam B\"].tally.program",
+        json!(true),
+    )
+    .await;
+    cut(&server, &rig.sw, 5).await;
+    until(&server, "rig.anyLive", json!(false)).await;
+
+    // Each camera is a connection of its own, listed with its container.
+    let cam_b = format!("{main}/cams[\"Cam B\"]");
+    let listed = server.get("/connections").await;
+    let listed_b = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == cam_b.as_str())
+        .unwrap_or_else(|| panic!("Cam B isn't listed: {listed}"));
+    assert_eq!(listed_b["alias"], "rig.parts.cams.items[\"Cam B\"]");
+    assert_eq!(listed_b["template"], rig.camera.as_str());
+    assert_eq!(
+        listed_b["part"],
+        json!({ "container": main, "slug": "cams" })
+    );
+    assert_eq!(listed_b["item"]["instance"], format!("{main}/cams"));
+
+    // The rig's action runs its flow, which recalls a preset on one camera,
+    // whose own flow passes it on to the PTZ head: `why` walks rig →
+    // camera → PTZ.
+    let step = json!({ "id": "recall", "kind": "action", "target": { "conn": main }, "action": "recall", "params": { "input": 2, "preset": 4 } });
+    run(&server, "Recall on B", json!([step])).await;
+    until(&server, "vh.outputs[2].source", json!(4)).await;
+    let entries = journal(&server).await;
+    let result = entries
+        .iter()
+        .rev()
+        .find(|e| e["kind"] == "action.result" && e["origin"]["conn"] == rig.vh.as_str())
+        .unwrap_or_else(|| panic!("no result from the PTZ head: {entries:?}"));
+    let why = server.get(&format!("/journal/{}/why", result["seq"])).await;
+    let chain = why.as_array().unwrap();
+    let at = |kind: &str, conn: &str| {
+        chain
+            .iter()
+            .position(|e| e["kind"] == kind && e["data"]["conn"] == conn)
+            .unwrap_or_else(|| panic!("no {kind} {conn} in {why}"))
+    };
+    let (to_head, to_camera, to_rig) = (
+        at("action.requested", &rig.vh),
+        at("action.requested", &cam_b),
+        at("action.requested", &main),
+    );
+    assert!(
+        to_head.abs_diff(to_camera) < to_head.abs_diff(to_rig),
+        "the head's request, then the camera's, then the rig's: {why}"
+    );
+    let runs: Vec<&str> = chain
+        .iter()
+        .filter(|e| e["kind"] == "run.started")
+        .map(|e| e["data"]["flow"].as_str().unwrap())
+        .collect();
+    assert!(
+        runs.contains(&format!("{}@{cam_b}", rig.recall).as_str())
+            && runs.contains(&format!("{recall}@{main}").as_str()),
+        "the camera's run and the rig's: {why}"
+    );
+    // The camera's run is made inside the rig and its seat.
+    let camera_run = chain
+        .iter()
+        .find(|e| {
+            e["kind"] == "run.started" && e["data"]["flow"] == format!("{}@{cam_b}", rig.recall)
+        })
+        .unwrap();
+    let links: Vec<(&str, &str)> = camera_run["instance"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no instance chain: {camera_run}"))
+        .iter()
+        .map(|l| {
+            (
+                l["instance"].as_str().unwrap(),
+                l["template"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let cams = format!("{main}/cams");
+    assert_eq!(
+        links,
+        vec![
+            (main.as_str(), template.as_str()),
+            (cams.as_str(), rig.camera.as_str())
+        ],
+        "{camera_run}"
+    );
+
+    // Adding a seat adds a camera, journaled `instance.added`.
+    let add = json!({
+        "id": "add", "kind": "set", "path": format!("vars.{seats}"),
+        "value": json!([seat("Cam A", &rig.vh, 1), seat("Cam B", &rig.vh, 2), seat("Cam C", &rig.vh, 3)]).to_string(),
+    });
+    run(&server, "Add a seat", json!([add])).await;
+    cut(&server, &rig.sw, 3).await;
+    until(
+        &server,
+        "rig.parts.cams.items[\"Cam C\"].tally.program",
+        json!(true),
+    )
+    .await;
+    until(&server, "rig.anyLive", json!(true)).await;
+    let entries = journal(&server).await;
+    let added = entries
+        .iter()
+        .find(|e| {
+            e["kind"] == "instance.added"
+                && e["instance"]
+                    .as_array()
+                    .and_then(|c| c.last())
+                    .is_some_and(|l| l["instance"] == cams.as_str() && l["key"] == "Cam C")
+        })
+        .unwrap_or_else(|| panic!("Cam C wasn't journaled as added: {entries:?}"));
+    assert!(added["cause"].is_number(), "{added}");
+
+    // A camera that contains a rig would contain itself.
+    let mut looped = camera_body(Some((&rig.recall, &rig.take_live)));
+    looped["parts"] = json!({
+        "rig": {
+            "template": template,
+            "params": { "switcher": { "ref": { "scope": "params", "path": ["switcher"] } }, "seats": [] },
+        },
+    });
+    let (status, body) = server
+        .put(&format!("/custom-connections/{}", rig.camera), looped)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["code"] == "recursiveTemplate" && e["path"] == json!(["parts"])),
+        "{body}"
+    );
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_over_a_template_picks_every_camera() {
+    let server = Server::start_with(&[SHOW]);
+    let rig = rig(&server).await;
+    let cam_a = camera(&server, &rig, "Camera A", "camA", 1, 1).await;
+    let monitor = create(
+        &server,
+        "/custom-connections",
+        "customConnection",
+        json!({
+            "name": "Monitor", "alias": "monitor",
+            "params": { "cam": { "kind": "target", "constraint": { "template": rig.camera }, "required": true } },
+            "state": { "live": { "value": { "expr": "target(params.cam).tally.program" } } },
+        }),
+    )
+    .await;
+    let monitor = id(&monitor).to_owned();
+    let mons = create(
+        &server,
+        "/custom-connections",
+        "customConnection",
+        json!({
+            "name": "Monitors", "alias": "mons", "template": monitor,
+            "forEach": { "targets": { "template": rig.camera } },
+            "params": { "cam": { "ref": { "scope": "item", "path": [] } } },
+        }),
+    )
+    .await;
+    let mons = id(&mons).to_owned();
+    until(
+        &server,
+        &format!("mons.items[\"{cam_a}\"].live"),
+        json!(true),
+    )
+    .await;
+
+    // One added during the show is listed too.
+    let cam_b = camera(&server, &rig, "Camera B", "camB", 2, 2).await;
+    until(
+        &server,
+        &format!("mons.items[\"{cam_b}\"].live"),
+        json!(false),
+    )
+    .await;
+    cut(&server, &rig.sw, 2).await;
+    until(
+        &server,
+        &format!("mons.items[\"{cam_b}\"].live"),
+        json!(true),
+    )
+    .await;
+    until(
+        &server,
+        &format!("mons.items[\"{cam_a}\"].live"),
+        json!(false),
+    )
+    .await;
+    let listed = server.get("/connections").await;
+    let items = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["item"]["instance"] == mons.as_str())
+        .count();
+    assert_eq!(items, 2, "{listed}");
+
+    // A list over its own template, or over one that contains it, would
+    // pick what it makes.
+    let rig_template = create(
+        &server,
+        "/custom-connections",
+        "customConnection",
+        json!({
+            "name": "Monitor rig", "alias": "monitorRig",
+            "parts": { "mon": { "template": monitor, "params": { "cam": { "conn": cam_a } } } },
+        }),
+    )
+    .await;
+    for targets in [
+        json!({ "template": monitor }),
+        json!({ "template": id(&rig_template) }),
+    ] {
+        let (status, body) = server
+            .post(
+                "/custom-connections",
+                json!({
+                    "name": "Loop", "alias": "loopy", "template": monitor,
+                    "forEach": { "targets": targets },
+                    "params": { "cam": { "ref": { "scope": "item", "path": [] } } },
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["errors"][0]["code"], "recursiveTemplate", "{body}");
+        assert_eq!(body["errors"][0]["path"], json!(["forEach", "targets"]));
+    }
+    server.stop().await;
 }

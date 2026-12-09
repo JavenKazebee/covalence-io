@@ -371,7 +371,7 @@ What an expression or `{scope}` ref can name depends on where it's evaluated. **
 | `self` | a shown component's `controls` and `show` fields | the surface being resolved (surfaces §5.2) |
 | `self` | a control binding, a helper, a child's params | `{surface, component, control}`: where it's being evaluated |
 | `state` | the body of a custom connection or a component, and the flows they own | the **own** instance's declared state (composition §6.1, §7.5), read and tracked at its home |
-| `parts` **(M11)** | the body of a custom connection, and the flows it owns | its parts, each a target, or a list of them with `forEach` (composition §6.8) |
+| `parts` | the body of a custom connection, and the flows it owns | its parts, each a target, or a list of them with `forEach` (composition §6.8) |
 | `item`, `index`, `key` | an instance's `params` and `show`, when it has `forEach` | the item this instance is for ([composition §4](composition.md)). Not inside the body |
 
 - **`self` in `show` fields** is a name in expressions for `surface.<slug>` of the surface being resolved, and reads through it are tracked at their real paths. A connection alias can't be `self`.

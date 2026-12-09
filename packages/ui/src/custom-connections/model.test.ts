@@ -9,6 +9,7 @@ import {
   newPassOnDraft,
   badStatePath,
   newCustomConnectionDraft,
+  newPartDraft,
   newStateLeaf,
   type CustomConnection,
 } from "./model";
@@ -120,5 +121,50 @@ describe("actions that pass on", () => {
     expect(handed.outputs).toEqual({ routed: { type: "integer" } });
     expect(handed.body.map((s) => s.kind)).toEqual(["action", "stop"]);
     expect(handed.body[1]!.outputs).toEqual({ routed: { expr: "steps.pass.result.routed" } });
+  });
+});
+
+describe("parts", () => {
+  const rig: CustomConnection = {
+    id: "R",
+    name: "Camera rig",
+    alias: "cameraRig",
+    params: { seats: { type: "array", required: true } },
+    parts: {
+      cams: {
+        template: "C",
+        forEach: { items: { ref: { scope: "params", path: ["seats"] } }, key: "item.name" },
+        params: { input: { expr: "item.input" } },
+      },
+    },
+    state: { anyLive: { value: { expr: "parts.cams.some(c => target(c).tally.program)" } } },
+  };
+
+  it("are edited by slug and sent as they were", () => {
+    const draft = customConnectionToDraft(rig);
+    expect(draft.parts.map((p) => [p.slug, p.template])).toEqual([["cams", "C"]]);
+    const back = customConnectionFromDraft(draft, false);
+    expect(back.ok && back.customConnection.parts).toEqual(rig.parts);
+  });
+
+  it("need a name of their own and a template", () => {
+    const draft = customConnectionToDraft(rig);
+    const bad = newPartDraft("cams");
+    const unnamed = newPartDraft("Not a name");
+    unnamed.template = "C";
+    draft.parts.push(bad, unnamed);
+    const result = customConnectionFromDraft(draft, false);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors[`parts/${bad.key}`]).toMatch(/Another part/);
+    expect(result.errors[`parts/${bad.key}/template`]).toMatch(/Pick/);
+    expect(result.errors[`parts/${unnamed.key}`]).toMatch(/Use a name/);
+  });
+
+  it("aren't sent for an instance, whose body is its template's", () => {
+    const draft = customConnectionToDraft({ id: "I", name: "Main rig", alias: "rig", template: "R", params: { seats: [] } });
+    draft.parts.push(newPartDraft("extra"));
+    const result = customConnectionFromDraft(draft, true);
+    expect(result.ok && result.customConnection.parts).toBeUndefined();
   });
 });

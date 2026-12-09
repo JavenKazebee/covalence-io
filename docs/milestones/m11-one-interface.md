@@ -7,7 +7,7 @@ Every kind of thing in a project (a plugin's connection, a custom connection, a 
 - **Every declared value is a `Cell`:** custom connection state joins variables and helpers, which [M10](m10-fewer-shapes.md) made one shape ([dataflow §5](../specs/dataflow.md#5-cells-m8)).
 - **Every kind is a target** ([plugin protocol §13.9](../specs/plugin-protocol.md#139-dynamic-targets)). Surfaces, components and flows take their own actions, which `core` took by parameter until now ([core actions](../specs/core-actions.md)).
 - **Components have state, events and actions** in the shapes a custom connection has ([composition §7.5](../specs/composition.md#75-a-components-own-state-events-and-actions)).
-- **Things inside recurse in every kind:** custom connections contain custom connections as parts ([composition §6.8](../specs/composition.md#68-parts-m11)), and a surface can be made of surfaces ([surfaces §1](../specs/surfaces.md#1-entities)).
+- **Things inside recurse in every kind:** custom connections contain custom connections as parts ([composition §6.8](../specs/composition.md#68-parts)), and a surface can be made of surfaces ([surfaces §1](../specs/surfaces.md#1-entities)).
 - **Composites are renamed custom connections** ([composition §11.20](../specs/composition.md#1120-composites-are-called-custom-connections)). The specs already use the new names, with the old ones noted where they're still built.
 
 A single node type was considered for the whole design, and rejected ([overview: Foundations](../specs/overview.md#one-interface-for-every-kind-m11-1)).
@@ -46,8 +46,8 @@ Each phase leaves the project working, and the specs' **(M11)** markers come off
 
 **Things inside recurse**
 
-- [ ] A "Camera rig" custom connection with a `forEach` part per seat over "Camera": `rig.parts.cams.items["Cam A"].tally.program` follows the switcher, the rig's own `anyLive` reads its parts, and a rig action runs a flow that recalls a preset on one part, with `why` walking rig → camera → PTZ. Adding a seat adds a camera, journaled `instance.added`. A "Camera" template with a "Camera rig" part is `recursiveTemplate`.
-- [ ] A custom connection with `forEach: {targets: {template: <Camera>}}` lists every camera, including one added during the test; one over its own template is `recursiveTemplate`, and `{plugin: "core.custom"}` is `unsupported`.
+- [x] A "Camera rig" custom connection with a `forEach` part per seat over "Camera": `rig.parts.cams.items["Cam A"].tally.program` follows the switcher, the rig's own `anyLive` reads its parts, and a rig action runs a flow that recalls a preset on one part, with `why` walking rig → camera → PTZ. Adding a seat adds a camera, journaled `instance.added`. A "Camera" template with a "Camera rig" part is `recursiveTemplate`. `a_rig_is_made_of_a_camera_per_seat` (composition_acceptance); the custom connection editor has a Parts panel, each part edited in the instance panel.
+- [x] A custom connection with `forEach: {targets: {template: <Camera>}}` lists every camera, including one added during the test; one over its own template is `recursiveTemplate`, and `{plugin: "core.custom"}` is `unsupported`. `a_list_over_a_template_picks_every_camera` (composition_acceptance) and `a_custom_connection_over_targets_is_one_per_connection` (flows_api).
 - [ ] Two virtual decks as members of a "Wide deck" surface: a page shown on it covers both through qualified IDs; a strip shown `over` it wins over a page shown on one deck; a press on `left/k3` fires once, at the member's path; detaching one deck darkens only its half; a wide deck that contains itself is `cycle`.
 
 **Throughout**

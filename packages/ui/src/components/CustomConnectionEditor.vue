@@ -2,13 +2,16 @@
 import { computed, ref, watch, type Ref } from "vue";
 import { api, ApiError } from "../api";
 import { entityHref } from "../compose/links";
-import { homeOf, usesOf, type ParamDef } from "../compose/model";
+import { homeOf, isAbstract, usesOf, type ParamDef } from "../compose/model";
 import {
   customConnectionFromDraft,
   customConnectionToDraft,
+  freshId,
   newCustomConnectionDraft,
+  newPartDraft,
   type ActionDraft,
   type CustomConnectionDraft,
+  type PartDraft,
 } from "../custom-connections/model";
 import { problemsAt, type ShownProblem } from "../flows/model";
 import { hrefOf, navigate } from "../nav";
@@ -75,6 +78,23 @@ const uses = computed(() =>
     : usesOf(props.id, { flows: [...flows.flows, ...flows.instances], components: surfaces.components, customConnections: compose.customConnections }),
 );
 const ownedFlows = computed(() => flows.flows.filter((f) => f.owner === props.id));
+
+// ---- Parts ----
+
+/** Templates a part can be made of: any but this one (composition spec §6.8). */
+const partTemplates = computed(() => templates.value);
+function addPart() {
+  draft.value?.parts.push(newPartDraft(freshId("part", draft.value.parts.map((p) => p.slug))));
+}
+function removePart(part: PartDraft) {
+  const d = draft.value;
+  if (d !== null) d.parts = d.parts.filter((p) => p !== part);
+}
+/** A part's problems, with paths as its instance panel reads them. */
+const partProblems = (part: PartDraft) => at("parts", part.slug).map((p) => ({ ...p, path: p.path.slice(2) }));
+/** Where a part's items are, when this custom connection runs by itself. */
+const partHome = (part: PartDraft) =>
+  isNew.value || draft.value === null || isAbstract(draft.value.params) ? "" : `${stored.value?.alias ?? draft.value.alias}.parts.${part.slug}`;
 
 // ---- Actions ----
 
@@ -246,6 +266,78 @@ async function detach() {
           :problems="problems"
           :self-id="draft.id"
         />
+      </section>
+
+      <section class="panel">
+        <h3>Parts</h3>
+        <p class="muted">
+          Custom connections it's made of: a camera per seat of a rig. Their params are bound here, so
+          <code>params</code> and <code>state</code> are this one's, and its state, flows and events reach them as
+          <code>parts.&lt;name&gt;</code>, a connection, or a list of them with one per item.
+        </p>
+        <ul
+          v-if="draft.parts.length > 0"
+          class="list"
+        >
+          <li
+            v-for="part in draft.parts"
+            :key="part.key"
+          >
+            <div class="row">
+              <div class="field">
+                <label :for="`part-${part.key}-slug`">Name</label>
+                <input
+                  :id="`part-${part.key}-slug`"
+                  v-model="part.slug"
+                  class="mono"
+                  spellcheck="false"
+                  autocomplete="off"
+                >
+                <small class="hint">At <code>{{ draft.alias || "…" }}.parts.{{ part.slug || "…" }}</code>.</small>
+                <small
+                  v-if="localErrors[`parts/${part.key}`]"
+                  class="error"
+                >{{ localErrors[`parts/${part.key}`] }}</small>
+                <small
+                  v-if="localErrors[`parts/${part.key}/template`]"
+                  class="error"
+                >{{ localErrors[`parts/${part.key}/template`] }}</small>
+              </div>
+              <button
+                type="button"
+                class="secondary icon"
+                :aria-label="`Remove part ${part.slug}`"
+                @click="removePart(part)"
+              >
+                ×
+              </button>
+            </div>
+            <InstancePanel
+              v-model:template="part.template"
+              v-model:params="part.params"
+              v-model:each="part.forEach"
+              kind="customConnection"
+              :field-id="`part-${part.key}`"
+              :templates="partTemplates"
+              :home="partHome(part)"
+              :problems="partProblems(part)"
+              :saved="false"
+              :self-id="draft.id"
+            />
+          </li>
+        </ul>
+        <small
+          v-for="(p, i) in problems.filter((p) => p.path.length === 1 && p.path[0] === 'parts')"
+          :key="i"
+          :class="p.warning ? 'warn' : 'error'"
+        >{{ p.message }}</small>
+        <button
+          type="button"
+          class="secondary"
+          @click="addPart"
+        >
+          Add a part
+        </button>
       </section>
 
       <DeclaredPanels

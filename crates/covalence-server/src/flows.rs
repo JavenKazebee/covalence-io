@@ -325,23 +325,19 @@ fn owners(component: &Component, components: &BTreeMap<ComponentId, Component>) 
 }
 
 /// Who runs a flow custom connection `c` owns (composition spec §6.2): itself if it
-/// runs by itself, and each instance of it that runs.
+/// runs by itself, and each instance of it that runs, items and parts of
+/// any custom connection included (composition spec §6.4, §6.8).
 fn custom_connection_owners(
     c: &CustomConnection,
     custom_connections: &BTreeMap<String, CustomConnection>,
 ) -> Vec<Owner> {
-    // A `forEach` instance runs them as its items (composition spec §6.4).
-    c.connections()
-        .iter()
-        .chain(
-            custom_connections
-                .values()
-                .filter(|i| i.template.as_deref() == Some(c.id.as_str()))
-                .flat_map(CustomConnection::connections)
-                .collect::<Vec<_>>()
-                .iter(),
-        )
-        .map(Owner::custom_connection)
+    custom_connections
+        .values()
+        .flat_map(|o| o.connections(custom_connections))
+        .filter(|n| {
+            n.template.as_deref() == Some(c.id.as_str()) || (n.id == c.id && n.part.is_none())
+        })
+        .map(|n| Owner::custom_connection(&n))
         .collect()
 }
 

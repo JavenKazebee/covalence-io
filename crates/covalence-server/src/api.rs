@@ -183,21 +183,27 @@ async fn connections(State(app): State<Arc<App>>) -> Json<JsonValue> {
             "template": c.template,
         }));
     }
-    // Each item of a `forEach` custom connection is a connection, read-only (composition spec §6.4).
+    // Each item of a `forEach` custom connection, and each part, is a
+    // connection, read-only (composition spec §6.4, §6.8).
     for c in app
         .custom_connection_conns()
         .into_values()
-        .filter(|c| c.item.is_some())
+        .filter(|c| c.item.is_some() || c.part.is_some())
     {
-        let item = c.item.as_ref().expect("filtered on items");
-        out.push(json!({
+        let mut json = json!({
             "id": c.id,
             "alias": c.alias,
             "name": c.name,
             "plugin": covalence_core::custom_connection::PLUGIN,
             "template": c.template,
-            "item": { "instance": item.instance, "key": item.item.key },
-        }));
+        });
+        if let Some(item) = &c.item {
+            json["item"] = json!({ "instance": item.instance, "key": item.item.key });
+        }
+        if let Some(part) = &c.part {
+            json["part"] = json!({ "container": part.container, "slug": part.slug });
+        }
+        out.push(json);
     }
     out.push(json!({
         "id": core_conn::CORE,

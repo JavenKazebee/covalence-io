@@ -68,6 +68,46 @@ pub struct CustomConnection {
     /// One item of a `forEach` instance, as [`CustomConnection::connections`] makes
     /// it. Not stored.
     pub item: Option<ItemOf>,
+    /// Custom connections inside its body (composition spec §6.8).
+    pub parts: BTreeMap<String, PartDef>,
+    /// Its `forEach` parts' items now, at any depth, by the part's ID, as
+    /// the app last listed them. Not stored.
+    pub part_items: BTreeMap<String, Vec<compose::Item>>,
+    /// What makes it a part of another custom connection, as
+    /// [`CustomConnection::nodes`] makes it. Not stored.
+    pub part: Option<PartOf>,
+}
+
+/// A part: an instance of a custom connection template inside another's
+/// body, one or one per item (composition spec §6.8).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PartDef {
+    pub template: String,
+    /// Bound in its container's scope: `params`, `state` and `parts`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, Source<Json>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_each: Option<compose::ForEach>,
+}
+
+/// Where a part is (composition spec §6.8): its ID is
+/// `<container's ID>/<slug>`, its alias and home
+/// `<container's home>.parts.<slug>`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartOf {
+    /// The custom connection it's inside: an item's ID for a part of one.
+    pub container: String,
+    pub slug: String,
+    /// The stored custom connection it's inside, at any depth, which keeps
+    /// its items.
+    pub root: String,
+    /// `<container's home>.parts.<slug>`.
+    pub home: StatePath,
+    /// The instances its container is inside, and the container's own.
+    pub outer_chain: compose::InstanceChain,
+    /// Its container's scope, where its params are bound.
+    pub outer: Vec<(String, StatePath)>,
 }
 
 /// What makes a custom connection one item of a `forEach` instance (composition
@@ -176,6 +216,8 @@ struct Wire {
     events: BTreeMap<String, DeclaredEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     for_each: Option<compose::ForEach>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    parts: BTreeMap<String, PartDef>,
 }
 
 impl TryFrom<Wire> for CustomConnection {
@@ -189,6 +231,7 @@ impl TryFrom<Wire> for CustomConnection {
                 ("connected", w.connected.is_some()),
                 ("actions", !w.actions.is_empty()),
                 ("events", !w.events.is_empty()),
+                ("parts", !w.parts.is_empty()),
             ] {
                 if has {
                     return Err(format!(
@@ -247,6 +290,9 @@ impl TryFrom<Wire> for CustomConnection {
             for_each: w.for_each,
             items: Vec::new(),
             item: None,
+            parts: w.parts,
+            part_items: BTreeMap::new(),
+            part: None,
         })
     }
 }
@@ -300,6 +346,7 @@ impl From<CustomConnection> for Wire {
             actions: if instance { BTreeMap::new() } else { c.actions },
             events: if instance { BTreeMap::new() } else { c.events },
             for_each: c.for_each,
+            parts: if instance { BTreeMap::new() } else { c.parts },
         }
     }
 }
@@ -331,14 +378,78 @@ impl CustomConnection {
     }
 
     /// The connections it is: itself, or with `forEach`, one per item now
-    /// (composition spec §6.4). None when it doesn't run.
-    pub fn connections(&self) -> Vec<CustomConnection> {
-        if !self.runs() {
-            return Vec::new();
+    /// (composition spec §6.4), and their parts at any depth (composition
+    /// spec §6.8). None when it doesn't run. `all` is every custom
+    /// connection, for its parts' templates.
+    pub fn connections(&self, all: &BTreeMap<String, CustomConnection>) -> Vec<CustomConnection> {
+        self.nodes(all)
+            .into_iter()
+            .filter(|n| !n.is_list())
+            .collect()
+    }
+
+    /// [`CustomConnection::connections`], and the `forEach` instances and
+    /// parts whose items they are.
+    pub fn nodes(&self, all: &BTreeMap<String, CustomConnection>) -> Vec<CustomConnection> {
+        let mut out = Vec::new();
+        if self.runs() {
+            self.walk(all, &self.id, &self.part_items, 0, &mut out);
         }
-        if !self.is_list() {
-            return vec![self.clone()];
+        out
+    }
+
+    fn walk(
+        &self,
+        all: &BTreeMap<String, CustomConnection>,
+        root: &str,
+        part_items: &BTreeMap<String, Vec<compose::Item>>,
+        depth: usize,
+        out: &mut Vec<CustomConnection>,
+    ) {
+        let each = if self.is_list() {
+            out.push(self.clone());
+            self.item_connections()
+        } else {
+            vec![self.clone()]
+        };
+        for conn in each {
+            out.push(conn.clone());
+            // Deeper is `tooDeep` on save (composition spec §6.8).
+            if depth >= compose::MAX_DEPTH {
+                continue;
+            }
+            for (slug, def) in &conn.parts {
+                let Some(t) = all.get(&def.template).filter(|t| !t.is_instance()) else {
+                    continue;
+                };
+                let id = format!("{}/{slug}", conn.id);
+                let part = CustomConnection {
+                    name: format!("{}/{slug}", conn.name),
+                    alias: format!("{}.parts.{slug}", conn.alias),
+                    enabled: true,
+                    template: Some(def.template.clone()),
+                    param_bindings: def.params.clone(),
+                    for_each: def.for_each.clone(),
+                    items: part_items.get(&id).cloned().unwrap_or_default(),
+                    part: Some(PartOf {
+                        container: conn.id.clone(),
+                        slug: slug.clone(),
+                        root: root.to_owned(),
+                        home: conn.home().key("parts").key(slug),
+                        outer_chain: conn.chain(),
+                        outer: conn.named(),
+                    }),
+                    id,
+                    ..CustomConnection::default()
+                }
+                .with_body(t);
+                part.walk(all, root, part_items, depth + 1, out);
+            }
         }
+    }
+
+    /// A `forEach` instance's items, each a connection (composition spec §6.4).
+    fn item_connections(&self) -> Vec<CustomConnection> {
         self.items
             .iter()
             .map(|item| {
@@ -358,6 +469,21 @@ impl CustomConnection {
             .collect()
     }
 
+    /// The stored custom connection it is, or is an item or part of.
+    pub fn root(&self) -> &str {
+        match (&self.part, &self.item) {
+            (Some(p), _) => &p.root,
+            (None, Some(i)) => &i.instance,
+            (None, None) => &self.id,
+        }
+    }
+
+    /// `parts` in its body: `sys.connections.<id>.parts`, each part's
+    /// target, or with `forEach` a list of them (composition spec §6.8).
+    pub fn parts_at(&self) -> Option<StatePath> {
+        (!self.parts.is_empty()).then(|| CustomConnection::sys_path(&self.id).key("parts"))
+    }
+
     /// Where an item's state is, under its instance's: `{conn, path}`.
     pub fn at(&self) -> (String, Vec<PathSegment>) {
         let home = self.home();
@@ -374,48 +500,64 @@ impl CustomConnection {
             .as_ref()
             .and_then(|t| custom_connections.get(t))
         {
-            Some(t) if !t.is_instance() => CustomConnection {
-                params: t.params.clone(),
-                state: t.state.clone(),
-                connected: t.connected.clone(),
-                actions: t.actions.clone(),
-                events: t.events.clone(),
-                ..self.clone()
-            },
+            Some(t) if !t.is_instance() => self.with_body(t),
             _ => self.clone(),
         }
     }
 
-    /// Its home: its state root, or an item's `<instance>.items[<key>]`.
-    pub fn home(&self) -> StatePath {
-        match &self.item {
-            None => StatePath::root(self.id.clone()),
-            Some(i) => StatePath::root(i.instance.clone())
-                .key("items")
-                .child(i.item.key.clone()),
+    fn with_body(&self, t: &CustomConnection) -> CustomConnection {
+        CustomConnection {
+            params: t.params.clone(),
+            state: t.state.clone(),
+            connected: t.connected.clone(),
+            actions: t.actions.clone(),
+            events: t.events.clone(),
+            parts: t.parts.clone(),
+            ..self.clone()
         }
     }
 
-    /// The instance its actions and state are made inside: none for a
-    /// custom connection that isn't an instance.
-    pub fn chain(&self) -> compose::InstanceChain {
-        self.template
-            .iter()
-            .map(|t| compose::Link {
-                template: t.clone(),
-                instance: self.item.as_ref().map_or(&self.id, |i| &i.instance).clone(),
-                key: self.item.as_ref().map(|i| i.item.key.clone()),
-            })
-            .collect()
+    /// Its home: its state root, a part's `<container's home>.parts.<slug>`,
+    /// or an item's `<instance's home>.items[<key>]`.
+    pub fn home(&self) -> StatePath {
+        let base = match (&self.part, &self.item) {
+            (Some(p), _) => p.home.clone(),
+            (None, Some(i)) => StatePath::root(i.instance.clone()),
+            (None, None) => StatePath::root(self.id.clone()),
+        };
+        match &self.item {
+            None => base,
+            Some(i) => base.key("items").child(i.item.key.clone()),
+        }
     }
 
-    /// `params` and `state` where its sources are evaluated:
-    /// `<alias>.params` and `<alias>` (dataflow §8).
+    /// The instances its actions and state are made inside, outermost
+    /// first, its own last: none for a custom connection that isn't an
+    /// instance.
+    pub fn chain(&self) -> compose::InstanceChain {
+        let mut chain = self
+            .part
+            .as_ref()
+            .map(|p| p.outer_chain.clone())
+            .unwrap_or_default();
+        chain.extend(self.template.iter().map(|t| compose::Link {
+            template: t.clone(),
+            instance: self.item.as_ref().map_or(&self.id, |i| &i.instance).clone(),
+            key: self.item.as_ref().map(|i| i.item.key.clone()),
+        }));
+        chain
+    }
+
+    /// `params`, `state` and, when it has parts, `parts` where its sources
+    /// are evaluated: `<home>.params`, `<home>` and [`Self::parts_at`]
+    /// (dataflow §8).
     pub fn named(&self) -> Vec<(String, StatePath)> {
-        vec![
+        let mut named = vec![
             ("params".to_owned(), self.home().key("params")),
             ("state".to_owned(), self.home()),
-        ]
+        ];
+        named.extend(self.parts_at().map(|p| ("parts".to_owned(), p)));
+        named
     }
 
     /// Where a state leaf is: `<home>.<path>`.
@@ -463,12 +605,18 @@ impl CustomConnection {
             .as_ref()
             .map(|i| i.item.values())
             .unwrap_or_default();
-        let params = compose::param_cells(
+        let mut params = compose::param_cells(
             &compose::param_prefix(&self.id, None),
             &self.home(),
             &compose::bound(&self.params, &self.param_bindings),
             &values,
         );
+        // A part's params are bound in its container's scope (composition spec §6.8).
+        if let Some(p) = &self.part {
+            for cell in &mut params {
+                cell.named = p.outer.clone();
+            }
+        }
         let prefix = CustomConnection::cell_prefix(&self.id);
         let named = self.named();
         let mut cells: Vec<CellDef> = self
@@ -645,49 +793,7 @@ pub fn validate(c: &CustomConnection, ctx: &Context<'_>) -> Report {
                     c.for_each.is_some(),
                 ));
                 if let Some(f) = &c.for_each {
-                    match &f.from {
-                        compose::ItemsFrom::Items(items) => {
-                            syntax(
-                                items,
-                                &mut vec![key("forEach"), key("items")],
-                                ctx,
-                                &mut errors,
-                            );
-                        }
-                        compose::ItemsFrom::Targets(targets) => {
-                            errors.extend(compose::targets_problems(
-                                targets,
-                                &|conn| ctx.conns.contains(conn),
-                                ctx.evaluator,
-                            ));
-                            // Its items are made of plugins' connections
-                            // only: custom connections don't contain custom connections
-                            // (composition spec §6.4).
-                            let mut here = vec![key("forEach"), key("targets")];
-                            targets.each_form(&mut here, &mut |at, form| {
-                                let custom_connection = match form {
-                                    TargetForm::Template { .. } => true,
-                                    TargetForm::Plugin { plugin } => plugin == PLUGIN,
-                                };
-                                if custom_connection {
-                                    errors.push(Problem::new(
-                                        at.clone(),
-                                        Code::Unsupported,
-                                        "a custom connection's forEach picks plugins' connections, not custom connections",
-                                    ));
-                                }
-                            });
-                        }
-                    }
-                    if let Some(k) = &f.key
-                        && let Err(e) = ctx.evaluator.check(k)
-                    {
-                        errors.push(Problem::new(
-                            vec![key("forEach"), key("key")],
-                            Code::ExprSyntax,
-                            e.message,
-                        ));
-                    }
+                    errors.extend(for_each_problems(f, id, &[], ctx));
                 }
                 for (name, s) in &c.param_bindings {
                     syntax(s, &mut vec![key("params"), key(name)], ctx, &mut errors);
@@ -723,6 +829,7 @@ pub fn validate(c: &CustomConnection, ctx: &Context<'_>) -> Report {
             }
         }
     }
+    errors.extend(parts_problems(c, ctx));
     errors.extend(declared_problems(
         &Declares {
             id: &c.id,
@@ -759,10 +866,32 @@ pub fn validate(c: &CustomConnection, ctx: &Context<'_>) -> Report {
             .custom_connections
             .values()
             .filter(|i| i.template.as_deref() == Some(c.id.as_str()));
-        let broken = compose::broken_instances(
+        let mut broken = compose::broken_instances(
             &c.params,
             instances.map(|i| (i.name.as_str(), &i.param_bindings, false)),
         );
+        // Its parts in other custom connections, bound in their containers'
+        // scope (composition spec §6.8).
+        for container in ctx
+            .custom_connections
+            .values()
+            .filter(|o| o.id != c.id && !o.is_instance())
+        {
+            for (slug, part) in container.parts.iter().filter(|(_, p)| p.template == c.id) {
+                let why: Vec<String> = compose::check_bindings_in(
+                    &c.params,
+                    &part.params,
+                    part.for_each.is_some(),
+                    Some(&container.params),
+                )
+                .into_iter()
+                .map(|p| p.message)
+                .collect();
+                if !why.is_empty() {
+                    broken.push((format!("{}'s part {slug}", container.name), why));
+                }
+            }
+        }
         if !broken.is_empty() {
             let list: Vec<String> = broken
                 .iter()
@@ -779,6 +908,196 @@ pub fn validate(c: &CustomConnection, ctx: &Context<'_>) -> Report {
         errors,
         warnings: Vec::new(),
     }
+}
+
+/// A `forEach`'s items and key (composition spec §4), at `at` + `forEach`.
+/// Over `targets`, it picks plugins' connections and custom connections
+/// by `{template}`, but never instances of `own` (its own template) nor
+/// of a template that contains `own` as a part, which would grow an item
+/// each time it listed one: `recursiveTemplate`. `{plugin: "core.custom"}`
+/// would pick it too: `unsupported` (composition spec §6.4).
+fn for_each_problems(
+    f: &compose::ForEach,
+    own: &str,
+    at: &[PathSegment],
+    ctx: &Context<'_>,
+) -> Vec<Problem> {
+    let mut errors = Vec::new();
+    let under =
+        |rel: Vec<PathSegment>| -> Vec<PathSegment> { at.iter().cloned().chain(rel).collect() };
+    match &f.from {
+        compose::ItemsFrom::Items(items) => {
+            let mut here = under(vec![key("forEach"), key("items")]);
+            syntax(items, &mut here, ctx, &mut errors);
+        }
+        compose::ItemsFrom::Targets(targets) => {
+            let known = |conn: &crate::state::ConnId| {
+                ctx.conns.contains(conn) || ctx.custom_connections.contains_key(conn)
+            };
+            errors.extend(
+                compose::targets_problems(targets, &known, ctx.evaluator)
+                    .into_iter()
+                    .map(|mut p| {
+                        p.path = under(p.path);
+                        p
+                    }),
+            );
+            let mut here = under(vec![key("forEach"), key("targets")]);
+            targets.each_form(&mut here, &mut |at, form| match form {
+                TargetForm::Template { template } => {
+                    if contains(ctx.custom_connections, template, own) {
+                        errors.push(Problem::new(
+                            at.clone(),
+                            Code::RecursiveTemplate,
+                            if template == own {
+                                "it would list its own template's instances, itself among them".to_owned()
+                            } else {
+                                format!("{template:?} contains this template, so the list would pick what it makes")
+                            },
+                        ));
+                    }
+                }
+                TargetForm::Plugin { plugin } if plugin == PLUGIN => errors.push(Problem::new(
+                    at.clone(),
+                    Code::Unsupported,
+                    "it would pick itself: pick custom connections by `{template}`",
+                )),
+                TargetForm::Plugin { .. } => {}
+            });
+        }
+    }
+    if let Some(k) = &f.key
+        && let Err(e) = ctx.evaluator.check(k)
+    {
+        errors.push(Problem::new(
+            under(vec![key("forEach"), key("key")]),
+            Code::ExprSyntax,
+            e.message,
+        ));
+    }
+    errors
+}
+
+/// Whether template `from` is `target`, or contains it as a part at any
+/// depth (composition spec §6.8).
+fn contains(all: &BTreeMap<String, CustomConnection>, from: &str, target: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut next = vec![from.to_owned()];
+    while let Some(at) = next.pop() {
+        if at == target {
+            return true;
+        }
+        if !seen.insert(at.clone()) {
+            continue;
+        }
+        if let Some(t) = all.get(&at) {
+            next.extend(t.parts.values().map(|p| p.template.clone()));
+        }
+    }
+    false
+}
+
+/// Its parts (composition spec §6.8): each names a custom connection
+/// template, binds its params in this one's scope, and no template
+/// contains itself or nests deeper than [`compose::MAX_DEPTH`].
+fn parts_problems(c: &CustomConnection, ctx: &Context<'_>) -> Vec<Problem> {
+    let mut errors = Vec::new();
+    for (slug, part) in &c.parts {
+        let at = vec![key("parts"), key(slug)];
+        if !crate::flow::is_identifier(slug) {
+            errors.push(Problem::new(
+                at.clone(),
+                Code::BadId,
+                format!("part {slug:?} isn't a name"),
+            ));
+        }
+        let template = join(&at, "template");
+        let t = match ctx.custom_connections.get(&part.template) {
+            _ if part.template == c.id => {
+                errors.push(Problem::new(
+                    template,
+                    Code::RecursiveTemplate,
+                    "a custom connection can't contain itself",
+                ));
+                continue;
+            }
+            None => {
+                errors.push(Problem::new(
+                    template,
+                    Code::UnknownTemplate,
+                    format!("no custom connection {:?}", part.template),
+                ));
+                continue;
+            }
+            Some(t) if t.is_instance() => {
+                errors.push(Problem::new(
+                    template,
+                    Code::TemplateIsInstance,
+                    format!("{:?} is itself an instance; use its template", t.name),
+                ));
+                continue;
+            }
+            Some(t) => t,
+        };
+        errors.extend(
+            compose::check_bindings_in(
+                &t.params,
+                &part.params,
+                part.for_each.is_some(),
+                Some(&c.params),
+            )
+            .into_iter()
+            .map(|mut p| {
+                p.path = at.iter().cloned().chain(p.path).collect();
+                p
+            }),
+        );
+        for (name, s) in &part.params {
+            let mut here = at.clone();
+            here.extend([key("params"), key(name)]);
+            syntax(s, &mut here, ctx, &mut errors);
+        }
+        if let Some(f) = &part.for_each {
+            errors.extend(for_each_problems(f, &part.template, &at, ctx));
+        }
+    }
+    if !c.parts.is_empty() {
+        let edges = |id: &str| -> Vec<String> {
+            let parts = if id == c.id {
+                Some(&c.parts)
+            } else {
+                ctx.custom_connections.get(id).map(|t| &t.parts)
+            };
+            parts
+                .into_iter()
+                .flat_map(|p| p.values().map(|p| p.template.clone()))
+                .collect()
+        };
+        if let Err((code, trail)) = compose::check_nesting(&c.id, &edges) {
+            let names: Vec<String> = trail
+                .iter()
+                .map(|id| {
+                    if id == &c.id {
+                        c.name.clone()
+                    } else {
+                        ctx.custom_connections
+                            .get(id)
+                            .map_or(id.clone(), |t| t.name.clone())
+                    }
+                })
+                .collect();
+            let message = match code {
+                Code::TooDeep => format!(
+                    "parts nest more than {} deep: {}",
+                    compose::MAX_DEPTH,
+                    names.join(" → ")
+                ),
+                _ => format!("a template contains itself: {}", names.join(" → ")),
+            };
+            errors.push(Problem::new(vec![key("parts")], code, message));
+        }
+    }
+    errors
 }
 
 /// What declares state, actions and events, a custom connection or a

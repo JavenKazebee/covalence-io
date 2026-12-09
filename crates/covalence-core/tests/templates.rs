@@ -390,6 +390,7 @@ fn owner(slug: &str) -> Owner {
         chain: Vec::new(),
         controls: None,
         writable: None,
+        parts: None,
     }
 }
 

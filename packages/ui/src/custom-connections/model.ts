@@ -60,6 +60,19 @@ export interface CustomConnection {
   actions?: Record<string, DeclaredAction>;
   events?: Record<string, DeclaredEvent>;
   forEach?: ForEach;
+  /** Custom connections inside its body, by slug (composition spec §6.8). */
+  parts?: Record<string, PartDef>;
+}
+
+/**
+ * A part: an instance of a custom connection template inside another's body,
+ * one or one per item (composition spec §6.8). Its params are bound in its
+ * container's scope; it's `<container's alias>.parts.<slug>`.
+ */
+export interface PartDef {
+  template: string;
+  params?: Record<string, Source>;
+  forEach?: ForEach;
 }
 
 export interface SavedCustomConnection {
@@ -143,6 +156,15 @@ export interface Declared {
   events?: Record<string, DeclaredEvent>;
 }
 
+/** A part as it's edited. */
+export interface PartDraft {
+  key: number;
+  slug: string;
+  template: string;
+  params: Record<string, Source>;
+  forEach?: ForEach;
+}
+
 export interface CustomConnectionDraft extends DeclaredDraft {
   id: string;
   name: string;
@@ -156,6 +178,7 @@ export interface CustomConnectionDraft extends DeclaredDraft {
   /** A template's params. */
   params: Record<string, ParamDef>;
   connected: Source | null;
+  parts: PartDraft[];
 }
 
 const text = (v: unknown) => (v === undefined ? "" : JSON.stringify(v, null, 2));
@@ -176,6 +199,8 @@ export function newEventDraft(id: string): EventDraft {
   return { key: nextKey++, id, name: "", trigger: { kind: "event", from: { target: { expr: "params." } as never }, event: "" }, payload: null };
 }
 
+export const newPartDraft = (slug: string): PartDraft => ({ key: nextKey++, slug, template: "", params: {} });
+
 export const newStateLeaf = (path: string): StateLeaf & { key: number } => ({ key: nextKey++, path, cell: { value: { expr: "" } } });
 
 export function newCustomConnectionDraft(): CustomConnectionDraft {
@@ -191,6 +216,7 @@ export function newCustomConnectionDraft(): CustomConnectionDraft {
     connected: null,
     actions: [],
     events: [],
+    parts: [],
   };
 }
 
@@ -230,6 +256,13 @@ export function customConnectionToDraft(c: CustomConnection): CustomConnectionDr
     forEach: c.forEach === undefined ? undefined : copy(c.forEach),
     params: instance ? {} : copy((c.params ?? {}) as Record<string, ParamDef>),
     connected: c.connected === undefined ? null : copy(c.connected),
+    parts: Object.entries(c.parts ?? {}).map(([slug, p]) => ({
+      key: nextKey++,
+      slug,
+      template: p.template,
+      params: copy(p.params ?? {}),
+      ...(p.forEach === undefined ? {} : { forEach: copy(p.forEach) }),
+    })),
     ...declaredToDraft(c),
   };
 }
@@ -250,7 +283,29 @@ export function customConnectionFromDraft(d: CustomConnectionDraft, instance: bo
   if (Object.keys(d.params).length > 0) c.params = copy(d.params);
   Object.assign(c, declaredFromDraft(d, reservedState, errors));
   if (d.connected !== null) c.connected = copy(d.connected);
+  const parts = partsFromDraft(d.parts, errors);
+  if (Object.keys(parts).length > 0) c.parts = parts;
   return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, customConnection: c };
+}
+
+/**
+ * Its parts to send, with what's wrong by field in `errors`: `parts/<key>`
+ * for a slug that isn't a name or is taken, `parts/<key>/template` for one
+ * with no template.
+ */
+export function partsFromDraft(parts: readonly PartDraft[], errors: Record<string, string>): Record<string, PartDef> {
+  const out: Record<string, PartDef> = {};
+  for (const p of parts) {
+    const slug = p.slug.trim();
+    if (!/^[a-z][A-Za-z0-9_]*$/.test(slug)) errors[`parts/${p.key}`] = "Use a name: a lowercase letter, then letters, digits and _.";
+    else if (parts.filter((o) => o.slug.trim() === slug).length > 1) errors[`parts/${p.key}`] = "Another part has this name.";
+    if (p.template === "") errors[`parts/${p.key}/template`] = "Pick the custom connection it's made of.";
+    const part: PartDef = { template: p.template };
+    if (Object.keys(p.params).length > 0) part.params = copy(p.params);
+    if (p.forEach !== undefined) part.forEach = copy(p.forEach);
+    out[slug] = part;
+  }
+  return out;
 }
 
 /**

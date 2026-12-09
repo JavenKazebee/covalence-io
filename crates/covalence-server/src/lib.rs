@@ -428,7 +428,10 @@ impl App {
         for c in custom_connections.values().filter(|c| c.runs()) {
             aliases.insert(c.alias.clone(), c.id.clone());
         }
-        for c in custom_connections.values().flat_map(|c| c.connections()) {
+        for c in custom_connections
+            .values()
+            .flat_map(|c| c.connections(&custom_connections))
+        {
             targets.push(TargetView {
                 kind: covalence_core::select::TargetKind::Connection,
                 id: c.id.clone(),
@@ -440,7 +443,10 @@ impl App {
         // persisted values first, so reducers resume from them, then cells.
         let dataflow = Arc::new(Dataflow::start(core.shared()));
         dataflow.set_aliases(aliases.clone());
-        for c in custom_connections.values() {
+        for c in custom_connections
+            .values()
+            .flat_map(|c| c.connections(&custom_connections))
+        {
             let (params, cells) = c.cells();
             dataflow.replace(
                 &covalence_core::compose::param_prefix(&c.id, None),
@@ -455,7 +461,7 @@ impl App {
         }
         let writable_of: BTreeMap<String, BTreeSet<String>> = custom_connections
             .values()
-            .flat_map(|c| c.connections())
+            .flat_map(|c| c.connections(&custom_connections))
             .map(|conn| {
                 let paths =
                     custom_connections::sync_writable(core.shared(), &conn, &BTreeSet::new());
@@ -607,7 +613,10 @@ impl App {
                         .map(|c| {
                             (
                                 c.id.clone(),
-                                c.connections().into_iter().map(|c| c.id).collect(),
+                                c.connections(&custom_connections)
+                                    .into_iter()
+                                    .map(|c| c.id)
+                                    .collect(),
                             )
                         })
                         .collect(),
@@ -808,11 +817,6 @@ impl App {
         let mut targets = target_views(&self.conns());
         targets.extend(self.custom_connection_views());
         targets
-    }
-
-    /// Plugins' connections only, as target selectors see them.
-    pub(crate) fn plugin_target_views(&self) -> Vec<TargetView> {
-        target_views(&self.conns())
     }
 
     fn conn_by_alias(&self, alias: &str) -> Option<Connection> {

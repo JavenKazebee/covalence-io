@@ -180,15 +180,20 @@ export function targetsPick(f: ForEach | undefined): TargetsPick {
 
 /**
  * The keys of a `forEach` instance's live items, from leaves under
- * `<home>.items[<key>]` (composition spec §4), in the order first seen.
+ * `<home>.items[<key>]`, or `<home>.items.<key>` for a key that's a name
+ * (composition spec §4), in the order first seen.
  */
 export function liveItems(paths: Iterable<string>, home: string): string[] {
   const prefix = `${home}.items[`;
+  const named = `${home}.items.`;
   const out: string[] = [];
   const seen = new Set<string>();
   for (const path of paths) {
-    if (!path.startsWith(prefix)) continue;
-    const key = bracketed(path, prefix.length - 1);
+    const key = path.startsWith(prefix)
+      ? bracketed(path, prefix.length - 1)
+      : path.startsWith(named)
+        ? (/^[A-Za-z_$][A-Za-z0-9_$]*/.exec(path.slice(named.length))?.[0] ?? null)
+        : null;
     if (key !== null && !seen.has(key)) {
       seen.add(key);
       out.push(key);
@@ -233,6 +238,7 @@ export interface Entity {
   template?: string | { param: string };
   params?: Record<string, unknown>;
   children?: Record<string, { template: string | { param: string } }>;
+  parts?: Record<string, { template: string }>;
 }
 
 /** One use of a template, with the entity to open. */
@@ -270,6 +276,9 @@ export function usesOf(template: string, project: Project): Use[] {
       for (const [slug, child] of Object.entries(e.children ?? {})) {
         if (child.template === template) out.push({ kind, id: e.id, text: `Child ${slug} of ${e.name}` });
       }
+      for (const [slug, part] of Object.entries(e.parts ?? {})) {
+        if (part.template === template) out.push({ kind, id: e.id, text: `Part ${slug} of ${e.name}` });
+      }
       const defs = e.template === undefined ? (e.params as Record<string, Def> | undefined) : undefined;
       for (const [name, def] of Object.entries(defs ?? {})) {
         if (def?.kind === "component" && def.default === template) {
@@ -282,14 +291,22 @@ export function usesOf(template: string, project: Project): Use[] {
   return out;
 }
 
-/** Whether an object `{template: <id>}` appears anywhere in the entity but its own `template` and its children's. */
+/**
+ * Whether an object `{template: <id>}` appears anywhere in the entity but its
+ * own `template`, its children's and its parts'.
+ */
 function namesTemplate(e: Entity, template: string): boolean {
   const walk = (v: unknown, top: boolean): boolean => {
     if (Array.isArray(v)) return v.some((x) => walk(x, false));
     if (typeof v !== "object" || v === null) return false;
     const o = v as Record<string, unknown>;
     if (!top && o.template === template && !("controls" in o) && !("over" in o)) return true;
-    return Object.entries(o).some(([k, x]) => !(top && k === "template") && walk(x, false));
+    return Object.entries(o).some(([k, x]) => {
+      if (top && k === "template") return false;
+      // A part is a use of its own (composition spec §6.8); what's inside it may name one.
+      if (top && k === "parts" && typeof x === "object" && x !== null) return Object.values(x).some((part) => walk(part, true));
+      return walk(x, false);
+    });
   };
   return walk(e, true);
 }

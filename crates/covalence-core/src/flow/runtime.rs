@@ -210,6 +210,9 @@ pub struct Place {
     /// `state` in its expressions, and what `set` writes as `state.<path>`:
     /// its owner's home and writable paths (composition spec §6.1).
     pub state: Option<OwnState>,
+    /// `parts` in its expressions: its owner's parts, for a custom
+    /// connection that has them (composition spec §6.8).
+    pub parts: Option<StatePath>,
 }
 
 /// An owner's declared state, as a flow it owns sees it.
@@ -237,6 +240,7 @@ impl Place {
             instance: None,
             owner: None,
             state: None,
+            parts: None,
         }
     }
 
@@ -244,6 +248,9 @@ impl Place {
         let mut out = vec![("params".to_owned(), self.params.clone())];
         if let Some(s) = &self.state {
             out.push(("state".to_owned(), s.home.clone()));
+        }
+        if let Some(p) = &self.parts {
+            out.push(("parts".to_owned(), p.clone()));
         }
         out
     }
@@ -267,6 +274,8 @@ pub struct Owner {
     /// The writable state its flows set, for an owner that declares state
     /// (composition spec §6.1).
     pub writable: Option<Arc<std::collections::BTreeSet<String>>>,
+    /// A custom connection's `parts` (composition spec §6.8).
+    pub parts: Option<StatePath>,
 }
 
 impl Owner {
@@ -279,6 +288,7 @@ impl Owner {
             chain: component.chain(),
             controls: None,
             writable: (!component.state.is_empty()).then(|| Arc::new(component.writable())),
+            parts: None,
         }
     }
 
@@ -291,6 +301,7 @@ impl Owner {
             chain: c.chain(),
             controls: None,
             writable: Some(Arc::new(c.writable())),
+            parts: c.parts_at(),
         }
     }
 
@@ -303,6 +314,7 @@ impl Owner {
             controls: Some(part.controls.clone()),
             writable: (!part.state.is_empty())
                 .then(|| Arc::new(crate::component::writable(&part.state))),
+            parts: None,
         }
     }
 }
@@ -2241,6 +2253,7 @@ impl Inner {
                     home: owner.home.clone(),
                     writable: w.clone(),
                 }),
+                parts: owner.parts.clone(),
             };
             self.put_slot(placement.for_owner(owner), place);
         }

@@ -4,19 +4,20 @@
 //! when connections and manifests change, and when a connection reports its
 //! status.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use covalence_core::clock;
 use covalence_core::core_conn;
 use covalence_core::journal::Record;
 use covalence_core::state::{Meta, Quality, Source, StatePath};
+use covalence_core::{clock, compose};
 use covalence_protocol::Value;
 use covalence_protocol::connection::ConnStatusKind;
 use covalence_protocol::plugin::Manifest;
 use covalence_protocol::state::PathSegment;
 use tokio::sync::broadcast;
 
-use crate::App;
+use crate::{App, read};
 
 /// `sys.connections.<id>`.
 fn conn_path(id: &str) -> StatePath {
@@ -72,10 +73,36 @@ impl App {
         }
         // Custom connections; their `connected` is a cell (composition spec §6.1).
         let instances = self.entities::<covalence_core::custom_connection::CustomConnection>();
-        for c in self.custom_connection_conns().values() {
+        let all = read(&self.custom_connections).clone();
+        let nodes: Vec<_> = all.values().flat_map(|c| c.nodes(&all)).collect();
+        // Each container's `parts`: a part's target, or with `forEach` a
+        // list of its items' (composition spec §6.8).
+        let mut parts: BTreeMap<String, Vec<(Value, Value)>> = BTreeMap::new();
+        for n in &nodes {
+            let Some(p) = n.part.as_ref().filter(|_| n.item.is_none()) else {
+                continue;
+            };
+            let target = |id: &str| Value::Map(vec![("conn".into(), Value::from(id))]);
+            let value = if n.is_list() {
+                Value::Array(
+                    n.items
+                        .iter()
+                        .map(|i| target(&format!("{}[{}]", n.id, compose::key_text(&i.key))))
+                        .collect(),
+                )
+            } else {
+                target(&n.id)
+            };
+            parts
+                .entry(p.container.clone())
+                .or_default()
+                .push((Value::from(p.slug.as_str()), value));
+        }
+        for c in nodes.iter().filter(|n| !n.is_list()) {
             let at = conn_path(&c.id);
-            // An item's state is under its instance's (composition spec §6.4).
-            if let Some(item) = &c.item {
+            // An item's or a part's state is under the custom connection it's
+            // in (composition spec §6.4, §6.8).
+            if c.item.is_some() || c.part.is_some() {
                 let (conn, path) = c.at();
                 let path: Vec<Value> = path
                     .into_iter()
@@ -85,7 +112,7 @@ impl App {
                     })
                     .collect();
                 let alias = instances
-                    .get(&item.instance)
+                    .get(c.root())
                     .map_or(conn.clone(), |i| i.alias.clone());
                 values.push((
                     at.key("at"),
@@ -94,6 +121,12 @@ impl App {
                         ("alias".into(), Value::from(alias)),
                         ("path".into(), Value::Array(path)),
                     ]),
+                ));
+            }
+            if !c.parts.is_empty() {
+                values.push((
+                    at.key("parts"),
+                    Value::Map(parts.remove(&c.id).unwrap_or_default()),
                 ));
             }
             values.push((at.key("alias"), Value::from(c.alias.as_str())));

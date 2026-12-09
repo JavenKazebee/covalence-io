@@ -7,7 +7,7 @@ Users build bigger things out of smaller ones, and reuse them by giving them par
 
 | Kind | A template is | An instance is | Its body (§2) | Section |
 |---|---|---|---|---|
-| **Custom connection** | a connection built from others: "Camera" | a connection: "Camera A" | state, actions, events, owned flows; **(M11)** parts | §6 |
+| **Custom connection** | a connection built from others: "Camera" | a connection: "Camera A" | state, actions, events, owned flows, parts | §6 |
 | **Component** | anything on controls, with `params`: a "Tally key", a "Camera strip", a "Camera page" | a component shown on surfaces, or a **child** inside another component | controls, bindings, children, owned flows, state, events, actions | §7, §8 |
 | **Flow** | a flow with `params`: "Recorder watchdog" | a flow | steps | §9 |
 
@@ -19,7 +19,7 @@ Users build bigger things out of smaller ones, and reuse them by giving them par
 
 **Markers.** Everything here is built ([M9](../milestones/m9-composition.md)), unless marked **(Later)**, except: lists inside a shown instance's items, owned flow instances, a plugin component's inline owned flows, and batches as one op with one undo, which wait for the project op log ([state spec §2.3](state-and-event-log.md)).
 
-**(M11)** marks what [M11](../milestones/m11-one-interface.md) proposes, which isn't built: parts (§6.8).
+**(M11)** marks what [M11](../milestones/m11-one-interface.md) proposes, which isn't built.
 
 
 ---
@@ -140,7 +140,7 @@ Flows have both, with the same `ParamDef` shape, binding shape and editor:
   | Container | Can contain |
   |---|---|
   | Component | children: component instances on its controls, one or one per item (§8); flow instances it owns |
-  | Custom connection | flow instances it owns; **(M11)** custom connection instances, as parts (§6.8) |
+  | Custom connection | flow instances it owns; custom connection instances, as parts (§6.8) |
   | Flow | nothing; a flow uses others with `call` |
 
 - **A nested instance binds its params in its container's scope.** `params` is always the innermost instance's own, so a value passes down one visible binding at a time: a "Camera strip" component's tally child gets `camera: {ref: {scope: "params", path: ["camera"]}}`, the strip's own camera.
@@ -221,7 +221,7 @@ interface CustomConnection extends TemplateFields {   // project entity `custom_
   connected?: Source<boolean>;        // default: every target param that's bound is connected
   actions?: { [id: string]: DeclaredAction };
   events?: { [id: string]: DeclaredEvent };
-  parts?: { [slug: string]: InstanceFields };   // (M11) §6.8: custom connections inside it
+  parts?: { [slug: string]: InstanceFields };   // §6.8: custom connections inside it
   // as an instance (§1): template, params, and forEach (§6.4); its body is its template's
 }
 ```
@@ -253,7 +253,7 @@ interface DeclaredEvent {
 ### 6.1 State
 - **Each leaf is a cell** (dataflow §5) at `<home>.<path>`, keyed by its dotted path: `"tally.program": {value: {expr: "target(params.switcher).program == params.input"}}`. A computed leaf is read-only, journaled with `cause` → what it read, and `stale` while anything it read is, and like any cell it can have sinks (`to`) and sampling (`journal`). A path is names joined by `.`, and its first segment can't be what else is at the home: `params` (the params' cells, `<alias>.params.<name>`), `flows` (owned flows' status), `items` (a `forEach` instance's) or `parts` (§6.8). A leaf can't be inside another (`tally` and `tally.program`). Each is `invalid`. A state leaf's sinks see what its value does: `params` and `state` ([§11.21](#1121-a-custom-connections-state-is-cells-keyed-by-path)).
 - **A leaf with no `value` is writable,** with `schema` and `initial`, and only the flows the custom connection owns write it, with `set` on `state.<path>` (flows §2.1): a camera's last recalled preset. A `set` on `<alias>.<path>` anywhere is `readOnly`, `state.<path>` in a flow nothing with state owns is `notInScope`, and on a computed leaf it's `readOnly`. Each instance and item has its own value, at its home. It starts at `initial`, and keeps its value through an edit while the value still fits `schema`, as a cell does (dataflow §5.4); otherwise it goes back to `initial`. It isn't kept across a restart. A writable leaf has no sinks (`unsupported`), as a writable variable has none: a computed leaf that reads it can have them.
-- **In scope in the body:** `params`, the instance's params; `state`, its own state at its home; and **(M11)** `parts`, its parts (§6.8) (dataflow §8).
+- **In scope in the body:** `params`, the instance's params; `state`, its own state at its home; and `parts`, its parts (§6.8) (dataflow §8).
 - **`connected`** is a cell at `sys.connections.<id>.connected`, which is what `target(t).connected` and the UI show. By default it's whether every target param that's bound reads as connected.
 
 ### 6.2 Actions
@@ -280,7 +280,7 @@ interface DeclaredEvent {
   - **It's listed with the connections,** in `GET /connections`, with `item: {instance, key}`. It can't be edited, disabled or deleted itself: change the instance, or the list.
 - **Each item is an instance of the template,** so `{template}` selects each item as it does a single instance (§6.5).
 - **Actions and events are per item:** an action on an item's target runs with that item's `params`, and an item's events carry its key in `instance`.
-- **Over `targets`, it picks plugins' connections, and (M11) custom connections by `{template}`, never its own** ([§11.4](#114-custom-connections)). A list that could pick instances of its own template, or of a template that contains its template as a part at any depth, is `recursiveTemplate` on save, and `{plugin: "core.custom"}` is `unsupported`, as it would pick the instance itself. **(M11)** Built now: plugins' connections only, and any selector that could pick a custom connection is `unsupported`. Each item is `{conn}`, keyed by the connection's ID, so `params: {hub: {ref: {scope: "item", path: []}}}` binds it.
+- **Over `targets`, it picks plugins' connections, and custom connections by `{template}`, never its own** ([§11.4](#114-custom-connections)). A list that could pick instances of its own template, or of a template that contains its template as a part at any depth, is `recursiveTemplate` on save, and `{plugin: "core.custom"}` is `unsupported`, as it would pick the instance itself. A selector the save can't see through, such as an expression, still never picks its own template's instances: they're left out when it's listed. Each item is `{conn}`, keyed by the connection's ID, so `params: {hub: {ref: {scope: "item", path: []}}}` binds it.
 - **What's built:** the instance with `forEach` lists its items whenever what the list reads changes, or over `targets`, whenever a connection comes or goes, and isn't a connection itself, though its alias is the root its items' state is under. Each item's params, state and `connected` are cells under `<alias>.items[<key>]` and at `sys.connections.<item ID>`, with `item` in scope while its params are bound; `sys.connections.<item ID>.at` says where its state is (`{conn, alias, path}`), so `target(t)` reads it there. Each item runs its template's owned flows as `<flow>@<instance>[<key>]`; when it leaves the list, its runs are cancelled with `removed`.
 
 ### 6.5 Templates as contracts
@@ -289,7 +289,7 @@ interface DeclaredEvent {
 - **Every action is declared.** A custom connection offers only the actions it lists, each an owned flow. Nothing is passed through wholesale, so the template's shape is the same whatever an instance binds.
 
 ### 6.6 Limits
-- **Custom connections combine others by reference,** through target params, **(M11)** or by containing them as parts (§6.8). A state cycle is `cycle` (dataflow §5.3). An action that ends up invoking itself is stopped by the loop guard (flows §8.6), and calls nest at most 16 deep (`tooDeep`).
+- **Custom connections combine others by reference,** through target params, or by containing them as parts (§6.8). A state cycle is `cycle` (dataflow §5.3). An action that ends up invoking itself is stopped by the loop guard (flows §8.6), and calls nest at most 16 deep (`tooDeep`).
   - A custom connection action whose `action.requested` descends, through `cause`, from a request for the same action on the same custom connection fails with `loop`, and so does every action it was made inside. One made inside 16 custom connection actions already fails with `tooDeep`. A loop through an action's owned flow is blocked where the flow is triggered, as any flow's (flows §8.6).
 
 ### 6.7 Example
@@ -332,7 +332,7 @@ params:
 
 `cams.items["Cam A"].tally.program` follows the switcher, and the "Cam A" item, as a target, is accepted by `{template: <Camera's ID>}`. A recorder that isn't set reads as disconnected. A rig with a second make of PTZ widens `ptz` to an unconstrained target and adds a branch on `target(params.ptz).plugin` to `recallPreset`'s flow.
 
-### 6.8 Parts (M11)
+### 6.8 Parts
 
 A **part** is a custom connection instance inside another custom connection's body: a "Camera rig" with a camera per seat, a stage box with a channel per input. Parts are to custom connections what children are to components (§8).
 
@@ -356,11 +356,12 @@ state:
 ```
 
 - **A part binds its params in its container's scope** (dataflow §8), so the rig passes its own switcher down, one visible binding per level (§3).
-- **Each part is a custom connection.** Its ID is `<container's ID>/<slug>`, and its alias its home, `rig.parts.cams` (with `forEach`, each item is `rig.parts.cams.items["Cam A"]`, ID `<container's ID>/<slug>[<key>]`). It's listed with the connections with `part: {container, slug}`, and can't be edited, disabled or deleted itself: change the container.
-- **The container reaches its parts as targets:** `parts` is in scope in its body, `parts.<slug>` a target, or with `forEach` a list of them. Its state reads them, its owned flows send them actions, and its events listen to them.
+- **Each part is a custom connection.** Its ID is `<container's ID>/<slug>`, its name `<container's name>/<slug>`, and its alias its home, `rig.parts.cams` (with `forEach`, each item is `rig.parts.cams.items["Cam A"]`, ID `<container's ID>/<slug>[<key>]`). It's listed with the connections with `part: {container, slug}`, and `item` too for an item, and can't be edited, disabled or deleted itself: change the container. A part of an item of a `forEach` container is inside that item: `<container's ID>[<key>]/<slug>`.
+- **Its items follow its list** as a `forEach` instance's do (§4, §6.4): the list is evaluated in the container's scope, an added seat is journaled `instance.added` with the chain down to the part, and items are never saved.
+- **The container reaches its parts as targets:** `parts` is in scope in its body, `parts.<slug>` a target, `{conn}`, or with `forEach` a list of them in item order. Its state reads them, its owned flows send them actions, and its events listen to them. `parts` is at `sys.connections.<container's ID>.parts`, beside what else `target(t)` reads, so it changes as items come and go.
 - **A part's actions and events are its own.** The container offers only what it declares (§6.5); nothing of a part passes through. Others can target a part directly, as any custom connection.
 - **Nesting follows §3:** `recursiveTemplate`, `tooDeep` at 16, and `badInstance` for every part of every instance when a template is saved. Every journal entry made inside a part carries the chain down to it (§5).
-- **Detach** copies a container with its parts left as instances; a part is detached as a child is (§5), into a new template only it uses.
+- **Detach** copies a container with its parts left as instances. **(Later)** A part detached as a child is (§5), into a new template only it uses.
 
 ---
 
@@ -647,7 +648,7 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *A random ID per item:* it would change on every restart, since items are never saved (§4), so a stored target would stop pointing at its camera.
 - **A custom connection's `forEach` over `targets` picks plugins' connections only** (§6.4). Components' and flows' lists can pick custom connections.
   - *Letting it pick custom connections:* custom connections would contain custom connections, which is out of scope, and a custom connection whose list picks its own template's instances would grow an item each time it listed one.
-  - **(M11) Revised:** custom connections contain custom connections as parts (§6.8, [§11.19](#1119-custom-connections-contain-custom-connections-m11)), so a list may pick them by `{template}`. The growth is stopped where it's written: a list that could pick its own template's instances, or a template that contains it, is `recursiveTemplate`, and `{plugin: "core.custom"}` stays `unsupported`.
+  - **Revised:** custom connections contain custom connections as parts (§6.8, [§11.19](#1119-custom-connections-contain-custom-connections)), so a list may pick them by `{template}`. The growth is stopped where it's written: a list that could pick its own template's instances, or a template that contains it, is `recursiveTemplate`, and `{plugin: "core.custom"}` stays `unsupported`.
 
 ### 11.5 Params that hold a component or a flow
 - **Decided:** a param can be `kind: "component"` or `kind: "flow"`, bound to a template's ID as a literal, and a body names it with `{param}` wherever it would name a component or a flow (§1.2). What's chosen is checked against where it's used, for every instance, on save.
@@ -764,13 +765,16 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *Making a component a connection when it has actions:* it would gain an alias, config and a place in the connections list it has no use for, and a component's kind would change with its fields.
   - *Journaling a component's events with `component`, the field control input uses:* a `{component, controls}` source with no `controls` would hear them as input on the component. They carry `target` instead, as a connection's carry `conn`.
 
-### 11.19 Custom connections contain custom connections (M11)
+### 11.19 Custom connections contain custom connections
 - **Decided:** a custom connection's body can hold instances of other custom connection templates as parts, one or one per item (§6.8). Each part is a custom connection with a derived ID and its home as its alias, reached by the container as `parts`.
 - **Why:** a rig is made of cameras, and a stage box of channels. With references only (§3.1), each container binds loose devices, and the rig can't give its cameras a lifetime and a home that come and go with it. Parts are to custom connections what children are to components, so nesting works the same in both kinds.
 - **Rejected:**
   - *References only,* through target params: what custom connections had, which can't make the cameras the rig is made of.
   - *Parts as stored entities pointing at their container:* the shape §11.8 rejected for bindings and placements.
   - *Passing a part's actions through:* the container's shape would change with what its parts are (§6.5).
+- **`parts` is read from `sys.connections.<container's ID>.parts`.** Each part is a target there, as `target(t)` reads a connection's name and plugin.
+  - *`parts` as the container's `<home>.parts`:* that's where each part's own state is, `rig.parts.cams.tally.program`, so `parts.cams` would be a camera's state rather than the camera.
+  - *A value given to each source when it's evaluated, as `item` is:* the container's owned flows and events would need it passed too, and a source wouldn't be re-evaluated when a seat is added.
 
 ### 11.20 Composites are called custom connections
 - **Decided:** what was a *composite* is a **custom connection**: a connection the user makes, beside a plugin's. The entity becomes `custom_connection` at `/custom-connections`, its plugin `core.custom`, and its action and event types `DeclaredAction` and `DeclaredEvent`, as components declare them too. Nothing saved as `composite` is loaded, as nobody runs Covalence yet.
