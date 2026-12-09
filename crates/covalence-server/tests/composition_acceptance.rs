@@ -1,5 +1,7 @@
 //! The composition milestone's "Done when" list
-//! (docs/milestones/m9-composition.md), end to end: the real server and
+//! (docs/milestones/m9-composition.md), and M11's components with their own
+//! state, events and actions (docs/milestones/m11-one-interface.md), end to
+//! end: the real server and
 //! plugin host, a virtual deck over its WebSocket, and simulated devices. A
 //! Videohub (plugins/videohub) stands in for a PTZ head, whose presets are
 //! routes onto one output, and the simulated show (plugins/showsim) for the
@@ -414,6 +416,8 @@ async fn a_template_edit_reaches_every_camera() {
 /// A virtual deck of 15 keys and what it was last sent per key.
 struct Deck {
     ws: Socket,
+    /// Its surface's slug.
+    slug: String,
     images: BTreeMap<String, String>,
     ts: f64,
 }
@@ -431,18 +435,24 @@ fn keys(n: u32) -> Vec<Value> {
 
 impl Deck {
     async fn attach(server: &Server, start: &str, shown: &str) -> Deck {
+        Deck::attach_as(server, "FOH deck", "fohDeck", start, shown).await
+    }
+
+    /// A deck named `name`, whose surface's slug is `slug`.
+    async fn attach_as(server: &Server, name: &str, slug: &str, start: &str, shown: &str) -> Deck {
         let addr = server.listen().await;
         let surface = create(
             server,
             "/surfaces",
             "surface",
-            json!({ "name": "FOH deck", "model": "virtual.deck15", "startComponent": start }),
+            json!({ "name": name, "model": "virtual.deck15", "startComponent": start }),
         )
         .await;
         let url = format!("ws://{addr}/surface/{}", id(&surface));
         let ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
         let mut deck = Deck {
             ws,
+            slug: slug.to_owned(),
             images: BTreeMap::new(),
             ts: 1.0,
         };
@@ -457,10 +467,15 @@ impl Deck {
             .collect();
         deck.send(json!({
             "method": "surface.attach",
-            "params": { "surface": "fohDeck", "model": "virtual.deck15", "name": "Virtual deck", "controls": controls },
+            "params": { "surface": slug, "model": "virtual.deck15", "name": "Virtual deck", "controls": controls },
         }))
         .await;
-        until(server, "surface.fohDeck.current.main", json!(shown)).await;
+        until(
+            server,
+            &format!("surface.{slug}.current.main"),
+            json!(shown),
+        )
+        .await;
         deck
     }
 
@@ -475,7 +490,7 @@ impl Deck {
         for kind in ["down", "up"] {
             self.ts += 0.1;
             let params =
-                json!({ "surface": "fohDeck", "control": control, "kind": kind, "ts": self.ts });
+                json!({ "surface": self.slug, "control": control, "kind": kind, "ts": self.ts });
             self.send(json!({ "method": "surface.input", "params": params }))
                 .await;
         }
@@ -911,5 +926,237 @@ async fn a_watchdog_per_recorder_follows_the_connections() {
             ))
             .await;
         assert_eq!(runs.as_array().unwrap().len(), 1, "{conn}: {runs}");
+    }
+}
+
+/// composition spec §7.5: a "Camera strip" with a writable `mode`, a
+/// computed `live`, a `setMode` action and a `selected` event, made of a
+/// key that shows its mode and goes red while its camera is live. `actions`
+/// are added once its flow is made.
+fn strip_body(camera_template: &str, set_mode: Option<&str>) -> Value {
+    let mut body = json!({
+        "name": "Camera strip",
+        "controls": [{ "id": "tally", "inputs": ["momentary"], "outputs": ["image"] }],
+        "params": { "camera": { "kind": "target", "constraint": { "template": camera_template }, "required": true } },
+        "state": {
+            "mode": { "schema": { "enum": ["tally", "iris"] }, "initial": "tally" },
+            "live": { "value": { "expr": "target(params.camera).tally.program" } },
+        },
+        "events": { "selected": { "from": { "controls": "tally" }, "event": "press" } },
+        "bindings": [{
+            "id": "look", "control": "tally",
+            "props": {
+                "label": { "expr": "state.mode" },
+                "background": { "use": "rules", "rules": [{ "when": { "expr": "state.live" }, "value": LIVE }], "else": DARK },
+            },
+        }],
+    });
+    if let Some(flow) = set_mode {
+        body["actions"] = json!({
+            "setMode": {
+                "params": { "type": "object", "properties": { "mode": { "enum": ["tally", "iris"] } }, "required": ["mode"] },
+                "flow": flow,
+            },
+        });
+    }
+    body
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_strip_has_its_own_state_events_and_actions() {
+    let server = Server::start_with(&[SHOW]);
+    let rig = rig(&server).await;
+    let mut cams = Vec::new();
+    for (n, name) in ["Cam A", "Cam B", "Cam C"].iter().enumerate() {
+        let alias = format!("cam{}", (b'A' + n as u8) as char);
+        cams.push(camera(&server, &rig, name, &alias, n as u32 + 1, n as u32 + 1).await);
+    }
+    let strip = create(
+        &server,
+        "/components",
+        "component",
+        strip_body(&rig.camera, None),
+    )
+    .await;
+    let strip = id(&strip).to_owned();
+    let set_mode = create(
+        &server,
+        "/flows",
+        "flow",
+        json!({
+            "name": "Set mode", "enabled": true, "concurrency": "queue", "owner": strip,
+            "inputs": { "mode": { "type": "string", "required": true } },
+            "triggers": [{ "kind": "action" }],
+            "body": [{ "id": "set", "kind": "set", "path": "state.mode", "value": "input.mode" }],
+        }),
+    )
+    .await;
+    let (status, body) = server
+        .put(
+            &format!("/components/{strip}"),
+            strip_body(&rig.camera, Some(id(&set_mode))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // A page of three strips, and a key that's red while any is live.
+    let children: serde_json::Map<String, Value> = cams
+        .iter()
+        .enumerate()
+        .map(|(n, cam)| {
+            (
+                format!("s{n}"),
+                json!({ "template": strip, "params": { "camera": { "conn": cam } }, "controls": { "tally": format!("k{n}") } }),
+            )
+        })
+        .collect();
+    let page = create(
+        &server,
+        "/components",
+        "component",
+        json!({
+            "name": "Cameras", "controls": keys(15), "show": {}, "children": children,
+            "state": { "anyLive": { "value": { "expr": "state.parts.s0.live || state.parts.s1.live || state.parts.s2.live" } } },
+            "bindings": [{
+                "id": "any", "control": "k4",
+                "props": {
+                    "label": "ANY",
+                    "background": { "use": "rules", "rules": [{ "when": { "expr": "state.anyLive" }, "value": LIVE }], "else": DARK },
+                },
+            }],
+        }),
+    )
+    .await;
+    let page = id(&page).to_owned();
+    // Heard from every strip, by its template.
+    create(
+        &server,
+        "/flows",
+        "flow",
+        json!({
+            "name": "Heard", "enabled": true, "concurrency": "queue",
+            "triggers": [{ "kind": "event", "from": { "target": { "template": strip } }, "event": "selected" }],
+            "body": [{ "id": "note", "kind": "set", "path": "vars.heard", "value": "(vars.heard ?? []).concat([trigger.source.component])" }],
+        }),
+    )
+    .await;
+
+    let mut deck = Deck::attach(&server, &page, "cameras").await;
+    let server_ref = &server;
+    let look = |k: &'static str, label: &'static str, bg: &'static str| async move {
+        (k, key_image(server_ref, k, label, bg).await)
+    };
+    let start = vec![
+        look("k0", "tally", LIVE).await,
+        look("k1", "tally", DARK).await,
+        look("k2", "tally", DARK).await,
+        look("k4", "ANY", LIVE).await,
+    ];
+    deck.shows("each strip's mode, Cam A live", &start).await;
+
+    // A key on another deck runs `setMode` on the second strip, by its
+    // child identity: only that strip changes.
+    let second = format!("{page}/s1");
+    let remote = create(
+        &server,
+        "/components",
+        "component",
+        json!({ "name": "Remote", "controls": keys(15), "show": {} }),
+    )
+    .await;
+    create(
+        &server,
+        "/flows",
+        "flow",
+        json!({
+            "name": "Iris on the second", "enabled": true, "concurrency": "queue", "owner": id(&remote),
+            "triggers": [{ "kind": "event", "from": { "controls": "k0" }, "event": "press" }],
+            "body": [{
+                "id": "mode", "kind": "action", "target": { "component": second },
+                "action": "setMode", "params": { "mode": "iris" },
+            }],
+        }),
+    )
+    .await;
+    let mut remote =
+        Deck::attach_as(&server, "Remote deck", "remoteDeck", id(&remote), "remote").await;
+    remote.press("k0").await;
+    until(&server, "component.cameras.parts.s1.mode", json!("iris")).await;
+    for other in ["s0", "s2"] {
+        let path = format!("component.cameras.parts.{other}.mode");
+        assert_eq!(server.value(&path).await, Some(json!("tally")), "{path}");
+    }
+    let changed = vec![look("k1", "iris", DARK).await];
+    deck.shows("the second strip in iris", &changed).await;
+    assert_eq!(deck.images.get("k0"), Some(&start[0].1));
+    assert_eq!(deck.images.get("k2"), Some(&start[2].1));
+
+    // Its mode was set by the strip's owned flow, run by the action.
+    let entries = journal(&server).await;
+    let set = entries
+        .iter()
+        .rev()
+        .find(|e| {
+            e["kind"] == "state.patch"
+                && e["data"].to_string().contains("\"s1\"")
+                && e["data"].to_string().contains("\"mode\"")
+        })
+        .unwrap_or_else(|| panic!("no write of s1's mode: {entries:?}"));
+    let why = server.get(&format!("/journal/{}/why", set["seq"])).await;
+    let why = why.as_array().unwrap();
+    assert!(
+        why.iter().any(|e| e["kind"] == "run.started"),
+        "through the owned flow's run: {why:?}"
+    );
+    assert!(
+        why.iter().any(|e| e["kind"] == "action.requested"
+            && e["data"]["action"] == "setMode"
+            && e["data"]["component"] == second.as_str()),
+        "to the action: {why:?}"
+    );
+
+    // `selected` fires at each strip's home with its chain, and the
+    // template's source hears all three.
+    for k in ["k0", "k1", "k2"] {
+        deck.press(k).await;
+    }
+    let heard: Vec<String> = (0..3).map(|n| format!("{page}/s{n}")).collect();
+    until(&server, "vars.heard", json!(heard)).await;
+    let entries = journal(&server).await;
+    let selected = entries
+        .iter()
+        .find(|e| e["kind"] == "event" && e["data"]["event"] == "selected")
+        .unwrap_or_else(|| panic!("no selected: {entries:?}"));
+    assert_eq!(
+        selected["data"]["path"],
+        json!({ "conn": "component", "path": ["cameras", "parts", "s0"] }),
+        "{selected}"
+    );
+    assert_eq!(
+        selected["instance"][0]["templateName"], "Camera strip",
+        "{selected}"
+    );
+
+    // The page's `anyLive` follows its strips.
+    cut(&server, &rig.sw, 9).await;
+    let none = vec![
+        look("k0", "tally", DARK).await,
+        look("k4", "ANY", DARK).await,
+    ];
+    deck.shows("nothing live", &none).await;
+    cut(&server, &rig.sw, 2).await;
+    let b = vec![
+        look("k1", "iris", LIVE).await,
+        look("k4", "ANY", LIVE).await,
+    ];
+    deck.shows("Cam B live", &b).await;
+
+    // State can't be named for what else is at a component's home.
+    for reserved in ["params", "controls"] {
+        let mut body = strip_body(&rig.camera, Some(id(&set_mode)));
+        body["state"][format!("{reserved}.x")] = json!({ "initial": 1 });
+        let (status, refused) = server.put(&format!("/components/{strip}"), body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert!(refused.to_string().contains("invalid"), "{refused}");
     }
 }

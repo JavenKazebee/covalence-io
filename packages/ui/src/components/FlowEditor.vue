@@ -101,7 +101,9 @@ const otherProblems = computed(() =>
 
 const ctx = computed<StepContext>(() => {
   const body = draft.value?.body ?? [];
-  const owner = draft.value?.owner === undefined ? undefined : compose.customConnection(draft.value.owner);
+  // A custom connection's or a component's writable state (composition spec §6.1, §7.5).
+  const id = draft.value?.owner;
+  const owner = id === undefined ? undefined : (compose.customConnection(id) ?? surfaces.component(id));
   const state = owner === undefined ? undefined : Object.keys(owner.state ?? {}).filter((p) => owner.state![p]!.value === undefined);
   return { body, all: new Set(allSteps(body).map((s) => s.id)), position: position.value, outputs: draft.value?.outputs ?? {}, state };
 });

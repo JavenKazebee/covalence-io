@@ -278,7 +278,7 @@ impl Owner {
             home: component.home(),
             chain: component.chain(),
             controls: None,
-            writable: None,
+            writable: (!component.state.is_empty()).then(|| Arc::new(component.writable())),
         }
     }
 
@@ -301,7 +301,8 @@ impl Owner {
             home: part.home.clone(),
             chain: part.chain.clone(),
             controls: Some(part.controls.clone()),
-            writable: None,
+            writable: (!part.state.is_empty())
+                .then(|| Arc::new(crate::component::writable(&part.state))),
         }
     }
 }
@@ -409,19 +410,29 @@ impl Placement {
         let mut flow = self.flow.clone();
         flow.id = owned_slot(&flow.id, owner);
         for trigger in &mut flow.triggers {
-            if let Trigger::Event { from, .. } = trigger
-                && let EventSource::Owner { controls } = from
-            {
-                *from = EventSource::Component {
-                    component: owner.component.clone(),
-                    controls: Some(match &owner.controls {
-                        Some(map) => map_controls(controls, map),
-                        None => controls.clone(),
-                    }),
-                };
+            if let Trigger::Event { from, .. } = trigger {
+                *from = owner.source(from);
             }
         }
         flow
+    }
+}
+
+impl Owner {
+    /// An event source as it's heard for this owner: `{controls}` names
+    /// the owner's own, on the shown component (composition spec §2, §8);
+    /// any other is as it is.
+    pub fn source(&self, from: &EventSource) -> EventSource {
+        match from {
+            EventSource::Owner { controls } => EventSource::Component {
+                component: self.component.clone(),
+                controls: Some(match &self.controls {
+                    Some(map) => map_controls(controls, map),
+                    None => controls.clone(),
+                }),
+            },
+            other => other.clone(),
+        }
     }
 }
 
@@ -564,8 +575,13 @@ impl Runtime {
             .inner
             .targets
             .write()
-            .unwrap_or_else(|e| e.into_inner()) =
-            Arc::new(targets.into_iter().map(|t| (t.conn.clone(), t)).collect());
+            .unwrap_or_else(|e| e.into_inner()) = Arc::new(
+            targets
+                .into_iter()
+                .filter(|t| t.kind == crate::select::TargetKind::Connection)
+                .map(|t| (t.id.clone(), t))
+                .collect(),
+        );
         // Lists of targets follow the connections.
         self.inner.sync_lists(None, true);
     }
@@ -3712,16 +3728,29 @@ pub fn source_matches(
             }
         },
         EventSource::Target { target } => {
-            let conn = event.conn.as_ref()?;
-            // Selector forms test one connection at a time, so the
-            // event's own connection is the whole universe needed.
+            // A connection's event, or another kind's own (composition
+            // spec §7.5), which is an instance of the template its chain
+            // ends in.
+            let from = match (&event.conn, &event.target) {
+                (Some(conn), _) => Target::conn(conn.clone()),
+                (None, Some(t)) => t.clone(),
+                (None, None) => return None,
+            };
+            // Selector forms test one target at a time, so the event's own
+            // is the whole universe needed.
             let view = view.unwrap_or_else(|| TargetView {
-                conn: conn.clone(),
+                kind: from.kind,
+                id: from.id.clone(),
                 plugin: String::new(),
-                template: None,
+                template: event
+                    .target
+                    .as_ref()
+                    .and(seen.instance)
+                    .and_then(|chain| chain.last())
+                    .map(|link| link.template.clone()),
             });
             match target.resolve(&[view], Some(&mut *eval)) {
-                Ok(picked) if !picked.is_empty() => Some((None, Some(Target::conn(conn.clone())))),
+                Ok(picked) if !picked.is_empty() => Some((None, Some(from))),
                 Ok(_) => None,
                 Err(e) => {
                     failed(e);

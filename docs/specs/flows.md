@@ -57,7 +57,7 @@ type Expr = string;                   // JS expression source (§11.2)
 | `schedule` | per [state spec §7.7](state-and-event-log.md#77-time-sources-and-scheduling-proposed) | `{scheduled, fired}` |
 | `call` | none; any flow may call this one | `{caller: {flow, run}}` |
 | `api` / `osc` | `address?` for OSC | `{args}` |
-| `action` | none: a flow its owner's action names declares it: a custom connection's ([composition §6.2](composition.md)), or **(M11)** a component's ([composition §7.5](composition.md)) | `{kind: "action", target, call}` (**(M11)**; `conn` for `target` now); the action's params are `input`, and `params` are the owner instance's. Only a flow a custom connection or **(M11)** a component owns may have it |
+| `action` | none: a flow its owner's action names declares it: a custom connection's ([composition §6.2](composition.md)), or a component's ([composition §7.5](composition.md)) | `{kind: "action", target, call}` (**(M11)**; `conn` for `target` now, or `component` for a component's); the action's params are `input`, and `params` are the owner instance's. Only a flow a custom connection or a component owns may have it |
 
 - **(M6) One trigger kind for every event** ([dataflow §10.2](dataflow.md#102-events-are-addressed-by-state-path)). Events happen at a node in the state tree and have a name (`pp:timerEnded`, `surface.deck.controls.k3:press`, `flow.preService:finished`, `sys:startup`). `from` picks the nodes with a path selector, a target selector, a component or surface with a control selector. The M5 `control` and the planned `startup` kinds are event triggers now: `{from: {component, controls}, event: "press"}` (M8: `layer`) and `{from: {path: "sys"}, event: "startup"}`.
 - An `event` trigger can listen to many targets instead of one connection. `from: {target: {template: <Camera's ID>}}` fires for every instance of a custom connection template, and `{target: {plugin: …}}` for every connection of a plugin; `trigger.source` says which ([plugin protocol §13.9](plugin-protocol.md#139-dynamic-targets)).
@@ -99,7 +99,7 @@ type Duration = string;  // "500ms", "2s", "1m30s"
 | `wait` | `for: Source<Duration>` | none |
 | `waitUntil` | `until: Expr`, `timeout?` | `{value}`. Checked immediately (level, not edge), then on every change |
 | `call` | `flow`, `inputs?`, `wait?: boolean` (default `true`) | The callee's `outputs`, or `{run}` if `wait` is `false` |
-| `set` | `path: "local.<name>" \| "vars.<name>"`, or in a flow a custom connection or **(M11)** a component owns, `"state.<path>"`, its owner instance's writable state; `value: Expr` | none |
+| `set` | `path: "local.<name>" \| "vars.<name>"`, or in a flow a custom connection or a component owns, `"state.<path>"`, its owner instance's writable state; `value: Expr` | none |
 | `script` | `source` (JS/TS), `timeout?` | Whatever the script returns |
 | `log` | `level`, `message: Expr` | none |
 | `stop` | `status?: ok \| failed`, `outputs?`, `error?` | ends the run |

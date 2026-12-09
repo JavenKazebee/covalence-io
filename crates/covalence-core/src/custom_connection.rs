@@ -522,49 +522,60 @@ impl CustomConnection {
     /// Its actions as a manifest's, so steps and the editor type them as
     /// any connection's: each `internal`.
     pub fn manifest(&self) -> Manifest {
-        let actions: Vec<Json> = self
-            .actions
-            .iter()
-            .map(|(id, a)| {
-                let mut def = serde_json::json!({
-                    "id": id,
-                    "name": a.name.clone().unwrap_or_else(|| id.clone()),
-                    "params": a.params,
-                    "effect": "internal",
-                    "durationHint": "short",
-                });
-                if let Some(r) = &a.result {
-                    def["result"] = r.clone();
-                }
-                if let Some(i) = a.idempotent {
-                    def["idempotent"] = Json::Bool(i);
-                }
-                def
-            })
-            .collect();
-        serde_json::from_value(serde_json::json!({
-            "id": PLUGIN,
-            "name": self.name,
-            "version": "0.0.0",
-            "protocol": "^0.1",
-            "sdk": "builtin",
-            "runtime": "deno",
-            "license": "MIT",
-            "authors": ["Covalence IO contributors"],
-            "categories": ["core"],
-            "config": { "schema": { "type": "object" }, "version": 1 },
-            "permissions": { "net": [], "serial": false, "udpBroadcast": false, "env": [] },
-            "connections": "single",
-            "actions": actions,
-            "events": self
-                .events
-                .iter()
-                .map(|(id, e)| serde_json::json!({ "id": id, "name": e.name.clone().unwrap_or_else(|| id.clone()) }))
-                .collect::<Vec<_>>(),
-            "state": {}
-        }))
-        .expect("a custom connection's manifest is a manifest")
+        declared_manifest(PLUGIN, &self.name, &self.actions, &self.events, Vec::new())
     }
+}
+
+/// Declared actions and events as a manifest's, so steps and the editor
+/// type them as any connection's: each action `internal`. `builtin` are
+/// actions the kind takes itself, first (core actions spec §3).
+pub fn declared_manifest(
+    id: &str,
+    name: &str,
+    actions: &BTreeMap<String, DeclaredAction>,
+    events: &BTreeMap<String, DeclaredEvent>,
+    builtin: Vec<Json>,
+) -> Manifest {
+    let actions: Vec<Json> = builtin
+        .into_iter()
+        .chain(actions.iter().map(|(id, a)| {
+            let mut def = serde_json::json!({
+                "id": id,
+                "name": a.name.clone().unwrap_or_else(|| id.clone()),
+                "params": a.params,
+                "effect": "internal",
+                "durationHint": "short",
+            });
+            if let Some(r) = &a.result {
+                def["result"] = r.clone();
+            }
+            if let Some(i) = a.idempotent {
+                def["idempotent"] = Json::Bool(i);
+            }
+            def
+        }))
+        .collect();
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "name": name,
+        "version": "0.0.0",
+        "protocol": "^0.1",
+        "sdk": "builtin",
+        "runtime": "deno",
+        "license": "MIT",
+        "authors": ["Covalence IO contributors"],
+        "categories": ["core"],
+        "config": { "schema": { "type": "object" }, "version": 1 },
+        "permissions": { "net": [], "serial": false, "udpBroadcast": false, "env": [] },
+        "connections": "single",
+        "actions": actions,
+        "events": events
+            .iter()
+            .map(|(id, e)| serde_json::json!({ "id": id, "name": e.name.clone().unwrap_or_else(|| id.clone()) }))
+            .collect::<Vec<_>>(),
+        "state": {}
+    }))
+    .expect("declared actions make a manifest")
 }
 
 /// What a custom connection is checked against.
@@ -712,89 +723,36 @@ pub fn validate(c: &CustomConnection, ctx: &Context<'_>) -> Report {
             }
         }
     }
-    for (path, cell) in &c.state {
-        state_problems(c, path, cell, ctx, &mut errors);
-    }
+    errors.extend(declared_problems(
+        &Declares {
+            id: &c.id,
+            what: "custom connection",
+            params: &c.params,
+            state: &c.state,
+            actions: &c.actions,
+            events: &c.events,
+            reserved: RESERVED_STATE,
+            controls: false,
+        },
+        &Checks {
+            conns: ctx.conns,
+            flows: ctx.flows,
+            evaluator: ctx.evaluator,
+        },
+    ));
     if let Some(s) = &c.connected {
+        let checks = Checks {
+            conns: ctx.conns,
+            flows: ctx.flows,
+            evaluator: ctx.evaluator,
+        };
         sources(
             s,
             &mut vec![key("connected")],
             &c.params,
-            false,
-            ctx,
+            &checks,
             &mut errors,
         );
-    }
-    for (id, action) in &c.actions {
-        let at = vec![key("actions"), key(id)];
-        if !crate::flow::is_identifier(id) {
-            errors.push(Problem::new(
-                at.clone(),
-                Code::BadId,
-                format!("action {id:?} isn't a name"),
-            ));
-        }
-        if action.params.get("type").and_then(Json::as_str) != Some("object") {
-            errors.push(Problem::new(
-                join(&at, "params"),
-                Code::Invalid,
-                "an action's params are an object schema",
-            ));
-        }
-        errors.extend(flow_action_problems(
-            c,
-            action,
-            &action.flow,
-            &join(&at, "flow"),
-            ctx,
-        ));
-    }
-    for (id, event) in &c.events {
-        let at = vec![key("events"), key(id)];
-        if !crate::flow::is_identifier(id) {
-            errors.push(Problem::new(
-                at.clone(),
-                Code::BadId,
-                format!("event {id:?} isn't a name"),
-            ));
-        }
-        if matches!(event.from, crate::flow::EventSource::Owner { .. }) {
-            errors.push(Problem::new(
-                join(&at, "from"),
-                Code::NotInScope,
-                "a custom connection has no controls: name the target or path its events come from",
-            ));
-        }
-        if let crate::flow::EventSource::Target { target } = &event.from {
-            let mut own = false;
-            target.each_id(&mut Vec::new(), &mut |_, t| {
-                own |= t.as_conn() == Some(&c.id)
-            });
-            if own {
-                errors.push(Problem::new(
-                    join(&at, "from"),
-                    Code::Invalid,
-                    "a custom connection can't re-emit its own events",
-                ));
-            }
-        }
-        for (field, e) in [("filter", event.filter.as_deref())] {
-            if let Some(e) = e
-                && let Err(e) = ctx.evaluator.check(e)
-            {
-                errors.push(Problem::new(join(&at, field), Code::ExprSyntax, e.message));
-            }
-        }
-        if let Some(p) = &event.payload {
-            sources(
-                p,
-                &mut join(&at, "payload"),
-                &c.params,
-                true,
-                ctx,
-                &mut errors,
-            );
-        }
     }
     if !c.id.is_empty() {
         let instances = ctx
@@ -823,14 +781,117 @@ pub fn validate(c: &CustomConnection, ctx: &Context<'_>) -> Report {
     }
 }
 
+/// What declares state, actions and events, a custom connection or a
+/// component (composition spec §6.1–§6.3, §7.5): checked by the same rules.
+pub struct Declares<'a> {
+    pub id: &'a str,
+    /// "custom connection" or "component", in messages.
+    pub what: &'static str,
+    pub params: &'a BTreeMap<String, ParamDef>,
+    pub state: &'a BTreeMap<String, StateCell>,
+    pub actions: &'a BTreeMap<String, DeclaredAction>,
+    pub events: &'a BTreeMap<String, DeclaredEvent>,
+    /// First segments a state path can't have: what else is at its home.
+    pub reserved: &'a [&'a str],
+    /// It has controls of its own, which an event's `from` may name.
+    pub controls: bool,
+}
+
+/// What declared state, actions and events are checked against.
+pub struct Checks<'a> {
+    /// Every connection's ID, for literal targets.
+    pub conns: &'a BTreeSet<String>,
+    /// Every flow, by ID: an action's owned flow.
+    pub flows: &'a BTreeMap<String, crate::flow::Flow>,
+    pub evaluator: &'a dyn crate::expr::Evaluator,
+}
+
+/// Its state leaves, actions and events (composition spec §6.1–§6.3, §7.5).
+pub fn declared_problems(d: &Declares<'_>, ctx: &Checks<'_>) -> Vec<Problem> {
+    let mut errors = Vec::new();
+    for (path, cell) in d.state {
+        state_problems(d, path, cell, ctx, &mut errors);
+    }
+    for (id, action) in d.actions {
+        let at = vec![key("actions"), key(id)];
+        if !crate::flow::is_identifier(id) {
+            errors.push(Problem::new(
+                at.clone(),
+                Code::BadId,
+                format!("action {id:?} isn't a name"),
+            ));
+        }
+        if action.params.get("type").and_then(Json::as_str) != Some("object") {
+            errors.push(Problem::new(
+                join(&at, "params"),
+                Code::Invalid,
+                "an action's params are an object schema",
+            ));
+        }
+        errors.extend(flow_action_problems(
+            d,
+            action,
+            &action.flow,
+            &join(&at, "flow"),
+            ctx,
+        ));
+    }
+    for (id, event) in d.events {
+        let at = vec![key("events"), key(id)];
+        if !crate::flow::is_identifier(id) {
+            errors.push(Problem::new(
+                at.clone(),
+                Code::BadId,
+                format!("event {id:?} isn't a name"),
+            ));
+        }
+        if matches!(event.from, crate::flow::EventSource::Owner { .. }) && !d.controls {
+            errors.push(Problem::new(
+                join(&at, "from"),
+                Code::NotInScope,
+                format!(
+                    "a {} has no controls: name the target or path its events come from",
+                    d.what
+                ),
+            ));
+        }
+        if let crate::flow::EventSource::Target { target } = &event.from {
+            let mut own = false;
+            target.each_id(&mut Vec::new(), &mut |_, t| {
+                own |= t.as_conn().map(String::as_str) == Some(d.id)
+            });
+            if own {
+                errors.push(Problem::new(
+                    join(&at, "from"),
+                    Code::Invalid,
+                    format!("a {} can't re-emit its own events", d.what),
+                ));
+            }
+        }
+        if let Some(e) = &event.filter
+            && let Err(e) = ctx.evaluator.check(e)
+        {
+            errors.push(Problem::new(
+                join(&at, "filter"),
+                Code::ExprSyntax,
+                e.message,
+            ));
+        }
+        if let Some(p) = &event.payload {
+            sources(p, &mut join(&at, "payload"), d.params, ctx, &mut errors);
+        }
+    }
+    errors
+}
+
 /// One state leaf (composition spec §6.1): its path is names, not under
 /// what else is at the home nor inside another leaf, and it's a cell or
 /// writable as a variable is (dataflow §6).
 fn state_problems(
-    c: &CustomConnection,
+    d: &Declares<'_>,
     path: &str,
     cell: &StateCell,
-    ctx: &Context<'_>,
+    ctx: &Checks<'_>,
     errors: &mut Vec<Problem>,
 ) {
     let at = vec![key("state"), key(path)];
@@ -841,17 +902,17 @@ fn state_problems(
             Code::BadId,
             format!("{bad:?} isn't a name: a state path is names joined by `.`"),
         ));
-    } else if RESERVED_STATE.contains(&segments[0]) {
+    } else if d.reserved.contains(&segments[0]) {
         errors.push(Problem::new(
             at.clone(),
             Code::Invalid,
             format!(
-                "`{}` is where a custom connection's {} are: name its state something else",
-                segments[0], segments[0]
+                "`{}` is where a {}'s {} are: name its state something else",
+                segments[0], d.what, segments[0]
             ),
         ));
     }
-    if let Some(outer) = c.state.keys().find(|k| {
+    if let Some(outer) = d.state.keys().find(|k| {
         path.strip_prefix(k.as_str())
             .is_some_and(|r| r.starts_with('.'))
     }) {
@@ -870,14 +931,7 @@ fn state_problems(
                     "a computed value has no initial value: `value` gives it one",
                 ));
             }
-            sources(
-                value,
-                &mut join(&at, "value"),
-                &c.params,
-                false,
-                ctx,
-                errors,
-            );
+            sources(value, &mut join(&at, "value"), d.params, ctx, errors);
         }
         None if !cell.to.is_empty() => errors.push(Problem::new(
             join(&at, "to"),
@@ -902,7 +956,10 @@ fn state_problems(
             Sink::Set { .. } => errors.push(Problem::new(
                 join(&here, "set"),
                 Code::Unsupported,
-                "a custom connection's state sends to actions; a flow it owns can set a variable",
+                format!(
+                    "a {}'s state sends to actions; a flow it owns can set a variable",
+                    d.what
+                ),
             )),
             Sink::Action { action } => {
                 let here = join(&here, "action");
@@ -918,8 +975,7 @@ fn state_problems(
                 sources(
                     &action.target,
                     &mut join(&here, "target"),
-                    &c.params,
-                    false,
+                    d.params,
                     ctx,
                     errors,
                 );
@@ -935,22 +991,22 @@ fn state_problems(
                 for (name, s) in &action.params {
                     let mut p = join(&here, "params");
                     p.push(key(name));
-                    sources(s, &mut p, &c.params, false, ctx, errors);
+                    sources(s, &mut p, d.params, ctx, errors);
                 }
             }
         }
     }
 }
 
-/// An action that runs an owned flow (composition spec §6.2): the flow is
-/// the custom connection's, has an `action` trigger, its `inputs` take the action's
-/// params, and its `outputs` give the action's result (`badAction`).
+/// An action that runs an owned flow (composition spec §6.2, §7.5): the
+/// flow is its owner's, has an `action` trigger, its `inputs` take the
+/// action's params, and its `outputs` give the action's result (`badAction`).
 fn flow_action_problems(
-    c: &CustomConnection,
+    d: &Declares<'_>,
     action: &DeclaredAction,
     id: &str,
     at: &[PathSegment],
-    ctx: &Context<'_>,
+    ctx: &Checks<'_>,
 ) -> Vec<Problem> {
     let bad = |message: String| vec![Problem::new(at.to_vec(), Code::BadAction, message)];
     let Some(flow) = ctx.flows.get(id) else {
@@ -960,11 +1016,8 @@ fn flow_action_problems(
             format!("no flow {id:?}"),
         )];
     };
-    if flow.owner.as_deref() != Some(c.id.as_str()) {
-        return bad(format!(
-            "{:?} isn't a flow this custom connection owns",
-            flow.name
-        ));
+    if flow.owner.as_deref() != Some(d.id) {
+        return bad(format!("{:?} isn't a flow this {} owns", flow.name, d.what));
     }
     if !flow
         .triggers
@@ -1016,14 +1069,12 @@ fn flow_action_problems(
 }
 
 /// A source's expressions compile, and its `{scope}` refs name what's in
-/// scope: `params`, checked against `defs`. In an action, `input` is the
-/// action's params, as a name in expressions.
+/// scope: `params`, checked against `defs`.
 fn sources<T>(
     source: &Source<T>,
     here: &mut Vec<PathSegment>,
     defs: &BTreeMap<String, ParamDef>,
-    _in_action: bool,
-    ctx: &Context<'_>,
+    ctx: &Checks<'_>,
     errors: &mut Vec<Problem>,
 ) {
     source.walk(here, &mut |at, part| match part {

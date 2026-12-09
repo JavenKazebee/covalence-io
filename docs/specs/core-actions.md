@@ -5,7 +5,7 @@
 
 Everything Covalence itself can do (navigate a surface, inject input, scroll a list, cancel a flow) is an action, used by flows, sinks, custom connections and the API exactly as a plugin's actions are, with the same gate, journal, `why` and typing. Each is an action **of the kind it acts on**: a surface, a component or a flow is the target, as a connection is for its own actions ([overview: one interface](overview.md#one-interface-for-every-kind-m11)). A built-in connection, `core`, is there for what's system-wide.
 
-**Markers.** **(M6)** is [M6](../milestones/m6-primitives.md). **(M7)** is [M7](../milestones/m7-surfaces-from-plugins.md). **(M11)** is [M11](../milestones/m11-one-interface.md), not built yet: a component's declared actions and surfaces made of others. **(Later)** has no milestone yet.
+**Markers.** **(M6)** is [M6](../milestones/m6-primitives.md). **(M7)** is [M7](../milestones/m7-surfaces-from-plugins.md). **(M11)** is [M11](../milestones/m11-one-interface.md), not built yet: surfaces made of others. **(Later)** has no milestone yet.
 
 ---
 
@@ -47,7 +47,7 @@ Each table's actions are that kind's, with no parameter naming it.
 |---|---|---|---|---|
 | `scroll` | `{child: string, to?: integer, by?: integer}` | `{offset}` | internal | Moves a child with `forEach` and `overflow: "scroll"` ([composition §8.2](composition.md#82-one-child-per-item)): to `to`, default where it is, plus `by`, kept within its items. `child` is its slugs from the shown component down, joined by `/`. Journaled as a core patch of its offset, and answers once the surfaces have been sent their outputs. The target must be a shown component (`unknownComponent`). Errors `unknownChild` |
 
-**(M11)** A component also accepts the actions it declares, each running a flow it owns ([composition §7.5](composition.md#75-a-components-own-state-events-and-actions-m11)).
+A component also accepts the actions it declares, each running a flow it owns ([composition §7.5](composition.md#75-a-components-own-state-events-and-actions)). They're `internal`.
 
 ### 3.3 On a flow
 

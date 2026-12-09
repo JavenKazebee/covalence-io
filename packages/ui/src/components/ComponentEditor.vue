@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from "vue";
 import { api, ApiError } from "../api";
 import type { ControlBinding, RuntimeProblem } from "../bindings/model";
 import { usePreviews } from "../bindings/usePreviews";
@@ -39,9 +39,12 @@ import {
   type Level,
   type Preset,
   type Show,
+  componentReservedState,
 } from "../surfaces/model";
+import { declaredFromDraft, declaredToDraft, type ActionDraft, type DeclaredDraft } from "../custom-connections/model";
 import BindingEditor from "./bindings/BindingEditor.vue";
 import ChildPanel from "./ChildPanel.vue";
+import DeclaredPanels from "./DeclaredPanels.vue";
 import InstancePanel from "./InstancePanel.vue";
 import OwnedFlows from "./OwnedFlows.vue";
 import ParamDefsEditor from "./ParamDefsEditor.vue";
@@ -168,10 +171,33 @@ function patchShow(fields: Partial<Show>) {
 const saveError = ref<string | null>(null);
 const savedNote = ref<string | null>(null);
 
+// ---- State, actions and events (composition spec §7.5) ----
+
+// Deeply reactive, so the event-source editor can edit events in place, but
+// typed without unwrapping: sources nest too deeply for `UnwrapRef`.
+const declared = ref(null) as unknown as Ref<DeclaredDraft>;
+declared.value = declaredToDraft({});
+const declaredErrors = ref<Record<string, string>>({});
+const declaredPanels = ref<InstanceType<typeof DeclaredPanels> | null>(null);
+/** Takes what the component declares, keeping actions still waiting for a flow. */
+function resetDeclared(c: Component | undefined) {
+  const pending = declared.value.actions.filter((a) => a.flow === "");
+  declared.value = declaredToDraft(c ?? {});
+  declared.value.actions.push(...pending);
+  declaredErrors.value = {};
+}
+/** A flow was made or picked for an action: the component names it, and is saved. */
+async function chose(a: ActionDraft, flow: string) {
+  a.flow = flow;
+  await saveSettings();
+}
+
 watch(
   [() => props.id, () => component.value !== undefined],
-  () => {
+  ([id], previous) => {
     draft.value = component.value === undefined ? null : { ...component.value };
+    if (previous?.[0] !== id) declared.value = declaredToDraft({});
+    resetDeclared(component.value);
     saveError.value = null;
     savedNote.value = null;
   },
@@ -244,14 +270,26 @@ async function saveSettings(bindings?: ControlBinding[]): Promise<boolean> {
   if (draft.value === null) return false;
   saveError.value = null;
   savedNote.value = null;
+  const errors: Record<string, string> = {};
+  const own = isInstance.value ? {} : declaredFromDraft(declared.value, componentReservedState, errors);
+  declaredErrors.value = errors;
+  if (Object.keys(errors).length > 0) {
+    saveError.value = "Fix the highlighted fields first.";
+    return false;
+  }
   try {
     // With its bindings as they are now: they're saved one by one, above.
-    const saved = await surfaces.saveComponent({
+    const body: Component = {
       ...draft.value,
       name: draft.value.name.trim(),
       bindings: bindings ?? component.value?.bindings,
-    });
+    };
+    delete body.state;
+    delete body.actions;
+    delete body.events;
+    const saved = await surfaces.saveComponent({ ...body, ...own });
     draft.value = { ...(surfaces.component(saved.component.id) ?? saved.component) };
+    resetDeclared(draft.value);
     problems.value = saved.warnings.map((p) => ({ ...p, warning: true }));
     savedNote.value = saved.warnings.length > 0 ? saved.warnings.map((w) => w.message).join(" ") : "Saved.";
     return true;
@@ -929,6 +967,36 @@ async function remove() {
         </button>
       </div>
     </section>
+
+    <template v-if="!isInstance">
+      <DeclaredPanels
+        ref="declaredPanels"
+        v-model="declared"
+        :owner="component.id"
+        :owner-name="component.name"
+        what="component"
+        :home="homeOf('component', component)"
+        :param-names="Object.keys(paramDefs)"
+        :problems="problems"
+        :local-errors="declaredErrors"
+        controls
+        @chosen="chose"
+      />
+      <section class="panel row">
+        <button
+          type="button"
+          :disabled="declaredPanels?.anyBad ?? false"
+          @click="saveSettings()"
+        >
+          Save
+        </button>
+        <span
+          v-if="saveError"
+          class="error"
+          role="alert"
+        >{{ saveError }}</span>
+      </section>
+    </template>
 
     <section
       v-if="!isInstance"

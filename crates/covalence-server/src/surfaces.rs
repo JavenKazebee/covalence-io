@@ -452,6 +452,7 @@ impl EntityKind for Component {
                 evaluator: &*app.evaluator,
                 others: &others,
                 components: &components,
+                flows: &read(&app.flows),
             },
         )
     }
@@ -651,6 +652,13 @@ impl App {
             this.param_cells(),
             None,
         );
+        app.dataflow
+            .replace(&component::cell_prefix(&this.id), this.state_cells(), None);
+        let before = crate::write(&app.component_writable)
+            .remove(&this.id)
+            .unwrap_or_default();
+        let now = sync_component_state(app.core.shared(), this, &before);
+        crate::write(&app.component_writable).insert(this.id.clone(), now);
         let new = this.runtime_bindings();
         let gone: Vec<String> = read(&app.bindings)
             .values()
@@ -675,6 +683,15 @@ impl App {
             self.surfaces.remove_component(id)?;
             self.dataflow
                 .replace(&compose::param_prefix(id, None), Vec::new(), None);
+            self.dataflow
+                .replace(&component::cell_prefix(id), Vec::new(), None);
+            // Its writable state goes with it (composition spec §7.5).
+            for gone in crate::write(&self.component_writable)
+                .remove(id)
+                .unwrap_or_default()
+            {
+                crate::variables::clear(self.core.shared(), &gone);
+            }
             let gone: Vec<String> = read(&self.bindings)
                 .values()
                 .filter(|b| &b.component == id)
@@ -695,4 +712,17 @@ impl App {
             .replace(&binding::helper_cell_id(id, ""), Vec::new(), None);
         crate::write(&self.bindings).remove(id);
     }
+}
+
+/// Gives a shown component's writable state, and its children's, their
+/// values (composition spec §7.5). Returns where its writable leaves are.
+pub(crate) fn sync_component_state(
+    shared: &covalence_core::Shared,
+    shown: &Component,
+    before: &BTreeSet<covalence_core::state::StatePath>,
+) -> BTreeSet<covalence_core::state::StatePath> {
+    let places = shown.state_places();
+    let writable: Vec<_> = places.iter().flat_map(|p| p.writable()).collect();
+    let leaves = places.iter().flat_map(|p| p.leaves()).collect();
+    crate::custom_connections::sync_leaves(shared, &writable, &leaves, before)
 }

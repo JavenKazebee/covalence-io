@@ -6,11 +6,7 @@ import { homeOf, usesOf, type ParamDef } from "../compose/model";
 import {
   customConnectionFromDraft,
   customConnectionToDraft,
-  freshId,
-  newActionDraft,
   newCustomConnectionDraft,
-  newEventDraft,
-  newStateLeaf,
   type ActionDraft,
   type CustomConnectionDraft,
 } from "../custom-connections/model";
@@ -21,12 +17,9 @@ import { useCatalogStore } from "../stores/catalog";
 import { useComposeStore } from "../stores/compose";
 import { useFlowsStore } from "../stores/flows";
 import { useSurfacesStore } from "../stores/surfaces";
-import EventSourceInput from "./EventSourceInput.vue";
-import ActionFlow from "./ActionFlow.vue";
-import ExprInput from "./ExprInput.vue";
+import DeclaredPanels from "./DeclaredPanels.vue";
 import InstancePanel from "./InstancePanel.vue";
 import OwnedFlows from "./OwnedFlows.vue";
-import CellPanel from "./CellPanel.vue";
 import ParamDefsEditor from "./ParamDefsEditor.vue";
 import SourceInput from "./SourceInput.vue";
 
@@ -94,18 +87,9 @@ async function chose(a: ActionDraft, flow: string) {
   await save();
 }
 
-function addAction() {
-  draft.value?.actions.push(newActionDraft(freshId("action", draft.value.actions.map((a) => a.id))));
-}
-function addEvent() {
-  draft.value?.events.push(newEventDraft(freshId("event", draft.value.events.map((e) => e.id))));
-}
-const statePanels = ref<InstanceType<typeof CellPanel>[]>([]);
+const declaredPanels = ref<InstanceType<typeof DeclaredPanels> | null>(null);
 /** Whether a state value's options or initial value don't parse. */
-const stateBad = computed(() => statePanels.value.some((p) => p.anyBad));
-function addLeaf() {
-  draft.value?.state.push(newStateLeaf(freshId("value", draft.value.state.map((l) => l.path))));
-}
+const stateBad = computed(() => declaredPanels.value?.anyBad ?? false);
 
 // ---- Saving ----
 
@@ -264,262 +248,55 @@ async function detach() {
         />
       </section>
 
-      <section class="panel">
-        <h3>State</h3>
-        <p class="muted">
-          Each value is computed, with <code>params</code> and <code>state</code> in scope
-          (<code>target(params.switcher).program == params.input</code>), or set by the flows it owns, with
-          <code>set</code> on <code>state.&lt;path&gt;</code>.
-        </p>
-        <ul class="list">
-          <li
-            v-for="(leaf, i) in draft.state"
-            :key="leaf.key"
-            class="leaf"
+      <DeclaredPanels
+        ref="declaredPanels"
+        v-model="draft"
+        :owner="draft.id"
+        :owner-name="draft.name"
+        what="custom connection"
+        :home="draft.alias"
+        :param-names="Object.keys(draft.params)"
+        :problems="problems"
+        :local-errors="localErrors"
+        @chosen="chose"
+      >
+        <template #state>
+          <h4>Connected</h4>
+          <p
+            v-if="draft.connected === null"
+            class="muted"
           >
-            <div class="row">
-              <input
-                v-model="leaf.path"
-                class="mono"
-                :aria-label="`State ${i + 1} path`"
-                placeholder="tally.program"
-                spellcheck="false"
-              >
-              <button
-                type="button"
-                class="secondary icon"
-                :aria-label="`Remove state ${leaf.path}`"
-                @click="draft.state.splice(i, 1)"
-              >
-                ×
-              </button>
-              <small
-                v-if="localErrors[`state/${leaf.key}`]"
-                class="error"
-              >{{ localErrors[`state/${leaf.key}`] }}</small>
-            </div>
-            <CellPanel
-              ref="statePanels"
-              v-model="leaf.cell"
-              :id-prefix="`state-${leaf.key}`"
-              writable
-              :blank-reducer="{ use: 'toggle', on: { from: '' } }"
-              :problems="at('state', leaf.path, 'value')"
-            />
-          </li>
-        </ul>
-        <button
-          type="button"
-          class="secondary"
-          @click="addLeaf"
-        >
-          Add a value
-        </button>
-        <h4>Connected</h4>
-        <p
-          v-if="draft.connected === null"
-          class="muted"
-        >
-          When every connection param that's bound is connected.
-          <button
-            type="button"
-            class="secondary"
-            @click="draft.connected = newSource('expr')"
-          >
-            Set a condition
-          </button>
-        </p>
-        <div
-          v-else
-          class="row"
-        >
-          <SourceInput
-            v-model="draft.connected"
-            label="Connected"
-            expect="boolean"
-            :problems="at('connected')"
-            top
-          />
-          <button
-            type="button"
-            class="secondary icon"
-            aria-label="Use the default"
-            @click="draft.connected = null"
-          >
-            ×
-          </button>
-        </div>
-      </section>
-
-      <section class="panel">
-        <h3>Actions</h3>
-        <p class="muted">
-          Each runs a flow the custom connection owns: one action passed on to a connection, edited here, or a flow with
-          more steps. Its steps read the action's params as <code>input</code>.
-        </p>
-        <ul class="list">
-          <li
-            v-for="(a, i) in draft.actions"
-            :key="a.key"
-            class="action"
-            :data-action="a.id"
-          >
-            <div class="row">
-              <input
-                v-model="a.id"
-                class="mono"
-                :aria-label="`Action ${i + 1} ID`"
-                spellcheck="false"
-              >
-              <input
-                v-model="a.name"
-                :aria-label="`Action ${a.id} name`"
-                placeholder="Name"
-              >
-              <button
-                type="button"
-                class="secondary icon"
-                :aria-label="`Remove action ${a.id}`"
-                @click="draft.actions.splice(i, 1)"
-              >
-                ×
-              </button>
-            </div>
-            <ActionFlow
-              :custom-connection="draft.id"
-              :custom-connection-name="draft.name"
-              :action="a.id"
-              :params="a.params"
-              :result="a.result"
-              :flow="a.flow"
-              :param-names="Object.keys(draft.params)"
-              @chosen="chose(a, $event)"
-            />
-            <details>
-              <summary>Params and result schemas</summary>
-              <label :for="`params-${a.key}`">Params (JSON Schema)</label>
-              <textarea
-                :id="`params-${a.key}`"
-                v-model="a.params"
-                class="mono"
-                rows="4"
-                spellcheck="false"
-              />
-              <small
-                v-if="localErrors[`actions/${a.key}/params`]"
-                class="error"
-              >{{ localErrors[`actions/${a.key}/params`] }}</small>
-              <label :for="`result-${a.key}`">Result (JSON Schema, optional)</label>
-              <textarea
-                :id="`result-${a.key}`"
-                v-model="a.result"
-                class="mono"
-                rows="3"
-                spellcheck="false"
-              />
-              <small
-                v-if="localErrors[`actions/${a.key}/result`]"
-                class="error"
-              >{{ localErrors[`actions/${a.key}/result`] }}</small>
-            </details>
-            <ul
-              v-if="at('actions', a.id).length > 0"
-              class="problems"
+            When every connection param that's bound is connected.
+            <button
+              type="button"
+              class="secondary"
+              @click="draft.connected = newSource('expr')"
             >
-              <li
-                v-for="(p, j) in at('actions', a.id)"
-                :key="j"
-                :class="p.warning ? 'warn' : 'error'"
-              >
-                {{ p.message }}
-              </li>
-            </ul>
-          </li>
-        </ul>
-        <button
-          type="button"
-          class="secondary"
-          @click="addAction"
-        >
-          Add action
-        </button>
-      </section>
-
-      <section class="panel">
-        <h3>Events</h3>
-        <p class="muted">
-          Re-emitted at <code>{{ draft.alias || "…" }}:&lt;id&gt;</code> from events it hears, with <code>params</code>
-          in scope, so <code>{target: {expr: "params.switcher"}}</code> hears its own switcher.
-        </p>
-        <ul class="list">
-          <li
-            v-for="(e, i) in draft.events"
-            :key="e.key"
-            :data-event="e.id"
+              Set a condition
+            </button>
+          </p>
+          <div
+            v-else
+            class="row"
           >
-            <div class="row">
-              <input
-                v-model="e.id"
-                class="mono"
-                :aria-label="`Event ${i + 1} ID`"
-                spellcheck="false"
-              >
-              <input
-                v-model="e.name"
-                :aria-label="`Event ${e.id} name`"
-                placeholder="Name"
-              >
-              <button
-                type="button"
-                class="secondary icon"
-                :aria-label="`Remove event ${e.id}`"
-                @click="draft.events.splice(i, 1)"
-              >
-                ×
-              </button>
-            </div>
-            <div class="row">
-              <span class="muted">from</span>
-              <EventSourceInput
-                v-model="e.trigger"
-                :index="i"
-                :problems="at('events', e.id)"
-              />
-            </div>
-            <div class="row">
-              <span class="muted">only if</span>
-              <ExprInput
-                :model-value="e.trigger.filter ?? ''"
-                :label="`Event ${e.id} filter`"
-                placeholder="Always"
-                :problems="at('events', e.id, 'filter')"
-                @update:model-value="e.trigger.filter = $event"
-              />
-            </div>
             <SourceInput
-              v-if="e.payload !== null"
-              v-model="e.payload"
-              :label="`Event ${e.id} payload`"
-              :problems="at('events', e.id, 'payload')"
+              v-model="draft.connected"
+              label="Connected"
+              expect="boolean"
+              :problems="at('connected')"
               top
             />
             <button
               type="button"
-              class="secondary"
-              @click="e.payload = e.payload === null ? { expr: 'trigger.payload' } : null"
+              class="secondary icon"
+              aria-label="Use the default"
+              @click="draft.connected = null"
             >
-              {{ e.payload === null ? "Set its payload" : "Pass the payload on as it is" }}
+              ×
             </button>
-          </li>
-        </ul>
-        <button
-          type="button"
-          class="secondary"
-          @click="addEvent"
-        >
-          Add event
-        </button>
-      </section>
+          </div>
+        </template>
+      </DeclaredPanels>
 
       <section class="panel">
         <h3>Flows</h3>

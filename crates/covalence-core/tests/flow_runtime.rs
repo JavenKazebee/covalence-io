@@ -1349,12 +1349,14 @@ async fn a_plugin_source_matches_every_connection_of_it() {
     let world = World::new();
     world.runtime.set_targets(vec![
         TargetView {
-            conn: VH.into(),
+            kind: covalence_core::select::TargetKind::Connection,
+            id: VH.into(),
             plugin: "videohub".into(),
             template: None,
         },
         TargetView {
-            conn: VH2.into(),
+            kind: covalence_core::select::TargetKind::Connection,
+            id: VH2.into(),
             plugin: "atem".into(),
             template: None,
         },
@@ -1460,12 +1462,14 @@ async fn a_target_held_in_vars_is_checked_against_its_plugin() {
     let world = World::new();
     world.runtime.set_targets(vec![
         TargetView {
-            conn: VH.into(),
+            kind: covalence_core::select::TargetKind::Connection,
+            id: VH.into(),
             plugin: "videohub".into(),
             template: None,
         },
         TargetView {
-            conn: VH2.into(),
+            kind: covalence_core::select::TargetKind::Connection,
+            id: VH2.into(),
             plugin: "atem".into(),
             template: None,
         },

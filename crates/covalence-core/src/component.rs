@@ -16,6 +16,7 @@ use serde_json::Value as Json;
 
 use crate::binding::{self, ControlBinding};
 use crate::compose;
+use crate::custom_connection::{DeclaredAction, DeclaredEvent, StateCell};
 use crate::flow::{Code, Problem, Report};
 use crate::param::ParamDef;
 use crate::select::{ControlView, Controls, Entities, Selector};
@@ -54,6 +55,13 @@ pub struct Component {
     pub bindings: Vec<ControlBinding>,
     /// Components on some of its controls, by slug (composition spec §8).
     pub children: BTreeMap<String, Child>,
+    /// Its state at `<home>.<path>`, by dotted path, per instance
+    /// (composition spec §7.5). An instance has its template's.
+    pub state: BTreeMap<String, StateCell>,
+    /// Each runs a flow it owns, per instance (composition spec §7.5).
+    pub actions: BTreeMap<String, DeclaredAction>,
+    /// Events it re-emits at its home (composition spec §7.5).
+    pub events: BTreeMap<String, DeclaredEvent>,
     /// Shown on surfaces, and when (composition spec §7.3). Absent, it's
     /// only used inside other components.
     pub show: Option<Show>,
@@ -256,6 +264,99 @@ pub struct Part {
     pub item: Option<compose::Item>,
     /// `item`, `index` and `key`, while its own params are bound: an item's.
     pub values: Vec<(String, covalence_protocol::Value)>,
+    /// Its container's home, which its params' sources read as `state`,
+    /// when the container declares state (composition spec §7.5).
+    pub outer_state: Option<StatePath>,
+    /// Its template's state, actions and events, per part (composition
+    /// spec §7.5).
+    pub state: BTreeMap<String, StateCell>,
+    pub actions: BTreeMap<String, DeclaredAction>,
+    pub events: BTreeMap<String, DeclaredEvent>,
+}
+
+impl Part {
+    /// `params` and `state` where its own state's sources are evaluated.
+    pub fn named(&self) -> Vec<(String, StatePath)> {
+        named(self.params_at.as_ref(), &self.home, !self.state.is_empty())
+    }
+}
+
+/// `params` and `state` in a component's own scope: its `<home>.params`,
+/// and its home when it declares state (composition spec §7.5).
+fn named(params: Option<&StatePath>, home: &StatePath, state: bool) -> Vec<(String, StatePath)> {
+    params
+        .map(|p| ("params".to_owned(), p.clone()))
+        .into_iter()
+        .chain(state.then(|| ("state".to_owned(), home.clone())))
+        .collect()
+}
+
+/// First segments a component's state path can't have: what else is at its
+/// home (composition spec §7.5).
+pub const RESERVED_STATE: &[&str] = &["params", "controls", "parts", "flows", "items", "offset"];
+
+/// Where a state leaf is: `<home>.<path>`.
+pub fn state_home(home: &StatePath, path: &str) -> StatePath {
+    let mut home = home.clone();
+    home.path
+        .extend(path.split('.').map(|k| PathSegment::Key(k.to_owned())));
+    home
+}
+
+/// The prefix of a shown component's state cells, its children's included:
+/// `component:<id>/`.
+pub fn cell_prefix(id: &str) -> String {
+    format!("component:{id}/")
+}
+
+/// One place a component's state is: a shown component or a child of one.
+pub struct StatePlace<'a> {
+    /// The shown component's ID, or the child's `<container>/<slug>`.
+    pub id: &'a str,
+    pub home: StatePath,
+    pub state: &'a BTreeMap<String, StateCell>,
+    pub named: Vec<(String, StatePath)>,
+    pub values: Vec<(String, covalence_protocol::Value)>,
+}
+
+impl StatePlace<'_> {
+    /// Its computed leaves' cells.
+    fn cells(&self) -> Vec<crate::dataflow::CellDef> {
+        self.state
+            .iter()
+            .filter_map(|(path, cell)| {
+                let source = cell.value.clone()?;
+                Some(crate::dataflow::CellDef {
+                    named: self.named.clone(),
+                    values: self.values.clone(),
+                    journal: crate::dataflow::journal_mode(cell.journal.as_ref()),
+                    to: cell.to.clone(),
+                    ..crate::dataflow::CellDef::new(
+                        format!("{}{}/{path}", cell_prefix(""), self.id),
+                        state_home(&self.home, path),
+                        source,
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// Its writable leaves, where each is.
+    pub fn writable(&self) -> Vec<(StatePath, &StateCell)> {
+        self.state
+            .iter()
+            .filter(|(_, c)| c.is_writable())
+            .map(|(path, c)| (state_home(&self.home, path), c))
+            .collect()
+    }
+
+    /// Every leaf's place, computed or writable.
+    pub fn leaves(&self) -> Vec<StatePath> {
+        self.state
+            .keys()
+            .map(|path| state_home(&self.home, path))
+            .collect()
+    }
 }
 
 /// A component as it's stored and sent. An instance's `params` are
@@ -278,6 +379,12 @@ struct Wire {
     bindings: Vec<ControlBinding>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     children: BTreeMap<String, Child>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    state: serde_json::Map<String, Json>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    actions: BTreeMap<String, DeclaredAction>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    events: BTreeMap<String, DeclaredEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     show: Option<Show>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -294,6 +401,9 @@ impl TryFrom<Wire> for Component {
                 ("controls", w.controls.is_some()),
                 ("bindings", !w.bindings.is_empty()),
                 ("children", !w.children.is_empty()),
+                ("state", !w.state.is_empty()),
+                ("actions", !w.actions.is_empty()),
+                ("events", !w.events.is_empty()),
             ] {
                 if has {
                     return Err(format!(
@@ -321,6 +431,18 @@ impl TryFrom<Wire> for Component {
                 params.insert(name, def);
             }
         }
+        let mut state = BTreeMap::new();
+        for (k, v) in w.state {
+            if !v.is_object() {
+                return Err(format!(
+                    "state.{k}: a state leaf is a cell, {{value: …}}, or writable, {{schema, initial}}"
+                ));
+            }
+            let cell: StateCell = serde_json::from_value(v).map_err(|e| {
+                format!("state.{k}: {e}; state is keyed by dotted path, {{\"tally.program\": {{value: …}}}}")
+            })?;
+            state.insert(k, cell);
+        }
         Ok(Component {
             id: w.id,
             name: w.name,
@@ -331,6 +453,9 @@ impl TryFrom<Wire> for Component {
             controls: w.controls.unwrap_or_default(),
             bindings: w.bindings,
             children: w.children,
+            state,
+            actions: w.actions,
+            events: w.events,
             show: w.show,
             for_each: w.for_each,
             ..Component::default()
@@ -370,6 +495,21 @@ impl From<Component> for Wire {
             } else {
                 c.children
             },
+            state: if instance {
+                serde_json::Map::new()
+            } else {
+                c.state
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            serde_json::to_value(v).expect("a state leaf encodes as JSON"),
+                        )
+                    })
+                    .collect()
+            },
+            actions: if instance { BTreeMap::new() } else { c.actions },
+            events: if instance { BTreeMap::new() } else { c.events },
             show: c.show,
             for_each: c.for_each,
         }
@@ -461,6 +601,9 @@ impl Component {
             controls: template.controls.clone(),
             bindings: template.bindings.clone(),
             children: template.children.clone(),
+            state: template.state.clone(),
+            actions: template.actions.clone(),
+            events: template.events.clone(),
             show: self.show.clone(),
             items: self.items.clone(),
             for_each: self.for_each.clone(),
@@ -575,6 +718,7 @@ impl Component {
                 controls: &controls,
                 chain: &chain,
                 item: None,
+                state: !c.state.is_empty(),
             },
             &c.children,
             components,
@@ -629,6 +773,83 @@ impl Component {
         (!self.params.is_empty()).then(|| self.home().key("params"))
     }
 
+    /// `params` and `state` where its own state's sources and its owned
+    /// flows are evaluated (composition spec §7.5).
+    pub fn named(&self) -> Vec<(String, StatePath)> {
+        named(
+            self.params_at().as_ref(),
+            &self.home(),
+            !self.state.is_empty(),
+        )
+    }
+
+    /// Its writable leaves' paths, which the flows it owns set.
+    pub fn writable(&self) -> BTreeSet<String> {
+        writable(&self.state)
+    }
+
+    /// Where its state is while it's shown (composition spec §7.5): its own,
+    /// then each child's that declares any. None for a component that isn't
+    /// shown, or a shown instance with `forEach`, which is its items.
+    pub fn state_places(&self) -> Vec<StatePlace<'_>> {
+        if self.show.is_none()
+            || self.is_abstract()
+            || (self.for_each.is_some() && self.item.is_none())
+        {
+            return Vec::new();
+        }
+        let own = (!self.state.is_empty()).then(|| StatePlace {
+            id: &self.id,
+            home: self.home(),
+            state: &self.state,
+            named: self.named(),
+            values: self.item_values(),
+        });
+        own.into_iter()
+            .chain(
+                self.parts
+                    .iter()
+                    .filter(|p| !p.state.is_empty())
+                    .map(|p| StatePlace {
+                        id: &p.id,
+                        home: p.home.clone(),
+                        state: &p.state,
+                        named: p.named(),
+                        values: p.values.clone(),
+                    }),
+            )
+            .collect()
+    }
+
+    /// Its computed state's cells, and its children's (prefix [`cell_prefix`]).
+    pub fn state_cells(&self) -> Vec<crate::dataflow::CellDef> {
+        self.state_places()
+            .iter()
+            .flat_map(StatePlace::cells)
+            .collect()
+    }
+
+    /// Its own actions and the ones its kind takes (composition spec §7.5,
+    /// core actions spec §3), as a manifest.
+    pub fn manifest(&self) -> covalence_protocol::plugin::Manifest {
+        let kind = crate::select::TargetKind::Component;
+        let builtin = crate::core_conn::kind_manifest(kind)
+            .map(|m| {
+                m.actions
+                    .iter()
+                    .map(|a| serde_json::to_value(a).expect("an action encodes as JSON"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        crate::custom_connection::declared_manifest(
+            kind.as_str(),
+            &self.name,
+            &self.actions,
+            &self.events,
+            builtin,
+        )
+    }
+
     /// The cells its params are while it's shown (composition spec §1): one
     /// per param that's bound or has a default, at `<home>.params.<name>`.
     /// None for a component that isn't shown, or an abstract template,
@@ -654,6 +875,11 @@ impl Component {
                 .outer
                 .iter()
                 .map(|p| ("params".to_owned(), p.clone()))
+                .chain(
+                    part.outer_state
+                        .iter()
+                        .map(|h| ("state".to_owned(), h.clone())),
+                )
                 .collect();
             cells.extend(
                 compose::param_cells(
@@ -679,10 +905,12 @@ impl Component {
     pub fn runtime_bindings(&self) -> Vec<ControlBinding> {
         let params = self.params_at();
         // An item's helpers live under its home (composition spec §4).
+        let state = (!self.state.is_empty()).then(|| self.home());
         let own = self.bindings.iter().map(|b| ControlBinding {
             id: binding_id(&self.id, &b.id),
             component: self.id.clone(),
             params: params.clone(),
+            state: state.clone(),
             part: self.item.as_ref().map(|_| (self.home(), b.control.clone())),
             ..b.clone()
         });
@@ -692,6 +920,7 @@ impl Component {
                     id: binding_id(&part.id, &b.id),
                     component: self.id.clone(),
                     params: part.params_at.clone(),
+                    state: (!part.state.is_empty()).then(|| part.home.clone()),
                     part: Some((part.home.clone(), b.control.clone())),
                     control: part.controls.get(&b.control)?.clone(),
                     ..b.clone()
@@ -703,6 +932,57 @@ impl Component {
 
     pub fn control(&self, id: &str) -> Option<&ControlSpec> {
         self.controls.iter().find(|c| c.id == id)
+    }
+}
+
+/// The paths of the writable leaves of `state`.
+pub fn writable(state: &BTreeMap<String, StateCell>) -> BTreeSet<String> {
+    state
+        .iter()
+        .filter(|(_, c)| c.is_writable())
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+/// The component a target names (plugin protocol spec §13.9): a shown one,
+/// an item of one (`<id>[<key>]`) or a child (`<id>/<slug>…`), with what
+/// it declares, as the app keeps them. A child is its part.
+pub enum Named<'a> {
+    Shown(&'a Component),
+    Part(&'a Component, &'a Part),
+}
+
+impl<'a> Named<'a> {
+    pub fn find(id: &str, components: &'a BTreeMap<ComponentId, Component>) -> Option<Self> {
+        if let Some(c) = components.get(id) {
+            return Some(Named::Shown(c));
+        }
+        let base = id.split(['/', '[']).next()?;
+        let c = components.get(base)?;
+        for shown in c.shown_all() {
+            if shown.id == id {
+                return Some(Named::Shown(shown));
+            }
+            if let Some(p) = shown.parts.iter().find(|p| p.id == id) {
+                return Some(Named::Part(shown, p));
+            }
+        }
+        None
+    }
+
+    /// The template it's an instance of, if any.
+    pub fn template(&self) -> Option<&'a str> {
+        match self {
+            Named::Shown(c) => c.template.as_deref(),
+            Named::Part(_, p) => Some(&p.template),
+        }
+    }
+
+    pub fn actions(&self) -> &'a BTreeMap<String, DeclaredAction> {
+        match self {
+            Named::Shown(c) => &c.actions,
+            Named::Part(_, p) => &p.actions,
+        }
     }
 }
 
@@ -720,6 +1000,8 @@ struct Container<'a> {
     chain: &'a compose::InstanceChain,
     /// The `forEach` item it is, or is inside.
     item: Option<&'a compose::Item>,
+    /// It declares state, which its children's params read as `state`.
+    state: bool,
 }
 
 #[derive(Default)]
@@ -791,6 +1073,10 @@ fn expand(
             bindings: template.bindings.clone(),
             item: container.item.cloned(),
             values: Vec::new(),
+            outer_state: container.state.then(|| container.home.clone()),
+            state: template.state.clone(),
+            actions: template.actions.clone(),
+            events: template.events.clone(),
         });
         expand(
             &Container {
@@ -802,6 +1088,7 @@ fn expand(
                 controls: &controls,
                 chain: &chain,
                 item: container.item,
+                state: !template.state.is_empty(),
             },
             &template.children,
             components,
@@ -873,6 +1160,10 @@ fn expand_list(
             bindings: template.bindings.clone(),
             item: Some(item.clone()),
             values: item.values(),
+            outer_state: container.state.then(|| container.home.clone()),
+            state: template.state.clone(),
+            actions: template.actions.clone(),
+            events: template.events.clone(),
         });
         expand(
             &Container {
@@ -884,6 +1175,7 @@ fn expand_list(
                 controls: &controls,
                 chain: &chain,
                 item: Some(item),
+                state: !template.state.is_empty(),
             },
             &template.children,
             components,
@@ -909,6 +1201,8 @@ pub struct Context<'a> {
     /// Every component, instances with their templates' bodies: for an
     /// instance's template, and a template's instances.
     pub components: &'a BTreeMap<ComponentId, Component>,
+    /// Every flow, by ID: an action's owned flow (composition spec §7.5).
+    pub flows: &'a BTreeMap<String, crate::flow::Flow>,
 }
 
 /// Checks a component: its own fields ([`surface::validate_fields`]), each
@@ -940,6 +1234,23 @@ pub fn validate(component: &Component, ctx: &Context<'_>) -> Report {
     }
     errors.extend(template_problems(component, ctx));
     errors.extend(children_problems(component, ctx));
+    errors.extend(crate::custom_connection::declared_problems(
+        &crate::custom_connection::Declares {
+            id: &component.id,
+            what: "component",
+            params: &component.params,
+            state: &component.state,
+            actions: &component.actions,
+            events: &component.events,
+            reserved: RESERVED_STATE,
+            controls: true,
+        },
+        &crate::custom_connection::Checks {
+            conns: ctx.conns,
+            flows: ctx.flows,
+            evaluator: ctx.evaluator,
+        },
+    ));
     let components = BTreeMap::from([(component.id.clone(), component.clone())]);
     let mut ids = BTreeSet::new();
     for (i, b) in component.bindings.iter().enumerate() {
@@ -1870,6 +2181,7 @@ mod tests {
                 evaluator: &evaluator,
                 others: &BTreeMap::new(),
                 components: &BTreeMap::new(),
+                flows: &BTreeMap::new(),
             },
         )
     }
@@ -2019,6 +2331,7 @@ mod tests {
                     evaluator: &evaluator,
                     others: &BTreeMap::new(),
                     components: &components,
+                    flows: &BTreeMap::new(),
                 },
             ))
         };

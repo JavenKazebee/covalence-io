@@ -672,25 +672,45 @@ impl Domain for Targets {
     const FORMS: &'static [&'static str] = &["plugin", "template"];
 }
 
-/// A connection as a selector sees it.
+/// A target as a selector sees it: a connection, or another kind's
+/// instance, whose events a selector can pick (composition spec §7.5).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TargetView {
-    pub conn: ConnId,
+    pub kind: TargetKind,
+    pub id: String,
+    /// A connection's plugin; empty for another kind.
     pub plugin: String,
-    /// A custom connection instance's template (composition spec §6.5).
+    /// The template it's an instance of (composition spec §6.5).
     pub template: Option<String>,
 }
 
+impl TargetView {
+    /// A plugin's connection.
+    pub fn conn(conn: impl Into<ConnId>, plugin: impl Into<String>) -> Self {
+        TargetView {
+            kind: TargetKind::Connection,
+            id: conn.into(),
+            plugin: plugin.into(),
+            template: None,
+        }
+    }
+
+    pub fn target(&self) -> Target {
+        Target::new(self.kind, self.id.clone())
+    }
+}
+
 impl Selector<Targets> {
-    /// The connections it picks, by connection ID.
+    /// The targets it picks: connections, by connection ID, or with a
+    /// `{template}` form, another kind's instances among `conns`.
     pub fn resolve(
         &self,
         conns: &[TargetView],
         mut eval: Option<&mut Eval<'_>>,
     ) -> Result<Vec<Target>, ExprError> {
         let mut sorted: Vec<&TargetView> = conns.iter().collect();
-        sorted.sort_by(|a, b| a.conn.cmp(&b.conn));
-        let index_of = |t: &Target| sorted.iter().position(|c| Some(&c.conn) == t.as_conn());
+        sorted.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
+        let index_of = |t: &Target| sorted.iter().position(|c| c.kind == t.kind && c.id == t.id);
         let from_expr = |v: &Json| serde_json::from_value::<Target>(v.clone()).ok();
         let form = |f: &TargetForm| -> BTreeSet<usize> {
             (0..sorted.len())
@@ -703,10 +723,7 @@ impl Selector<Targets> {
                 .collect()
         };
         let picked = resolve_in(self, sorted.len(), &index_of, &from_expr, &form, &mut eval)?;
-        Ok(picked
-            .into_iter()
-            .map(|i| Target::conn(sorted[i].conn.clone()))
-            .collect())
+        Ok(picked.into_iter().map(|i| sorted[i].target()).collect())
     }
 }
 

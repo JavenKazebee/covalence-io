@@ -16,9 +16,14 @@ import {
   bindingRuntime,
   newBindingId,
   asStored,
+  componentManifest,
+  declaringComponent,
   withTemplateBodies,
   type Component,
 } from "./model";
+import type { Manifest } from "../api";
+import { declaredFromDraft, declaredToDraft } from "../custom-connections/model";
+import { componentReservedState } from "./model";
 
 const page = (controls: Component["controls"]): Component => ({ id: "l", name: "L", slug: "l", controls, show: {} });
 
@@ -212,5 +217,54 @@ describe("children", () => {
       ["Camera strip", "tally", "Tally key"],
     ]);
     expect(chainAt(p, "k6", byId).length).toBe(1);
+  });
+});
+
+describe("a component's own state, actions and events (composition spec §7.5)", () => {
+  const strip: Component = {
+    id: "strip",
+    name: "Camera strip",
+    slug: "strip",
+    controls: [{ id: "tally" }],
+    params: { camera: { kind: "target", required: true } },
+    state: { mode: { schema: { enum: ["tally", "iris"] }, initial: "tally" }, live: { value: { expr: "target(params.camera).tally.program" } } },
+    actions: { setMode: { params: { type: "object", properties: { mode: { enum: ["tally", "iris"] } } }, flow: "f1" } },
+    events: { selected: { from: { controls: "tally" } as never, event: "press" } },
+  };
+  const page: Component = {
+    id: "page",
+    name: "Cameras",
+    slug: "cameras",
+    controls: [{ id: "k0" }],
+    show: {},
+    children: { s1: { template: "strip", controls: { tally: "k0" } } },
+  };
+  // As the server sends an instance: no body of its own.
+  const shown = { id: "shown", name: "Shown", slug: "shown", template: "strip", show: {} } as unknown as Component;
+
+  it("are an instance's template's, and saved with the template only", () => {
+    const instance = withTemplateBodies([strip, shown])[1]!;
+    expect(instance.actions).toEqual(strip.actions);
+    expect(asStored(instance)).toEqual(shown);
+  });
+
+  it("type a step on a shown component, an item or a child by its template's actions", () => {
+    const all = [strip, page, shown];
+    expect(declaringComponent("page/s1", all)?.id).toBe("strip");
+    expect(declaringComponent("shown", all)?.id).toBe("strip");
+    expect(declaringComponent('shown["a"]', all)?.id).toBe("strip");
+    expect(declaringComponent("page/nope", all)).toBeUndefined();
+    const kind = { id: "component", name: "Component", actions: [{ id: "scroll", name: "Scroll", params: {} }] } as unknown as Manifest;
+    expect(componentManifest(kind, strip).actions.map((a) => a.id)).toEqual(["scroll", "setMode"]);
+    expect(componentManifest(kind, page)).toBe(kind);
+  });
+
+  it("round-trip through the editor, and refuse a state path where its controls are", () => {
+    const errors: Record<string, string> = {};
+    const d = declaredToDraft(strip);
+    expect(declaredFromDraft(d, componentReservedState, errors)).toEqual({ state: strip.state, actions: strip.actions, events: strip.events });
+    d.state[0]!.path = "controls.x";
+    declaredFromDraft(d, componentReservedState, errors);
+    expect(Object.values(errors)).toEqual(["controls is where its controls are; pick another name."]);
   });
 });

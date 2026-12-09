@@ -51,7 +51,7 @@ The parts of Covalence, the terms it uses, and the decisions everything else res
 
 Covalence is **five kinds of thing** that all plug together the same way, built from **five primitives**. Product and component names use the chemistry theme; the UI uses plain words.
 
-**(M11)** marks what [M11](../milestones/m11-one-interface.md) proposes, which isn't built: events from every kind, a kind's state in `target(t)`, and the ports a kind doesn't have yet ([Foundations](#one-interface-for-every-kind-m11-1)).
+**(M11)** marks what [M11](../milestones/m11-one-interface.md) proposes, which isn't built: events from surfaces and flows, a kind's state in `target(t)`, and the ports a kind doesn't have yet ([Foundations](#one-interface-for-every-kind-m11-1)).
 
 ### One interface for every kind (M11)
 
@@ -61,7 +61,7 @@ Every kind offers the same ports, so anything can read, target, contain or reuse
 |---|---|---|---|---|---|---|---|
 | **Connection** | A configured, running instance of a **plugin** ("ProPresenter – FOH Mac"), with an **alias** used in expressions (`pp`) | config | its manifest's state | its manifest's | its manifest's | — | — |
 | **Custom connection** | A connection users make from other connections and flows: "Camera A". Its template is how devices from different plugins are controlled as one kind ([composition §6](composition.md#6-custom-connections)). Once called *composite* | `params` | declared state | declared, each running a flow it owns | declared | **(M11)** parts: custom connections | yes |
-| **Component** | Whatever is on a set of controls, at any size: one key, a strip, a whole page ([composition §7](composition.md#7-components)) | `params` | helpers; **(M11)** declared state | `scroll`; **(M11)** declared, each running a flow it owns | its controls'; **(M11)** declared | children: components | yes |
+| **Component** | Whatever is on a set of controls, at any size: one key, a strip, a whole page ([composition §7](composition.md#7-components)) | `params` | helpers; declared state | `scroll`; declared, each running a flow it owns | its controls'; declared | children: components | yes |
 | **Surface** | A physical or virtual control device, made of **controls**: Stream Deck, MIDI controller, fader panel, GPIO box, web panel ([surfaces](surfaces.md)) | — | its controls' input, what's shown | `navigate`, `inject`, `setBrightness`, **(Later)** `back` | its controls' | **(M11)** members: surfaces | — |
 | **Flow** | The single unit of automation: triggers, optional conditions and a tree of steps. Button action lists, rules and node graphs are all flows ([flows](flows.md)) | `params`, and `inputs` per run | its status, and `outputs` per run | `run`, `cancelRuns`, `setEnabled` | `started`, `finished`, `failed` | — (it calls others) | yes |
 

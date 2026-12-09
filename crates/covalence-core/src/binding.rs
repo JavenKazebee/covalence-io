@@ -43,6 +43,11 @@ pub struct ControlBinding {
     /// fills this in when it has params.
     #[serde(skip)]
     pub params: Option<StatePath>,
+    /// Where `state` is in its properties and helpers: its component's home,
+    /// when the component declares state (composition spec §7.5). Not
+    /// stored.
+    #[serde(skip)]
+    pub state: Option<StatePath>,
     /// For a binding inside a child (composition spec §8): the child's home
     /// and the control's ID in the child's template, where its helpers'
     /// cells are, `<child's home>.controls.<id>.<name>`. `control` is the
@@ -428,11 +433,13 @@ impl ControlBinding {
     }
 
     /// The names its properties and helpers have in scope that are state:
-    /// `params`, when its component has them.
+    /// `params`, when its component has them, and `state`, when it declares
+    /// any (composition spec §7.5).
     pub fn named(&self) -> Vec<(String, StatePath)> {
         self.params
             .iter()
             .map(|p| ("params".to_owned(), p.clone()))
+            .chain(self.state.iter().map(|h| ("state".to_owned(), h.clone())))
             .collect()
     }
 

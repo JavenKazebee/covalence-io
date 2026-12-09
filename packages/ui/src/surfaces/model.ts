@@ -1,7 +1,9 @@
 // Surfaces and components (surfaces spec §1, §2). Mirrors `covalence_core::surface`
 // by hand.
 
+import type { Manifest, ManifestAction } from "../api";
 import type { ControlBinding, RuntimeProblem } from "../bindings/model";
+import type { DeclaredAction, DeclaredEvent, StateCell } from "../custom-connections/model";
 import type { Problem } from "../flows/model";
 import { toExpr, type Aliases, type Source } from "../sources/model";
 
@@ -88,8 +90,40 @@ export interface Component {
   params?: Record<string, unknown>;
   /** Components on some of its controls, by slug (composition spec §8). */
   children?: Record<string, Child>;
+  /** Its state at `<home>.<path>`, per instance, by dotted path (composition spec §7.5). */
+  state?: Record<string, StateCell>;
+  /** Each runs a flow it owns, per instance (composition spec §7.5). */
+  actions?: Record<string, DeclaredAction>;
+  /** Re-emitted at its home (composition spec §7.5). */
+  events?: Record<string, DeclaredEvent>;
   /** A shown instance's: a shown component per item (composition spec §4). */
   forEach?: { items: unknown; key?: string };
+}
+
+/** What else is at a component's home, so no state path starts with it (composition spec §7.5). */
+export const componentReservedState = ["params", "controls", "parts", "flows", "items", "offset"] as const;
+
+/**
+ * The component a target names: a shown one, an item of one (`<id>[<key>]`)
+ * or a child (`<id>/<slug>…`), by the component it's made of: its
+ * template, or itself. A child is found by following slugs through templates.
+ */
+export function declaringComponent(id: string, components: readonly Component[]): Component | undefined {
+  const byId = new Map(components.map((c) => [c.id, c]));
+  const [first, ...slugs] = id.split("/");
+  let c = byId.get(first!.replace(/\[.*$/, ""));
+  for (const slug of slugs) {
+    const child = c?.children?.[slug.replace(/\[.*$/, "")];
+    c = child === undefined || typeof child.template !== "string" ? undefined : byId.get(child.template);
+  }
+  if (c?.template !== undefined) c = byId.get(c.template) ?? c;
+  return c;
+}
+
+/** A component's own actions after its kind's (composition spec §7.5, core actions spec §3). */
+export function componentManifest(kind: Manifest, c: Pick<Component, "actions"> | undefined): Manifest {
+  const own: ManifestAction[] = Object.entries(c?.actions ?? {}).map(([id, a]) => ({ id, name: a.name ?? id, params: a.params }));
+  return own.length === 0 ? kind : { ...kind, actions: [...kind.actions, ...own] };
 }
 
 /** A component inside another, on some of its controls (composition spec §8). */
@@ -119,7 +153,15 @@ export function withTemplateBodies(components: Component[]): Component[] {
     const template = c.template === undefined ? undefined : byId.get(c.template);
     return template === undefined
       ? { ...c, controls: c.controls ?? [] }
-      : { ...c, controls: template.controls, bindings: template.bindings, children: template.children };
+      : {
+          ...c,
+          controls: template.controls,
+          bindings: template.bindings,
+          children: template.children,
+          state: template.state,
+          actions: template.actions,
+          events: template.events,
+        };
   });
 }
 
@@ -130,6 +172,9 @@ export function asStored(c: Component): Component {
   delete instance.controls;
   delete instance.bindings;
   delete instance.children;
+  delete instance.state;
+  delete instance.actions;
+  delete instance.events;
   return instance as Component;
 }
 

@@ -97,7 +97,7 @@ type Selector<Id> =
 | **Entities** | an entity ID | `{tag: string}` (Later) | every entity of the type |
 
 - **Controls are resolved per surface.** A shown component's `controls: {region}` covers whatever controls lie in the rectangle on each surface (surfaces §2). `has` filters by capability: `{has: {inputs: ["relative"]}}` is every encoder.
-- **`{template}` resolves to every instance of a custom connection template,** or each item of a `forEach` instance (composition §6.5).
+- **`{template}` resolves to every instance of a custom connection template,** or each item of a `forEach` instance (composition §6.5). In an event source it also picks a component template's instances, shown or children, by the template their event's chain ends in (composition §7.5).
 - **`PathPattern`** is a text path where `*` matches one segment: `surface.*.controls.*.pressed`. The segments it matched are its **captures**, in order.
 - **Reactive selectors re-resolve** when their reads change, or when the domain changes: a control attaches, a connection is created, a custom connection instance gains an item.
 - **Order is stable:** a selector's result is in the domain's order (controls by `at`, row-major; targets and entities by ID), so a repeated child's items line up the same way every time.
@@ -116,10 +116,10 @@ Every event happens **at a node in the state tree** and has a **name**. The text
 | A transform's (M8) | its cell (§5) | `vars.armed:on`, `component.cams.controls.dial1.camera:select` |
 | A flow's | the flow | `flow.preService:started`, `flow.preService:finished`, `flow.preService:failed` |
 | A custom connection's | the custom connection's root | `camA:tallyChanged` |
-| **(M11)** A component's | its home | `component.cams.parts.camB:selected` |
+| A component's | its home | `component.cams.parts.camB:selected` |
 | The core's | `sys` | `sys:startup` with `{reason: boot \| failover}` |
 
-- **Events are journaled as one kind,** `event` ([state spec §2.2](state-and-event-log.md)), with the node's path in ID form, the name, the payload and its context: `surface`, `component`, `control` and `item` for control input; `conn` for a target's. `input.event` is folded into it.
+- **Events are journaled as one kind,** `event` ([state spec §2.2](state-and-event-log.md)), with the node's path in ID form, the name, the payload and its context: `surface`, `component`, `control` and `item` for control input; `conn` for a connection's, and `target` for another kind's own, a component's (composition §7.5). `input.event` is folded into it.
 - **The payload is the event's own data:** `{delta}` for `turn` and `hold`, `{value}` for `change`, the `EventDef` payload for a plugin's.
 
 ### 3.1 Event sources
@@ -251,7 +251,7 @@ A **cell** is a source with a home in the state tree. It's how a computed or acc
 | A variable (§6) | `vars.<slug>` | the `variable` entity's `value` |
 | A control's helper | `<component's home>.controls.<id>.<name>`, or with `scope: "surface"`, `surface.<slug>.controls.<id>.helpers.<name>` | a control binding's `helpers` (bindings §5) |
 | A custom connection's state | `<alias>.<path>`, or per item `<alias>.items[<key>].<path>` | the custom connection's `state` (composition §6.1) |
-| **(M11)** A component's state | `<component's home>.<path>` | the component's `state` (composition §7.5) |
+| A component's state | `<component's home>.<path>` | the component's `state` (composition §7.5) |
 
 ```ts
 interface Cell {                      // a declared cell's own fields
@@ -261,8 +261,8 @@ interface Cell {                      // a declared cell's own fields
 }
 ```
 
-- **One shape for every declared value.** A variable (§6), a helper (bindings §5), a custom connection's state, and **(M11)** a component's state (composition §6.1, §7.5) are each a `Cell` plus where it lives: a variable adds `slug`, `schema`, `initial` and `persist`, a helper `scope`, and state is keyed by its dotted path. One editor panel serves them all. The source is nested under `value`, so a transform's options never share an object with `to` or `scope`, and a project or plugin transform can have options by any name. A helper in the shape before this, with its reducer's options beside its own fields or a name in `as`, is `invalid`, and so is custom connection state as a tree of sources.
-- **A declared value with no `value` is writable,** with `schema` and `initial`. A variable is written by flows; a custom connection's or **(M11)** a component's state only by the flows that custom connection or component owns (`set` on `state.<path>`, flows §2.1), and anything else that sets it is `readOnly`.
+- **One shape for every declared value.** A variable (§6), a helper (bindings §5), a custom connection's state, and a component's state (composition §6.1, §7.5) are each a `Cell` plus where it lives: a variable adds `slug`, `schema`, `initial` and `persist`, a helper `scope`, and state is keyed by its dotted path. One editor panel serves them all. The source is nested under `value`, so a transform's options never share an object with `to` or `scope`, and a project or plugin transform can have options by any name. A helper in the shape before this, with its reducer's options beside its own fields or a name in `as`, is `invalid`, and so is custom connection state as a tree of sources.
+- **A declared value with no `value` is writable,** with `schema` and `initial`. A variable is written by flows; a custom connection's or a component's state only by the flows that custom connection or component owns (`set` on `state.<path>`, flows §2.1), and anything else that sets it is `readOnly`.
 
 ### 5.1 Writing
 - **A cell's value is state.** A change is journaled as a `state.patch` with origin `{core: "dataflow"}`, `cause` → the latest entry among its reads that changed (or the event that stepped it), so `why` on anything that read a cell reaches the input that moved it.
@@ -370,7 +370,7 @@ What an expression or `{scope}` ref can name depends on where it's evaluated. **
 | `params` | the body of a template: a custom connection, a component, a flow, and the flows they own; a shown component's `show` fields | the **own** instance's parameters ([composition §1](composition.md)). In a nested instance, the innermost one's. A free-standing flow sees only its own |
 | `self` | a shown component's `controls` and `show` fields | the surface being resolved (surfaces §5.2) |
 | `self` | a control binding, a helper, a child's params | `{surface, component, control}`: where it's being evaluated |
-| `state` | the body of a custom connection or **(M11)** a component, and the flows they own | the **own** instance's declared state (composition §6.1, §7.5), read and tracked at its home |
+| `state` | the body of a custom connection or a component, and the flows they own | the **own** instance's declared state (composition §6.1, §7.5), read and tracked at its home |
 | `parts` **(M11)** | the body of a custom connection, and the flows it owns | its parts, each a target, or a list of them with `forEach` (composition §6.8) |
 | `item`, `index`, `key` | an instance's `params` and `show`, when it has `forEach` | the item this instance is for ([composition §4](composition.md)). Not inside the body |
 
@@ -387,7 +387,7 @@ What an expression or `{scope}` ref can name depends on where it's evaluated. **
 2. Should `Selector<Entities>` get tags (`{tag: "foh"}`) for surfaces and components, and are tags their own entity?
 3. Should sinks support `when` (only send while armed), or is a `rules` source that gives `undefined` (which sends nothing) enough?
 4. Is 16 levels of cell depth a sensible limit, or should depth only be bounded by the turn budget?
-5. ~~Should a component declare cells of its own, apart from any control, and under what name do its bindings read them?~~ Proposed for M11: yes, as its `state`, read as `state` (composition §7.5).
+5. ~~Should a component declare cells of its own, apart from any control, and under what name do its bindings read them?~~ Yes, as its `state`, read as `state` (composition §7.5).
 6. **Could sinks be flows?** A sink is "when this value changes, send this action, latest wins, rate-limited": a flow with a `state` trigger, a concurrency mode that drops all but the latest, and one step. It's separate because of a run per change (§10.3). M10 measured a run per sink change on a custom connection's action (composition §11.17): runs keep up and a key still redraws in about 4 ms, but each run adds about 6 stored rows. If batching inputs (state spec §2.4) brings the store cost down, a sink could become that flow, and the primitive would go.
 
 ---
@@ -425,7 +425,7 @@ Why dataflow has these primitives, and what was rejected. Keep these notes when 
 - **Rejected:**
   - *Helpers as variables declared on a component, with the control named inside the reducer:* helpers would leave their binding, and with it the rules that tie them to whichever component has the control's input (surfaces §5.2.1) and their identity through a binding's move (§5.4).
   - *Custom connection state leaves as `Cell`s:* nothing needs a custom connection's state to drive a sink yet, and a leaf's `{value}` would collide with a source's `{value}` literal form (§1.1).
-    - **Revised:** custom connection and (M11) component state are `Cell`s keyed by dotted path (composition §6.1, §7.5). Flat keys mean a leaf is never confused with a branch, and with one interface for every kind ([overview: Foundations](overview.md#one-interface-for-every-kind-m11-1)) every declared value takes the same shape, writable ones included.
+    - **Revised:** custom connection and component state are `Cell`s keyed by dotted path (composition §6.1, §7.5). Flat keys mean a leaf is never confused with a branch, and with one interface for every kind ([overview: Foundations](overview.md#one-interface-for-every-kind-m11-1)) every declared value takes the same shape, writable ones included.
 
 ### 10.4 Transforms are sandboxed definitions
 - **Decided:** every transform has a definition (§4.4): a pure JavaScript module (`defineTransform`) with options, result type and events, and `compute` or `init` and `step`, run in the core's QuickJS under the bindings' limits, with time passed in and no host API. The built-ins are written this way first, so the definition is the specification; a native implementation is allowed when the conformance suite shows the same states, values and events. Plugins ship transforms in their manifest and projects define their own. They run in the core, so timing, replay and `why` are unaffected.

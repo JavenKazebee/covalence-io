@@ -206,17 +206,20 @@ fn misshapen_selectors_are_errors() {
 fn conns() -> Vec<TargetView> {
     vec![
         TargetView {
-            conn: "C".into(),
+            kind: covalence_core::select::TargetKind::Connection,
+            id: "C".into(),
             plugin: "videohub".into(),
             template: None,
         },
         TargetView {
-            conn: "A".into(),
+            kind: covalence_core::select::TargetKind::Connection,
+            id: "A".into(),
             plugin: "videohub".into(),
             template: None,
         },
         TargetView {
-            conn: "B".into(),
+            kind: covalence_core::select::TargetKind::Connection,
+            id: "B".into(),
             plugin: "atem".into(),
             template: None,
         },
@@ -242,7 +245,7 @@ fn target_forms_by_connection_id() {
     assert!(Selector::<Targets>::from_json(json!({ "conn": "A", "key": "out1" })).is_err());
 
     let s = Selector::<Targets>::from_json(json!(["A", "Y", "Z"])).unwrap();
-    let known = |c: &String| conns().iter().any(|v| &v.conn == c);
+    let known = |c: &String| conns().iter().any(|v| &v.id == c);
     let issues: Vec<Json> = s
         .problems(&known)
         .into_iter()

@@ -340,6 +340,9 @@ pub struct App {
     /// Each custom connection's writable state paths, by connection ID, as
     /// last given values (composition spec §6.1).
     writable_of: RwLock<BTreeMap<String, BTreeSet<String>>>,
+    /// Each shown component's writable state, its children's included, by
+    /// the shown component's ID, as last given values (composition spec §7.5).
+    component_writable: RwLock<BTreeMap<ComponentId, BTreeSet<covalence_core::state::StatePath>>>,
 }
 
 impl App {
@@ -427,7 +430,8 @@ impl App {
         }
         for c in custom_connections.values().flat_map(|c| c.connections()) {
             targets.push(TargetView {
-                conn: c.id.clone(),
+                kind: covalence_core::select::TargetKind::Connection,
+                id: c.id.clone(),
                 plugin: covalence_core::custom_connection::PLUGIN.into(),
                 template: c.template.clone(),
             });
@@ -464,12 +468,22 @@ impl App {
                 dataflow.put(cell, None);
             }
         }
+        let mut component_writable = BTreeMap::new();
         for component in components.values() {
             dataflow.replace(
                 &covalence_core::compose::param_prefix(&component.id, None),
                 component.param_cells(),
                 None,
             );
+            for shown in component.shown_all() {
+                dataflow.replace(
+                    &covalence_core::component::cell_prefix(&shown.id),
+                    shown.state_cells(),
+                    None,
+                );
+                let now = surfaces::sync_component_state(core.shared(), shown, &BTreeSet::new());
+                component_writable.insert(shown.id.clone(), now);
+            }
         }
         // What each surface showed last: it shows it again when it attaches,
         // and its surface-scoped helpers on that component are there from the start.
@@ -599,6 +613,7 @@ impl App {
                         .collect(),
                 ),
                 writable_of: RwLock::new(writable_of),
+                component_writable: RwLock::new(component_writable),
                 custom_connections: RwLock::new(custom_connections),
                 transforms: RwLock::new(project_transforms),
                 shown_before: Mutex::new(shown_before),
@@ -1136,7 +1151,8 @@ fn target_views(conns: &BTreeMap<ConnId, Connection>) -> Vec<TargetView> {
     conns
         .values()
         .map(|c| TargetView {
-            conn: c.id.clone(),
+            kind: covalence_core::select::TargetKind::Connection,
+            id: c.id.clone(),
             plugin: c.plugin.clone(),
             template: None,
         })

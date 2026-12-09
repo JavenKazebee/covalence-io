@@ -1,5 +1,6 @@
-// Custom connections (composition spec §6). Mirrors
-// `covalence_core::customConnection` by hand.
+// Custom connections (composition spec §6), and the state, actions and
+// events a custom connection or a component declares (§6.1–§6.3, §7.5).
+// Mirrors `covalence_core::custom_connection` by hand.
 
 import type { JsonSchema } from "../api";
 import {
@@ -16,8 +17,8 @@ import type { Source } from "../sources/model";
 import type { CellFields } from "../variables/model";
 
 /**
- * One leaf of its state, at `<alias>.<path>` (composition spec §6.1): a cell
- * (dataflow §5), or with no `value`, writable by the flows it owns.
+ * One leaf of its state, at `<home>.<path>` (composition spec §6.1, §7.5): a
+ * cell (dataflow §5), or with no `value`, writable by the flows it owns.
  */
 export type StateCell = CellFields & { journal?: "full" | { sampled: string } };
 
@@ -28,8 +29,8 @@ export interface DeclaredAction {
   result?: JsonSchema;
   idempotent?: boolean;
   /**
-   * The owned flow it runs, with an `action` trigger (composition spec §6.2);
-   * one that passes it on has one `action` step.
+   * The owned flow it runs, with an `action` trigger (composition spec §6.2,
+   * §7.5); one that passes it on has one `action` step.
    */
   flow: string;
 }
@@ -80,13 +81,13 @@ export const reservedState = ["params", "flows", "items", "parts"] as const;
 
 /**
  * Whether a state path is names joined by dots (each a lowercase letter, then
- * letters, digits and `_`), not starting with what else is at the home, and
- * not inside another leaf.
+ * letters, digits and `_`), not starting with what else is at the home
+ * (`reserved`), and not inside another leaf.
  */
-export function badStatePath(path: string, others: readonly string[] = []): string | null {
+export function badStatePath(path: string, others: readonly string[] = [], reserved: readonly string[] = reservedState): string | null {
   const segments = path.split(".");
   if (segments.some((s) => !/^[a-z][A-Za-z0-9_]*$/.test(s))) return "Use names (a lowercase letter, then letters, digits and _), joined by dots.";
-  if ((reservedState as readonly string[]).includes(segments[0]!)) return `${segments[0]} is where its ${segments[0]} are; pick another name.`;
+  if (reserved.includes(segments[0]!)) return `${segments[0]} is where its ${segments[0]} are; pick another name.`;
   const outer = others.find((o) => o !== path && path.startsWith(`${o}.`));
   if (outer !== undefined) return `${outer} is a value, so nothing can be inside it.`;
   return null;
@@ -128,7 +129,21 @@ export interface EventDraft {
   payload: Source | null;
 }
 
-export interface CustomConnectionDraft {
+/** What a custom connection or a component declares, as it's edited. */
+export interface DeclaredDraft {
+  state: (StateLeaf & { key: number })[];
+  actions: ActionDraft[];
+  events: EventDraft[];
+}
+
+/** What a custom connection or a component declares, as it's sent. */
+export interface Declared {
+  state?: Record<string, StateCell>;
+  actions?: Record<string, DeclaredAction>;
+  events?: Record<string, DeclaredEvent>;
+}
+
+export interface CustomConnectionDraft extends DeclaredDraft {
   id: string;
   name: string;
   alias: string;
@@ -140,10 +155,7 @@ export interface CustomConnectionDraft {
   forEach?: ForEach;
   /** A template's params. */
   params: Record<string, ParamDef>;
-  state: (StateLeaf & { key: number })[];
   connected: Source | null;
-  actions: ActionDraft[];
-  events: EventDraft[];
 }
 
 const text = (v: unknown) => (v === undefined ? "" : JSON.stringify(v, null, 2));
@@ -184,19 +196,10 @@ export function newCustomConnectionDraft(): CustomConnectionDraft {
 
 export const isCustomConnectionInstance = (c: CustomConnection) => c.template !== undefined;
 
-export function customConnectionToDraft(c: CustomConnection): CustomConnectionDraft {
-  const instance = isCustomConnectionInstance(c);
+/** Its state, actions and events as they're edited. */
+export function declaredToDraft(c: Declared): DeclaredDraft {
   return {
-    id: c.id,
-    name: c.name,
-    alias: c.alias,
-    enabled: c.enabled ?? true,
-    template: c.template ?? "",
-    bindings: instance ? copy((c.params ?? {}) as Record<string, Source>) : {},
-    forEach: c.forEach === undefined ? undefined : copy(c.forEach),
-    params: instance ? {} : copy((c.params ?? {}) as Record<string, ParamDef>),
     state: Object.entries(copy(c.state) ?? {}).map(([path, cell]) => ({ key: nextKey++, path, cell })),
-    connected: c.connected === undefined ? null : copy(c.connected),
     actions: Object.entries(c.actions ?? {}).map(([id, a]) => ({
       key: nextKey++,
       id,
@@ -215,6 +218,22 @@ export function customConnectionToDraft(c: CustomConnection): CustomConnectionDr
   };
 }
 
+export function customConnectionToDraft(c: CustomConnection): CustomConnectionDraft {
+  const instance = isCustomConnectionInstance(c);
+  return {
+    id: c.id,
+    name: c.name,
+    alias: c.alias,
+    enabled: c.enabled ?? true,
+    template: c.template ?? "",
+    bindings: instance ? copy((c.params ?? {}) as Record<string, Source>) : {},
+    forEach: c.forEach === undefined ? undefined : copy(c.forEach),
+    params: instance ? {} : copy((c.params ?? {}) as Record<string, ParamDef>),
+    connected: c.connected === undefined ? null : copy(c.connected),
+    ...declaredToDraft(c),
+  };
+}
+
 export type CustomConnectionResult = { ok: true; customConnection: CustomConnection } | { ok: false; errors: Record<string, string> };
 
 /** The custom connection to send. JSON schemas are parsed here, so a typo shows by its field. */
@@ -229,15 +248,26 @@ export function customConnectionFromDraft(d: CustomConnectionDraft, instance: bo
     return { ok: true, customConnection: c };
   }
   if (Object.keys(d.params).length > 0) c.params = copy(d.params);
+  Object.assign(c, declaredFromDraft(d, reservedState, errors));
+  if (d.connected !== null) c.connected = copy(d.connected);
+  return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, customConnection: c };
+}
+
+/**
+ * Its state, actions and events to send, with what's wrong by field in
+ * `errors`: `state/<key>`, `actions/<key>/params`. JSON schemas are parsed
+ * here, so a typo shows by its field. An action without a flow yet isn't sent.
+ */
+export function declaredFromDraft(d: DeclaredDraft, reserved: readonly string[], errors: Record<string, string>): Declared {
+  const c: Declared = {};
   const paths = d.state.map((l) => l.path);
   const state: Record<string, StateCell> = {};
   for (const leaf of d.state) {
-    const bad = paths.filter((p) => p === leaf.path).length > 1 ? "Another value has this path." : badStatePath(leaf.path, paths);
+    const bad = paths.filter((p) => p === leaf.path).length > 1 ? "Another value has this path." : badStatePath(leaf.path, paths, reserved);
     if (bad !== null) errors[`state/${leaf.key}`] = bad;
     else state[leaf.path] = copy(leaf.cell);
   }
   if (Object.keys(state).length > 0) c.state = state;
-  if (d.connected !== null) c.connected = copy(d.connected);
   const actions: Record<string, DeclaredAction> = {};
   for (const a of d.actions) {
     const parse = (field: string, t: string): JsonSchema | undefined => {
@@ -267,7 +297,7 @@ export function customConnectionFromDraft(d: CustomConnectionDraft, instance: bo
     events[e.id.trim()] = out;
   }
   if (d.events.length > 0) c.events = events;
-  return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, customConnection: c };
+  return c;
 }
 
 // ---- Actions that pass on ----

@@ -726,17 +726,20 @@ mod tests {
             serde_json::from_value(json!({ "targets": { "plugin": "rec" } })).unwrap();
         let views = [
             TargetView {
-                conn: "r2".into(),
+                kind: crate::select::TargetKind::Connection,
+                id: "r2".into(),
                 plugin: "rec".into(),
                 template: None,
             },
             TargetView {
-                conn: "x".into(),
+                kind: crate::select::TargetKind::Connection,
+                id: "x".into(),
                 plugin: "other".into(),
                 template: None,
             },
             TargetView {
-                conn: "r1".into(),
+                kind: crate::select::TargetKind::Connection,
+                id: "r1".into(),
                 plugin: "rec".into(),
                 template: None,
             },

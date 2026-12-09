@@ -252,6 +252,10 @@ pub struct EventRecord {
     /// A target's event: its connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conn: Option<ConnId>,
+    /// Another kind's own event: the target that re-emitted it, a component
+    /// (composition spec §7.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<crate::select::Target>,
     /// Control input: the surface's entity ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<String>,
@@ -276,6 +280,7 @@ impl EventRecord {
             event: event.into(),
             payload,
             conn: None,
+            target: None,
             surface: None,
             component: None,
             control: None,

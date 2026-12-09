@@ -8,7 +8,7 @@ Users build bigger things out of smaller ones, and reuse them by giving them par
 | Kind | A template is | An instance is | Its body (§2) | Section |
 |---|---|---|---|---|
 | **Custom connection** | a connection built from others: "Camera" | a connection: "Camera A" | state, actions, events, owned flows; **(M11)** parts | §6 |
-| **Component** | anything on controls, with `params`: a "Tally key", a "Camera strip", a "Camera page" | a component shown on surfaces, or a **child** inside another component | controls, bindings, children, owned flows; **(M11)** state, events, actions | §7, §8 |
+| **Component** | anything on controls, with `params`: a "Tally key", a "Camera strip", a "Camera page" | a component shown on surfaces, or a **child** inside another component | controls, bindings, children, owned flows, state, events, actions | §7, §8 |
 | **Flow** | a flow with `params`: "Recorder watchdog" | a flow | steps | §9 |
 
 **A component is whatever is on a set of controls,** at any size: one key, a strip of three, a whole page. It contains other components as children, so a page is made of strips and a strip of keys, and every level works the same way. Pages, shift layers and popovers are components **shown** on surfaces, with a rule for when (§7.3). Where a component sits in the nesting never decides when it's shown ([§11.8](#118-one-component-for-keys-strips-and-pages)).
@@ -19,7 +19,7 @@ Users build bigger things out of smaller ones, and reuse them by giving them par
 
 **Markers.** Everything here is built ([M9](../milestones/m9-composition.md)), unless marked **(Later)**, except: lists inside a shown instance's items, owned flow instances, a plugin component's inline owned flows, and batches as one op with one undo, which wait for the project op log ([state spec §2.3](state-and-event-log.md)).
 
-**(M11)** marks what [M11](../milestones/m11-one-interface.md) proposes, which isn't built: parts (§6.8), and a component's own state, events and actions (§7.5).
+**(M11)** marks what [M11](../milestones/m11-one-interface.md) proposes, which isn't built: parts (§6.8).
 
 
 ---
@@ -257,9 +257,9 @@ interface DeclaredEvent {
 - **`connected`** is a cell at `sys.connections.<id>.connected`, which is what `target(t).connected` and the UI show. By default it's whether every target param that's bound reads as connected.
 
 ### 6.2 Actions
-- **`flow`:** invoking the action starts a run of that flow, which the custom connection owns (§2), with `input` = the action's params, `params` = the custom connection instance's, and `trigger` = `{kind: "action", target, call}` (**(M11)**; `conn` for `target` now). The flow's `outputs` are the action's result, and a failed run is the action's error. `run.started` has `cause` → the `action.requested`, so `why` walks through the custom connection into the real device's action.
+- **`flow`:** invoking the action starts a run of that flow, which the custom connection owns (§2), with `input` = the action's params, `params` = the custom connection instance's, and `trigger` = `{kind: "action", target, call}` (**(M11)**; `conn` for `target` now, and a component's (§7.5) has `component`). The flow's `outputs` are the action's result, and a failed run is the action's error. `run.started` has `cause` → the `action.requested`, so `why` walks through the custom connection into the real device's action.
 - **The flow must declare `inputs`** that accept the action's params, and `outputs` that match its `result` (flows §1). Otherwise saving the custom connection fails (`badAction`). Its concurrency mode applies, per instance.
-  - It's a flow with `owner` the custom connection template and an `action` trigger (flows §1.1), which only a custom connection's flow may have, **(M11)** or a component's (§7.5). Each property of the action's `params` is one of its inputs, each input it requires is a required param, and each property of `result` is one of its outputs; a flow with another owner or no `action` trigger is `badAction` too.
+  - It's a flow with `owner` the custom connection template and an `action` trigger (flows §1.1), which only a custom connection's flow may have, or a component's (§7.5). Each property of the action's `params` is one of its inputs, each input it requires is a required param, and each property of `result` is one of its outputs; a flow with another owner or no `action` trigger is `badAction` too.
   - It runs once per instance that runs, and for the template if it runs by itself, as `<flow>@<instance>` (§2), with its status at `<alias>.flows.<slug>`. A custom connection has no controls, so `{controls}` in its flows is `notInScope`.
   - The run's outputs are the action's result; a run that fails is the action's error, with the run's code; one that's cancelled is `cancelled`.
 - **Passing an action on is a one-action flow.** An action that only passes on to another target, as `recallPreset` does to the PTZ, is an owned flow with an `action` trigger, one `action` step and, when the action declares a `result`, a `stop` that hands back the step's result. The custom connection editor edits it as one action, as the key editor edits a press (§7.2): saving it makes or updates the flow, with `inputs` and `outputs` from the action's `params` and `result`, and names it in the action. Picking a flow with more steps links to the flow editor. Its step is checked like any `action` step, with `params` (the custom connection's) and `input` (the action's params) in scope. A custom connection saved with `forward` is `invalid` (§11.17).
@@ -377,9 +377,9 @@ interface Component extends TemplateFields {   // project entity `component`, or
   bindings?: ControlBinding[];        // bindings §1: a control's look, helpers, gestures and input
   children?: { [slug: string]: Child };   // §8: components on some of its controls
   show?: Show;                        // §7.3: shown on surfaces; absent, it's only used inside others
-  state?: { [path: string]: Cell };           // (M11) §7.5: its own values, at <home>.<path>
-  events?: { [id: string]: DeclaredEvent };   // (M11) §7.5: re-emitted at <home>:<id>
-  actions?: { [id: string]: DeclaredAction }; // (M11) §7.5: each runs a flow it owns
+  state?: { [path: string]: Cell };           // §7.5: its own values, at <home>.<path>
+  events?: { [id: string]: DeclaredEvent };   // §7.5: re-emitted at <home>:<id>
+  actions?: { [id: string]: DeclaredAction }; // §7.5: each runs a flow it owns
   // as an instance (§1): template, params, and with `show`, forEach
 }
 
@@ -446,14 +446,14 @@ Components replace the `layer` and `control_binding` entities that M5 and M8 bui
 | `navigate {layer}`, `POST /surfaces/{id}/current {layer}` | `{component}` |
 | `/layers`, `/control-bindings` | `/components` (surfaces §9) |
 
-### 7.5 A component's own state, events and actions (M11)
+### 7.5 A component's own state, events and actions
 
 A component offers what a custom connection does (§6.1–§6.3), in the same shapes, checked by the same rules and edited in the same panels.
 
 - **State** is `{ [path: string]: Cell }` at `<home>.<path>`, per instance: computed, a reducer, or writable by the flows the component owns (`set` on `state.<path>`). Its bindings, helpers, children's params and owned flows read it as `state`, as they read `params` (dataflow §8). A first segment that a home already uses (`params`, `controls`, `parts`, `flows`, `items`, `offset`) is `invalid`. A value of the whole component, such as "any camera on this page is live", has a home of its own rather than a helper on a control that doesn't need it.
-- **Events** are `DeclaredEvent`s, re-emitted at `<home>:<id>` with the instance chain (§5). Unlike a custom connection's, `from` may be `{controls}`, the component's own. A page hears its strips' events at their homes, and `{target: {template: <Camera strip>}}` hears every strip's.
-- **Actions** are `DeclaredAction`s: each runs a flow the component owns, with an `action` trigger (flows §1.1), per instance, as a custom connection's does (§6.2). A component is a target, `{component: <ID>}`, and so is each item of a shown instance (`<ID>[<key>]`) and each child, by its identity (`<shown component's ID>/<slug>…`, §8). `scroll` is built in (§8.2).
-- **A component is still not a connection.** It has no alias, no config and no `connected`, isn't listed with the connections, and is placed only as a child or by `show` ([§11.18](#1118-components-have-their-own-state-events-and-actions-m11)).
+- **Events** are `DeclaredEvent`s, re-emitted at `<home>:<id>` with the instance chain (§5), journaled with `target: {component: <ID>}` (dataflow §3). Unlike a custom connection's, `from` may be `{controls}`, the component's own, on whatever controls it's placed on. A component never hears its own events. A page hears its strips' events at their homes, and `{target: {template: <Camera strip>}}` hears every strip's, as each event's chain ends in the strip's template.
+- **Actions** are `DeclaredAction`s: each runs a flow the component owns, with an `action` trigger (flows §1.1), per instance, as a custom connection's does (§6.2): `trigger` is `{kind: "action", component, call}`, and the loop guard counts them with custom connections' (§6.6). A component is a target, `{component: <ID>}`, and so is each item of a shown instance (`<ID>[<key>]`) and each child, by its identity (`<shown component's ID>/<slug>…`, §8). A step on one is typed by its template's actions, after the ones its kind takes: `scroll` is built in (§8.2). A declared action is `internal`.
+- **A component is still not a connection.** It has no alias, no config and no `connected`, isn't listed with the connections, and is placed only as a child or by `show` ([§11.18](#1118-components-have-their-own-state-events-and-actions)).
 
 ```yaml
 name: Camera strip
@@ -754,7 +754,7 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *A flow with no journaled run for one-action flows:* a flow that journals differently by its length, which is the second shape again.
   - *A suppressed step failing the custom connection action:* it would fail where `forward` succeeded, so a flow that calls the custom connection would stop at a step the gate only meant to hold back.
 
-### 11.18 Components have their own state, events and actions (M11)
+### 11.18 Components have their own state, events and actions
 - **Decided:** a component declares state, events and actions in the shapes a custom connection uses (§7.5), and is a target, as is each item and child of it. Owned flows write its writable state; nothing else does.
 - **Why:** one interface for every kind ([overview: Foundations](overview.md#one-interface-for-every-kind-m11-1)). A value of a whole component, such as "any camera on this page is live", had to sit on a helper of a control that didn't need it, or in a variable shared by every instance (dataflow §9, question 5). A strip couldn't be told "show iris" by a flow on another deck, or say "my camera was picked" as one event. The shapes are the custom connection's, so one editor and one validator serve both.
 - **Rejected:**
@@ -762,6 +762,7 @@ Why composition works this way, and what was rejected. Keep these notes when the
   - *Variables per component:* one value for every instance, so params can't reach it.
   - *Commanding a component through a custom connection made for it:* two things to keep in step for one, which is the drift §11.1 exists to stop.
   - *Making a component a connection when it has actions:* it would gain an alias, config and a place in the connections list it has no use for, and a component's kind would change with its fields.
+  - *Journaling a component's events with `component`, the field control input uses:* a `{component, controls}` source with no `controls` would hear them as input on the component. They carry `target` instead, as a connection's carry `conn`.
 
 ### 11.19 Custom connections contain custom connections (M11)
 - **Decided:** a custom connection's body can hold instances of other custom connection templates as parts, one or one per item (§6.8). Each part is a custom connection with a derived ID and its home as its alias, reached by the container as `parts`.

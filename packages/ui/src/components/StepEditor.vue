@@ -24,6 +24,7 @@ import { newSource, type Expect, type Json } from "../sources/model";
 import { useCatalogStore } from "../stores/catalog";
 import { useFlowsStore } from "../stores/flows";
 import { useSurfacesStore } from "../stores/surfaces";
+import { componentManifest, declaringComponent } from "../surfaces/model";
 import ExprInput from "./ExprInput.vue";
 import SchemaForm from "./SchemaForm.vue";
 import SourceInput from "./SourceInput.vue";
@@ -58,10 +59,22 @@ const conn = computed(() =>
 );
 /** A target that follows state, typed by its constraint (plugin protocol §13.9). */
 const held = computed(() => step.value.targetSource !== null);
-/** The actions' manifest: a surface's, component's or flow's own, a connection's plugin's, or a held one's constraint's. */
+/**
+ * The actions' manifest: a surface's, component's or flow's own, a
+ * connection's plugin's, or a held one's constraint's. A component's are its
+ * kind's and the ones it declares (composition spec §7.5).
+ */
 const manifest = computed(() => {
+  const c = step.value.constraint;
+  const template = held.value && c !== null && "template" in c ? surfaces.component(c.template) : undefined;
+  if (template !== undefined) {
+    const kind = catalog.manifest("component");
+    return kind === null ? null : componentManifest(kind, template);
+  }
   const plugin = pluginOf(step.value) ?? (held.value ? undefined : conn.value?.plugin);
-  return plugin === undefined ? null : catalog.manifest(plugin);
+  const m = plugin === undefined ? null : catalog.manifest(plugin);
+  if (m === null || step.value.targetKey !== "component" || held.value) return m;
+  return componentManifest(m, declaringComponent(step.value.conn, surfaces.components));
 });
 const actions = computed(() => manifest.value?.actions ?? []);
 const action = computed(() => actions.value.find((a) => a.id === step.value.action) ?? null);
@@ -279,7 +292,7 @@ const setName = computed({
 const setHints: Record<string, string> = {
   local: "Lasts for this run.",
   vars: "A user variable, readable everywhere.",
-  state: "A writable value of the custom connection that owns this flow.",
+  state: "A writable value of the custom connection or component that owns this flow.",
 };
 
 // ---- branch ----

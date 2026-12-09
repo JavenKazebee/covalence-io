@@ -6,7 +6,7 @@ Every kind of thing in a project (a plugin's connection, a custom connection, a 
 
 - **Every declared value is a `Cell`:** custom connection state joins variables and helpers, which [M10](m10-fewer-shapes.md) made one shape ([dataflow §5](../specs/dataflow.md#5-cells-m8)).
 - **Every kind is a target** ([plugin protocol §13.9](../specs/plugin-protocol.md#139-dynamic-targets)). Surfaces, components and flows take their own actions, which `core` took by parameter until now ([core actions](../specs/core-actions.md)).
-- **Components have state, events and actions** in the shapes a custom connection has ([composition §7.5](../specs/composition.md#75-a-components-own-state-events-and-actions-m11)).
+- **Components have state, events and actions** in the shapes a custom connection has ([composition §7.5](../specs/composition.md#75-a-components-own-state-events-and-actions)).
 - **Things inside recurse in every kind:** custom connections contain custom connections as parts ([composition §6.8](../specs/composition.md#68-parts-m11)), and a surface can be made of surfaces ([surfaces §1](../specs/surfaces.md#1-entities)).
 - **Composites are renamed custom connections** ([composition §11.20](../specs/composition.md#1120-composites-are-called-custom-connections)). The specs already use the new names, with the old ones noted where they're still built.
 
@@ -41,8 +41,8 @@ Each phase leaves the project working, and the specs' **(M11)** markers come off
 
 **Components have state, events and actions**
 
-- [ ] A "Camera strip" with a writable `mode`, a computed `live`, a `setMode` action and a `selected` event, a child of a page three times. A flow on another deck runs `setMode` on the second strip by its child identity: only that strip's keys change, and `why` walks from the key's look through the owned flow's run to the action. `selected` fires at the strip's home with its instance chain, and `{target: {template: <Camera strip>}}` hears all three.
-- [ ] A page's `anyLive` state, computed from its strips, colours a key on it; a state first segment of `params` or `controls` is `invalid`.
+- [x] A "Camera strip" with a writable `mode`, a computed `live`, a `setMode` action and a `selected` event, a child of a page three times. A flow on another deck runs `setMode` on the second strip by its child identity: only that strip's keys change, and `why` walks from the key's look through the owned flow's run to the action. `selected` fires at the strip's home with its instance chain, and `{target: {template: <Camera strip>}}` hears all three.
+- [x] A page's `anyLive` state, computed from its strips, colours a key on it; a state first segment of `params` or `controls` is `invalid`. Both are `a_strip_has_its_own_state_events_and_actions` (composition_acceptance). The component editor edits state, actions and events in the custom connection's panels, and a step on a component lists its template's actions after `scroll`.
 
 **Things inside recurse**
 

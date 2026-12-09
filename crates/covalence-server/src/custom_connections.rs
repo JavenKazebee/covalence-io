@@ -17,6 +17,7 @@ use covalence_core::custom_connection::{self, CustomConnection};
 use covalence_core::expr::{self, Scope};
 use covalence_core::flow::{self, Report};
 use covalence_core::source::Eval;
+use covalence_core::state::StatePath;
 use covalence_protocol::{ErrorCode, Value};
 use serde_json::Value as JsonValue;
 
@@ -233,14 +234,53 @@ impl App {
             ));
         };
         let flow = action.flow.clone();
-        self.run_custom_connection_flow(&c, &call, &flow).await
+        let owner = covalence_core::flow::runtime::Owner::custom_connection(&c);
+        let payload = Value::Map(vec![
+            ("kind".into(), "action".into()),
+            ("conn".into(), c.id.as_str().into()),
+            ("call".into(), call.call.as_str().into()),
+        ]);
+        self.run_owned_action(&owner, &c.alias, payload, &call, &flow)
+            .await
     }
 
-    /// The loop guard for custom connection actions (composition spec §6.6, flows
-    /// spec §8.6): an action whose request descends, through `cause`, from
-    /// a request for the same action on the same custom connection is `loop`, and
-    /// one made inside more than [`compose::MAX_DEPTH`] custom connection actions is
-    /// `tooDeep`. A loop through an owned flow is the runtime's to block.
+    /// Carries out one of a component's own actions (composition spec
+    /// §7.5) by running the flow it owns for that instance: a shown
+    /// component, an item of one, or a child by its identity. `None` when
+    /// it declares no such action, which may be one its kind takes.
+    pub(crate) async fn invoke_component(&self, call: &CoreCall) -> Option<CoreResult> {
+        use covalence_core::component::Named;
+        use covalence_core::flow::runtime::Owner;
+        let (owner, flow, name) = {
+            let components = read(&self.components);
+            let named = Named::find(&call.target.id, &components)?;
+            let action = named.actions().get(&call.action)?;
+            let (owner, name) = match named {
+                Named::Shown(c) => (Owner::of(c), c.name.clone()),
+                Named::Part(c, p) => (Owner::part(c, p), p.id.clone()),
+            };
+            (owner, action.flow.clone(), name)
+        };
+        if let Err(e) = self.guard_custom_connection_call(call) {
+            return Some(Err(e));
+        }
+        let payload = Value::Map(vec![
+            ("kind".into(), "action".into()),
+            ("component".into(), call.target.id.as_str().into()),
+            ("call".into(), call.call.as_str().into()),
+        ]);
+        Some(
+            self.run_owned_action(&owner, &name, payload, call, &flow)
+                .await,
+        )
+    }
+
+    /// The loop guard for declared actions, a custom connection's or a
+    /// component's (composition spec §6.6, §7.5, flows spec §8.6): an
+    /// action whose request descends, through `cause`, from a request for
+    /// the same action on the same target is `loop`, and one made inside
+    /// more than [`compose::MAX_DEPTH`] such actions is `tooDeep`. A loop
+    /// through an owned flow is the runtime's to block.
     fn guard_custom_connection_call(
         &self,
         call: &CoreCall,
@@ -261,9 +301,10 @@ impl App {
                 break;
             };
             if let Record::ActionRequested(r) = &entry.record
-                && r.target
-                    .as_conn()
-                    .is_some_and(|c| custom_connections.contains(c))
+                && (r.target.kind == covalence_core::select::TargetKind::Component
+                    || r.target
+                        .as_conn()
+                        .is_some_and(|c| custom_connections.contains(c)))
             {
                 if r.target == call.target && r.action == call.action {
                     return Err(error(
@@ -294,27 +335,25 @@ impl App {
         Ok(())
     }
 
-    /// An action that runs an owned flow (composition spec §6.2): a run of
-    /// the custom connection's slot of it, with `input` the action's params and
-    /// `trigger` `{kind: "action", conn, call}`, caused by the custom connection's
-    /// request. Its outputs are the result, and a failed run the error.
-    async fn run_custom_connection_flow(
+    /// An action that runs an owned flow (composition spec §6.2, §7.5): a
+    /// run of the owner's slot of it, with `input` the action's params and
+    /// `trigger` `payload`, `{kind: "action", conn | component, call}`,
+    /// caused by the action's request. Its outputs are the result, and a
+    /// failed run the error. `who` names the owner in messages.
+    async fn run_owned_action(
         &self,
-        c: &CustomConnection,
+        owner: &covalence_core::flow::runtime::Owner,
+        who: &str,
+        payload: Value,
         call: &CoreCall,
         flow: &str,
     ) -> CoreResult {
-        use covalence_core::flow::runtime::{FireOutcome, Owner, RunPhase, owned_slot};
-        let slot = owned_slot(flow, &Owner::custom_connection(c));
+        use covalence_core::flow::runtime::{FireOutcome, RunPhase, owned_slot};
+        let slot = owned_slot(flow, owner);
         let inputs: BTreeMap<String, JsonValue> = match expr::to_json(&call.params) {
             JsonValue::Object(map) => map.into_iter().collect(),
             _ => BTreeMap::new(),
         };
-        let payload = Value::Map(vec![
-            ("kind".into(), "action".into()),
-            ("conn".into(), c.id.as_str().into()),
-            ("call".into(), call.call.as_str().into()),
-        ]);
         let fired = self
             .runtime
             .fire_action(&slot, call.origin.clone(), inputs, call.requested, payload)
@@ -325,7 +364,7 @@ impl App {
                 return Err(error(
                     ErrorCode::ActionFailed,
                     "busy",
-                    format!("{}'s {:?} didn't start: {reason:?}", c.alias, call.action),
+                    format!("{who}'s {:?} didn't start: {reason:?}", call.action),
                 ));
             }
         };
@@ -356,7 +395,7 @@ impl App {
             _ => Err(error(
                 ErrorCode::ActionFailed,
                 "cancelled",
-                format!("{}'s {:?} was cancelled", c.alias, call.action),
+                format!("{who}'s {:?} was cancelled", call.action),
             )),
         }
     }
@@ -375,7 +414,8 @@ impl App {
         self.custom_connection_conns()
             .into_values()
             .map(|c| covalence_core::select::TargetView {
-                conn: c.id.clone(),
+                kind: covalence_core::select::TargetKind::Connection,
+                id: c.id.clone(),
                 plugin: custom_connection::PLUGIN.into(),
                 template: c.template.clone(),
             })
@@ -426,12 +466,18 @@ impl App {
     ) {
         use covalence_core::flow::runtime::{Seen, source_matches};
         use covalence_core::journal::{EventRecord, NewEntry, Origin, Record};
-        let custom_connections: Vec<CustomConnection> = self
-            .custom_connection_conns()
-            .into_values()
-            .filter(|c| !c.events.is_empty() && event.conn.as_deref() != Some(c.id.as_str()))
+        let emitters: Vec<Emitter> = self
+            .emitters()
+            .into_iter()
+            .filter(|e| {
+                let own = match e.target.as_conn() {
+                    Some(conn) => event.conn.as_ref() == Some(conn),
+                    None => event.target.as_ref() == Some(&e.target),
+                };
+                !own
+            })
             .collect();
-        if custom_connections.is_empty() {
+        if emitters.is_empty() {
             return;
         }
         let aliases = self.aliases();
@@ -439,7 +485,7 @@ impl App {
         let view = event.conn.as_ref().and_then(|conn| {
             let mut views = crate::target_views(&self.conns());
             views.extend(self.custom_connection_views());
-            views.into_iter().find(|v| &v.conn == conn)
+            views.into_iter().find(|v| &v.id == conn)
         });
         let path = covalence_core::text_path::format(
             roots
@@ -447,23 +493,27 @@ impl App {
                 .map_or(event.path.conn.as_str(), String::as_str),
             &event.path.path,
         );
-        for c in custom_connections {
-            let named = c.named();
+        for c in emitters {
+            let named = &c.named;
             for (id, e) in &c.events {
                 if !e.event.contains(&event.event) {
                     continue;
                 }
+                let from = match &c.owner {
+                    Some(owner) => owner.source(&e.from),
+                    None => e.from.clone(),
+                };
                 let scope = Scope {
-                    named: &named,
+                    named,
                     ..Scope::new(&self.core.shared().state, &aliases)
                 };
                 let mut eval = Eval::new(&scope, self.evaluator.as_ref());
                 let seen = Seen {
                     instance: entry.instance.as_ref(),
-                    owner: None,
+                    owner: c.owner.as_ref().map(|o| o.component.as_str()),
                 };
                 let Some((captures, source)) =
-                    source_matches(&e.from, event, &aliases, &mut eval, view.clone(), seen)
+                    source_matches(&from, event, &aliases, &mut eval, view.clone(), seen)
                 else {
                     continue;
                 };
@@ -488,7 +538,7 @@ impl App {
                 }
                 let trigger = Value::Map(trigger);
                 let scope = Scope {
-                    named: &named,
+                    named,
                     trigger: Some(&trigger),
                     ..Scope::new(&self.core.shared().state, &aliases)
                 };
@@ -499,7 +549,7 @@ impl App {
                         Ok(v) if expr::truthy(v.as_ref()) => {}
                         Ok(_) => continue,
                         Err(err) => {
-                            tracing::warn!(custom_connection = %c.alias, event = %id, "an event's filter failed: {err}");
+                            tracing::warn!(target = %c.target, event = %id, "an event's filter failed: {err}");
                             continue;
                         }
                     }
@@ -510,48 +560,129 @@ impl App {
                     {
                         Ok(v) => v.map(|v| expr::json_to_value(&v)),
                         Err(err) => {
-                            tracing::warn!(custom_connection = %c.alias, event = %id, "an event's payload failed: {err}");
+                            tracing::warn!(target = %c.target, event = %id, "an event's payload failed: {err}");
                             continue;
                         }
                     },
                 };
                 let record = EventRecord {
-                    conn: Some(c.id.clone()),
-                    ..EventRecord::at(c.home(), id.as_str(), payload)
+                    conn: c.target.as_conn().cloned(),
+                    target: c.target.as_conn().is_none().then(|| c.target.clone()),
+                    ..EventRecord::at(c.home.clone(), id.as_str(), payload)
                 };
-                let chain = c.chain();
+                let chain = c.chain.clone();
                 let new = NewEntry::new(Origin::system(), Record::Event(record))
                     .cause(entry.seq)
                     .instance((!chain.is_empty()).then_some(chain));
                 if let Err(err) = self.core.shared().journal.append(new) {
-                    tracing::error!(custom_connection = %c.alias, "cannot journal an event: {err}");
+                    tracing::error!(target = %c.target, "cannot journal an event: {err}");
                 }
             }
         }
     }
 }
 
-/// Gives a connection's writable state its values (composition spec §6.1):
-/// a leaf keeps a value that still fits its schema, as a cell does through
-/// an edit (dataflow §5.4), or else gets its `initial`, and a leaf that was
-/// writable in `before` and is gone is cleared. Returns its writable paths.
+/// What re-emits events (composition spec §6.3, §7.5): a custom connection
+/// that runs, or a shown component or child of one that declares events.
+struct Emitter {
+    target: covalence_core::select::Target,
+    home: StatePath,
+    chain: compose::InstanceChain,
+    /// `params` and `state` in its events' sources.
+    named: Vec<(String, StatePath)>,
+    events: BTreeMap<String, custom_connection::DeclaredEvent>,
+    /// A component's: its `{controls}` are its own, on the shown component.
+    owner: Option<covalence_core::flow::runtime::Owner>,
+}
+
+impl App {
+    fn emitters(&self) -> Vec<Emitter> {
+        use covalence_core::flow::runtime::Owner;
+        use covalence_core::select::{Target, TargetKind};
+        let mut out: Vec<Emitter> = self
+            .custom_connection_conns()
+            .into_values()
+            .filter(|c| !c.events.is_empty())
+            .map(|c| Emitter {
+                target: Target::conn(c.id.clone()),
+                home: c.home(),
+                chain: c.chain(),
+                named: c.named(),
+                events: c.events.clone(),
+                owner: None,
+            })
+            .collect();
+        let components = read(&self.components);
+        for shown in components
+            .values()
+            .filter(|c| c.show.is_some() && !c.is_abstract())
+            .flat_map(|c| c.shown_all())
+        {
+            if !shown.events.is_empty() {
+                out.push(Emitter {
+                    target: Target::new(TargetKind::Component, shown.id.clone()),
+                    home: shown.home(),
+                    chain: shown.chain(),
+                    named: shown.named(),
+                    events: shown.events.clone(),
+                    owner: Some(Owner::of(shown)),
+                });
+            }
+            for part in shown.parts.iter().filter(|p| !p.events.is_empty()) {
+                out.push(Emitter {
+                    target: Target::new(TargetKind::Component, part.id.clone()),
+                    home: part.home.clone(),
+                    chain: part.chain.clone(),
+                    named: part.named(),
+                    events: part.events.clone(),
+                    owner: Some(Owner::part(shown, part)),
+                });
+            }
+        }
+        out
+    }
+}
+
+/// Gives a connection's writable state its values (composition spec §6.1)
+/// with [`sync_leaves`]. Returns its writable paths.
 pub(crate) fn sync_writable(
     shared: &covalence_core::Shared,
     conn: &CustomConnection,
     before: &BTreeSet<String>,
 ) -> BTreeSet<String> {
-    let now = conn.writable();
+    let writable: Vec<_> = conn
+        .state
+        .iter()
+        .filter(|(_, c)| c.is_writable())
+        .map(|(path, c)| (conn.state_home(path), c))
+        .collect();
+    let leaves: BTreeSet<StatePath> = conn.state.keys().map(|p| conn.state_home(p)).collect();
+    let before: BTreeSet<StatePath> = before.iter().map(|p| conn.state_home(p)).collect();
+    sync_leaves(shared, &writable, &leaves, &before);
+    conn.writable()
+}
+
+/// Gives writable state its values (composition spec §6.1, §7.5): a leaf
+/// keeps a value that still fits its schema, as a cell does through an
+/// edit (dataflow §5.4), or else gets its `initial`, and a place that was
+/// writable in `before` and is no leaf in `leaves` now is cleared. Returns
+/// the writable places.
+pub(crate) fn sync_leaves(
+    shared: &covalence_core::Shared,
+    writable: &[(StatePath, &covalence_core::custom_connection::StateCell)],
+    leaves: &BTreeSet<StatePath>,
+    before: &BTreeSet<StatePath>,
+) -> BTreeSet<StatePath> {
+    let now: BTreeSet<StatePath> = writable.iter().map(|(p, _)| p.clone()).collect();
     for gone in before.difference(&now) {
-        if !conn.state.contains_key(gone) {
-            crate::variables::clear(shared, &conn.state_home(gone));
+        if !leaves.contains(gone) {
+            crate::variables::clear(shared, gone);
         }
     }
-    for path in &now {
-        let cell = &conn.state[path];
-        let home = conn.state_home(path);
+    for (home, cell) in writable {
         let current = shared
             .state
-            .value(&home)
+            .value(home)
             .map(|v| covalence_core::expr::to_json(&v));
         let fits = cell
             .schema
@@ -563,11 +694,11 @@ pub(crate) fn sync_writable(
         match &cell.initial {
             Some(initial) => crate::variables::patch(
                 shared,
-                &home,
+                home,
                 covalence_core::expr::json_to_value(initial),
                 None,
             ),
-            None => crate::variables::clear(shared, &home),
+            None => crate::variables::clear(shared, home),
         }
     }
     now

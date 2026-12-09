@@ -462,13 +462,13 @@ pub fn validate(flow: &Flow, ctx: &Context) -> Report {
         let at = |k: &str| path![key("triggers"), index(i), key(k)];
         match trigger {
             Trigger::Api {} | Trigger::Call {} => {}
-            // Only a custom connection's action starts it (composition spec §6.2).
+            // Only its owner's action starts it (composition spec §6.2, §7.5).
             Trigger::Action {} => {
-                if v.custom_connection.is_none() {
+                if v.custom_connection.is_none() && v.owner.is_none() {
                     v.error(
                         at("kind"),
                         Code::Invalid,
-                        "an `action` trigger is for a flow a custom connection owns, which its action runs"
+                        "an `action` trigger is for a flow a custom connection or a component owns, which its action runs"
                             .into(),
                     );
                 }
@@ -901,6 +901,35 @@ impl<'a> Validation<'a> {
         }
     }
 
+    /// The actions a component target takes: its template's declared ones,
+    /// or its own, beside its kind's (composition spec §7.5). A shown
+    /// component's item or child that isn't listed yet is typed by the
+    /// component it's in.
+    fn component_manifest(&self, id: &str) -> Manifest {
+        use crate::component::Named;
+        let components = self.ctx.components;
+        let own = match Named::find(id, components) {
+            Some(Named::Shown(c)) => Some(c),
+            Some(Named::Part(_, p)) => components.get(&p.template),
+            None => id
+                .split(['/', '['])
+                .next()
+                .and_then(|base| components.get(base)),
+        };
+        let declares = own.map(|c| {
+            c.template
+                .as_ref()
+                .and_then(|t| components.get(t))
+                .unwrap_or(c)
+        });
+        match declares {
+            Some(c) => c.manifest(),
+            None => core_conn::kind_manifest(TargetKind::Component)
+                .expect("a kind's actions")
+                .clone(),
+        }
+    }
+
     /// The kind a template is of, by its ID: a custom connection's, a
     /// component's or a flow's (composition spec §6.5).
     fn template_kind(&self, template: &str) -> Option<TargetKind> {
@@ -1244,6 +1273,9 @@ impl<'a> Validation<'a> {
                 for (name, param) in params {
                     self.source(join(here, &[key("params"), key(name)]), param);
                 }
+                // A component's own actions beside its kind's (composition
+                // spec §7.5).
+                let declared: Manifest;
                 let manifest: &Manifest = match target.literal() {
                     // A surface, a component or a flow takes its own
                     // actions (core actions spec §3).
@@ -1256,7 +1288,12 @@ impl<'a> Validation<'a> {
                             );
                             return;
                         }
-                        core_conn::kind_manifest(t.kind).expect("a kind's actions")
+                        if t.kind == TargetKind::Component {
+                            declared = self.component_manifest(&t.id);
+                            &declared
+                        } else {
+                            core_conn::kind_manifest(t.kind).expect("a kind's actions")
+                        }
                     }
                     Some(t) => {
                         let conn = t.as_conn().expect("a connection");
@@ -1320,7 +1357,7 @@ impl<'a> Validation<'a> {
                             );
                             return;
                         }
-                        let manifest = match c {
+                        let manifest: Option<&Manifest> = match c {
                             super::TargetConstraint::Plugin { plugin } => {
                                 self.manifest_of_plugin(plugin, at("constraint"))
                             }
@@ -1344,6 +1381,10 @@ impl<'a> Validation<'a> {
                                 match self.template_kind(template) {
                                     Some(TargetKind::Connection) => {
                                         self.manifest_of(template, at("constraint"))
+                                    }
+                                    Some(TargetKind::Component) => {
+                                        declared = self.component_manifest(template);
+                                        Some(&declared)
                                     }
                                     Some(kind) => core_conn::kind_manifest(kind),
                                     None => None,
@@ -1422,17 +1463,21 @@ impl<'a> Validation<'a> {
                         Code::BadPath,
                         format!("{path:?} must be local.<name>, vars.<name> or state.<path>"),
                     ),
-                    Some((SetTarget::State, name)) => match self.custom_connection {
+                    Some((SetTarget::State, name)) => match self
+                        .custom_connection
+                        .map(|c| (&c.name, &c.state))
+                        .or(self.owner.map(|c| (&c.name, &c.state)))
+                    {
                         None => self.error(
                             at("path"),
                             Code::NotInScope,
-                            "`state` is a custom connection's, set by the flows it owns".into(),
+                            "`state` is its owner's, set by the flows a custom connection or a component owns".into(),
                         ),
-                        Some(c) => match c.state.get(name) {
+                        Some((owner, state)) => match state.get(name) {
                             None => self.error(
                                 at("path"),
                                 Code::BadPath,
-                                format!("{:?} has no state {name:?}", c.name),
+                                format!("{owner:?} has no state {name:?}"),
                             ),
                             Some(cell) if !cell.is_writable() => self.error(
                                 at("path"),

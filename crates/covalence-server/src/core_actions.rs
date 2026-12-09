@@ -107,6 +107,12 @@ impl CoreActions for AppCore {
                     ),
                 ));
             }
+            // A component's own action (composition spec §7.5).
+            if kind == TargetKind::Component
+                && let Some(result) = app.invoke_component(&call).await
+            {
+                return result;
+            }
             let id = call.target.id.clone();
             let json = to_json(&call.params);
             match (kind, call.action.as_str()) {
@@ -324,23 +330,10 @@ impl App {
             }),
             TargetKind::Component => {
                 let components = crate::read(&self.components);
-                if let Some(c) = components.get(&target.id) {
-                    return Some(TargetInfo {
-                        template: c.template.clone(),
-                    });
-                }
-                components.values().find_map(|c| {
-                    c.parts
-                        .iter()
-                        .find(|p| p.id == target.id)
-                        .map(|p| Some(p.template.clone()))
-                        .or_else(|| {
-                            c.shown_items
-                                .iter()
-                                .find(|s| s.id == target.id)
-                                .map(|s| s.template.clone())
-                        })
-                        .map(|template| TargetInfo { template })
+                covalence_core::component::Named::find(&target.id, &components).map(|n| {
+                    TargetInfo {
+                        template: n.template().map(str::to_owned),
+                    }
                 })
             }
         }
